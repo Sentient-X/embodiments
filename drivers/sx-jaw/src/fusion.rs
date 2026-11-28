@@ -576,7 +576,7 @@ pub fn unfold_encoder(tags: &TagReads, encoder: &EncoderReads) -> UnfoldedEncode
                 let mut weakest = between[0];
                 let mut weakest_key = f64::INFINITY;
                 for (f, rate) in between.iter().zip(&rates) {
-                    let key = (rate.max(1e-6) / REFLECT_RATE_RAD_S).ln().abs();
+                    let key = crate::num::ln(rate.max(1e-6) / REFLECT_RATE_RAD_S).abs();
                     if key < weakest_key {
                         weakest_key = key;
                         weakest = *f;
@@ -782,7 +782,7 @@ pub fn fuse_jaw(
     let observed = if tag_t.is_empty() { 0.0 } else { 1.0 };
     let mut walk: Vec<f64> = steps
         .iter()
-        .map(|s| observed * model.bias_free_rad.powi(2) * s)
+        .map(|s| observed * (model.bias_free_rad * model.bias_free_rad) * s)
         .collect();
     let mut scaled = vec![0.0; total];
     let mut smoother = Smoother::new(total);
@@ -812,7 +812,8 @@ pub fn fuse_jaw(
             } else {
                 state[k][2] - state[k - 1][2]
             };
-            walk[k] = observed * ((scale * model.bias_walk_rad).powi(2) * steps[k] + step * step);
+            let rate = scale * model.bias_walk_rad;
+            walk[k] = observed * (rate * rate * steps[k] + step * step);
         }
     }
     for k in 0..total {
@@ -1079,8 +1080,8 @@ impl Smoother {
                 x = [x[0] + dt * x[1], x[1], x[2]];
                 let f = [[1.0, dt, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
                 let q = [
-                    [q_acc * dt.powi(3) / 3.0, q_acc * dt.powi(2) / 2.0, 0.0],
-                    [q_acc * dt.powi(2) / 2.0, q_acc * dt, 0.0],
+                    [q_acc * (dt * dt * dt) / 3.0, q_acc * (dt * dt) / 2.0, 0.0],
+                    [q_acc * (dt * dt) / 2.0, q_acc * dt, 0.0],
                     [0.0, 0.0, walk[k]],
                 ];
                 let fp = matmul(&matmul(&f, &p), &transpose(&f));
@@ -1215,7 +1216,7 @@ mod tests {
         let t: Vec<i64> = (0..300).map(|i| i * 10_000_000).collect();
         let a: Vec<f64> = t
             .iter()
-            .map(|t| 0.3 + 0.2 * (*t as f64 / 1e9).sin())
+            .map(|t| 0.3 + 0.2 * crate::num::sin(*t as f64 / 1e9))
             .collect();
         let encoder = EncoderReads::new(t.clone(), a.clone()).unwrap();
         let fused = fuse_jaw(&t, Some(&encoder), None, 0, &FusionModel::default()).unwrap();

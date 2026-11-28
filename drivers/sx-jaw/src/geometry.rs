@@ -70,7 +70,7 @@ pub fn log(r: &Mat3) -> Vec3 {
     let rz = r[1][0] - r[0][1];
     let s = ((rx * rx + ry * ry + rz * rz) * 0.25).sqrt();
     let c = ((r[0][0] + r[1][1] + r[2][2] - 1.0) * 0.5).clamp(-1.0, 1.0);
-    let theta = c.acos();
+    let theta = crate::num::acos(c);
     if s < 1e-5 {
         if c > 0.0 {
             return [0.0, 0.0, 0.0];
@@ -98,7 +98,7 @@ pub fn exp(v: Vec3) -> Mat3 {
     if theta < f64::EPSILON {
         return IDENTITY;
     }
-    let (s, c) = theta.sin_cos();
+    let (s, c) = crate::num::sin_cos(theta);
     let c1 = 1.0 - c;
     let [x, y, z] = scale(v, 1.0 / theta);
     [

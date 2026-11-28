@@ -71,10 +71,10 @@ impl Lens {
         let (u, v) = match self.distortion {
             Distortion::Fisheye => {
                 let radius = (x * x + y * y).sqrt();
-                let theta = radius.atan();
+                let theta = crate::num::atan(radius);
                 let t2 = theta * theta;
-                let distorted = theta
-                    * (1.0 + d[0] * t2 + d[1] * t2.powi(2) + d[2] * t2.powi(3) + d[3] * t2.powi(4));
+                let (t4, t6, t8) = (t2 * t2, t2 * t2 * t2, t2 * t2 * t2 * t2);
+                let distorted = theta * (1.0 + d[0] * t2 + d[1] * t4 + d[2] * t6 + d[3] * t8);
                 let s = if radius > 1e-12 {
                     distorted / radius.max(1e-12)
                 } else {
@@ -85,8 +85,9 @@ impl Lens {
             Distortion::None => (x, y),
             Distortion::BrownConrady => {
                 let r2 = x * x + y * y;
-                let mut radial = 1.0 + d[0] * r2 + d[1] * r2.powi(2) + d[4] * r2.powi(3);
-                radial /= 1.0 + d[5] * r2 + d[6] * r2.powi(2) + d[7] * r2.powi(3);
+                let (r4, r6) = (r2 * r2, r2 * r2 * r2);
+                let mut radial = 1.0 + d[0] * r2 + d[1] * r4 + d[4] * r6;
+                radial /= 1.0 + d[5] * r2 + d[6] * r4 + d[7] * r6;
                 (
                     x * radial + 2.0 * d[2] * x * y + d[3] * (r2 + 2.0 * x * x),
                     y * radial + d[2] * (r2 + 2.0 * y * y) + 2.0 * d[3] * x * y,
@@ -135,7 +136,7 @@ impl Lens {
                             break;
                         }
                     }
-                    s = theta.tan() / theta_d;
+                    s = crate::num::tan(theta) / theta_d;
                 } else {
                     converged = true;
                 }

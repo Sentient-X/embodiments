@@ -336,7 +336,8 @@ impl Detector {
             for j in 0..4 {
                 let a = corners[j];
                 let b = corners[(j + 1) % 4];
-                min_side = min_side.min((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2));
+                let (dx, dy) = (a[0] - b[0], a[1] - b[1]);
+                min_side = min_side.min(dx * dx + dy * dy);
             }
             let min_corner = length as f64 * MIN_CORNER_DISTANCE_RATE;
             if min_side < min_corner * min_corner {
@@ -670,7 +671,8 @@ fn group(candidates: &[Candidate]) -> Vec<Vec<usize>> {
                 for c in 0..4 {
                     let a = candidates[i].corners[(c + first) % 4];
                     let b = candidates[j].corners[c];
-                    sum += (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2);
+                    let (dx, dy) = (a[0] - b[0], a[1] - b[1]);
+                    sum += dx * dx + dy * dy;
                 }
                 sum / 4.0 < limit * limit
             });
@@ -847,7 +849,8 @@ fn refine(image: &Luma, corners: &mut [[f64; 2]; 4]) {
     for i in 0..4 {
         let a = corners[i];
         let b = corners[(i + 1) % 4];
-        perimeter += ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+        let (dx, dy) = (a[0] - b[0], a[1] - b[1]);
+        perimeter += (dx * dx + dy * dy).sqrt();
     }
     let module = perimeter / 4.0 / (dictionary::MARKER_SIZE + 2) as f64;
     let window =
@@ -860,10 +863,10 @@ pub(crate) fn corner_sub_pix(image: &Luma, corners: &mut [[f64; 2]], half: usize
     let mut mask = vec![0.0f64; win * win];
     for i in 0..win {
         let y = (i as f64 - half as f64) / half as f64;
-        let vy = (-y * y).exp();
+        let vy = crate::num::exp(-y * y);
         for j in 0..win {
             let x = (j as f64 - half as f64) / half as f64;
-            mask[i * win + j] = f64::from((vy * (-x * x).exp()) as f32);
+            mask[i * win + j] = f64::from((vy * crate::num::exp(-x * x)) as f32);
         }
     }
     let patch_side = win + 2;
@@ -905,7 +908,8 @@ pub(crate) fn corner_sub_pix(image: &Luma, corners: &mut [[f64; 2]], half: usize
                 ci[0] + c * s * bb1 - b * s * bb2,
                 ci[1] - b * s * bb1 + a * s * bb2,
             ];
-            let err = (next[0] - ci[0]).powi(2) + (next[1] - ci[1]).powi(2);
+            let (dx, dy) = (next[0] - ci[0], next[1] - ci[1]);
+            let err = dx * dx + dy * dy;
             ci = next;
             if ci[0] < 0.0
                 || ci[0] >= image.width as f64
