@@ -4,7 +4,8 @@
 //! (Apple's libm on a Mac, glibc in the Library's image, bionic on the Quest). Each rounds its
 //! last bit its own way, and the solver's thresholds and its smoother turn one bit into a
 //! different marker accepted, a different reference fitted and a different spool. These are
-//! musl's routines ported to Rust (the `libm` crate, without its per-architecture paths):
+//! musl's routines ported to Rust (the `libm` crate; where a dependency turns on its `arch` feature it swaps in only
+//! the hardware's correctly rounded `sqrt`, `fma` and `rint`, the same bits):
 //! they use only IEEE `+ - * /` and `sqrt`, which every machine rounds alike, and Rust never
 //! contracts a multiply and an add into one FMA. `powi` is the compiler's, unspecified across
 //! platforms: [`powi`] multiplies in a fixed order instead.
@@ -116,43 +117,45 @@ mod tests {
     /// (`.exp()`, `.powi(2)`, ...) is a spool that differs between the Quest and the Library.
     #[test]
     fn no_platform_float_function_is_called() {
-        const PLATFORM: [&str; 20] = [
-            ".exp(",
-            ".exp2(",
-            ".exp_m1(",
-            ".ln(",
-            ".ln_1p(",
-            ".log(",
-            ".log2(",
-            ".log10(",
-            ".sin(",
-            ".cos(",
-            ".tan(",
-            ".sin_cos(",
-            ".asin(",
-            ".acos(",
-            ".atan(",
-            ".atan2(",
-            ".powi(",
-            ".powf(",
-            ".hypot(",
-            ".cbrt(",
+        // Each of these is the platform C library's (or the compiler's) on some target; a
+        // call as a method (`x.atan2(y)`) or by path (`f64::atan2(x, y)`) is found alike, in
+        // every source file below `src/` (refute 2026-11-29). `sqrt`, `abs`, `mul_add` and
+        // the like are IEEE-exact and stay.
+        const PLATFORM: [&str; 30] = [
+            "exp", "exp2", "exp10", "exp_m1", "ln", "ln_1p", "log", "log2", "log10", "sin", "cos",
+            "tan", "sin_cos", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "asinh",
+            "acosh", "atanh", "powi", "powf", "hypot", "cbrt", "gamma", "ln_gamma", "erf",
         ];
-        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let calls: Vec<String> = PLATFORM
+            .iter()
+            .flat_map(|name| [format!(".{name}("), format!("::{name}(")])
+            .collect();
+        let mut stack = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
         let mut found = Vec::new();
-        for entry in std::fs::read_dir(&source).expect("src") {
-            let path = entry.expect("entry").path();
-            if path.extension().is_none_or(|e| e != "rs") || path.ends_with("num.rs") {
-                continue;
-            }
-            let text = std::fs::read_to_string(&path).expect("source");
-            for (number, line) in text.lines().enumerate() {
-                let code = line.split("//").next().unwrap_or_default();
-                if let Some(call) = PLATFORM.iter().find(|call| code.contains(**call)) {
-                    found.push(format!("{}:{}: {call}", path.display(), number + 1));
+        let mut scanned = 0;
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("src") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "rs") || path.ends_with("src/num.rs") {
+                    continue;
+                }
+                scanned += 1;
+                let text = std::fs::read_to_string(&path).expect("source");
+                for (number, line) in text.lines().enumerate() {
+                    let code = line.split("//").next().unwrap_or_default();
+                    // `crate::num::atan(` is this file's portable routine, not a platform call.
+                    let code = code.replace("crate::num::", "").replace("num::", "");
+                    if let Some(call) = calls.iter().find(|call| code.contains(call.as_str())) {
+                        found.push(format!("{}:{}: {call}", path.display(), number + 1));
+                    }
                 }
             }
         }
+        assert!(scanned >= 8, "scanned {scanned} files");
         assert!(
             found.is_empty(),
             "call these through sx_jaw::num: {found:#?}"
