@@ -10,7 +10,9 @@
 //! - [`fusion`]: one robust smoother over tags and encoder;
 //! - [`solve`], [`unit`]: one side of one take, its reference and its spool rows.
 //!
-//! Pure computation: no I/O, no threads, no allocation per frame once warm in [`detect`].
+//! Pure computation: no I/O, no threads, no allocation per frame once warm in [`detect`]. The
+//! same input gives the same bits on every machine, the Quest's and the Library's alike: every
+//! transcendental goes through [`num`], never the platform's libm.
 
 #![forbid(unsafe_code)]
 
@@ -19,6 +21,7 @@ pub mod dictionary;
 pub mod fusion;
 pub mod geometry;
 pub mod lens;
+pub mod num;
 pub mod sightings;
 pub mod solve;
 pub mod tags;

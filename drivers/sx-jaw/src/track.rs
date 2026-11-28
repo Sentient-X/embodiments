@@ -192,7 +192,8 @@ fn side_px(corners: &[[f64; 2]; 4]) -> f64 {
     for i in 0..4 {
         let a = corners[i];
         let b = corners[(i + 1) % 4];
-        total += ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+        let (dx, dy) = (a[0] - b[0], a[1] - b[1]);
+        total += (dx * dx + dy * dy).sqrt();
     }
     total / 4.0
 }

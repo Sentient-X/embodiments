@@ -146,7 +146,8 @@ pub fn locate_tag(
             let p = apply(&rotation, *corner);
             match lens.project([p[0] + center[0], p[1] + center[1], p[2] + center[2]]) {
                 Some(projected) => {
-                    sum += (projected[0] - pixel[0]).powi(2) + (projected[1] - pixel[1]).powi(2)
+                    let (dx, dy) = (projected[0] - pixel[0], projected[1] - pixel[1]);
+                    sum += dx * dx + dy * dy;
                 }
                 None => finite = false,
             }

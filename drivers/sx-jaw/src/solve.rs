@@ -18,9 +18,10 @@ use crate::unit::JawUnit;
 
 /// The solver as every solved jaw names it (`jaw_solve.json`, the spool's binding and the
 /// sealed `/gripper/{side}/jaw_source`). Raise the version whenever a change here can move a
-/// solved angle: delivery re-solves what an older version solved.
+/// solved angle: delivery re-solves what an older version solved. Version 3: the same bits on
+/// every machine (`crate::num`), so the Library's replay of a headset's solve is exact.
 pub const SOLVER_NAME: &str = "sx-jaw-tags";
-pub const SOLVER_VERSION: u32 = 2;
+pub const SOLVER_VERSION: u32 = 3;
 
 /// An encoder angle counts for a reference frame only within this of a real read.
 pub const REFERENCE_ENCODER_REACH_NS: i64 = 25_000_000;

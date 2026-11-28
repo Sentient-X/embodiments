@@ -8,6 +8,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# musl's exp, log, acos, atan, tan and sincos in plain Rust (its `arch` feature, which a
+# dependency may turn on, swaps in only correctly rounded hardware sqrt, fma and rint):
+# the same bits on the Quest (bionic), a Mac and the Library's image (glibc), which the
+# platforms' own libm do not give (`src/num.rs`).
+libm = { version = "0.2.16", default-features = false }
 
 [dev-dependencies]
 serde_json.workspace = true
