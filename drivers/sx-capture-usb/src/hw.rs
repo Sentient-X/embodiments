@@ -255,12 +255,16 @@ impl Port for UsbfsPort {
             interval,
         )
         .map_err(|e| format!("probe/commit: {}", io_detail(e)))?;
-        // Turn the firmware's auto white balance on once before streaming, and start the
-        // bounded manual exposure the rig's controller steers. Nothing locks either: a camera
-        // fixed to one room's exposure and white balance records wrong colour under any other
-        // light (locked colour presets were removed on 2026-11-27).
-        let (held, auto_white_balance) =
-            controls::apply_capture_controls(&self.device, entities, config)?;
+        // Turn the firmware's auto white balance on once before streaming, start the bounded
+        // manual exposure the rig's controller steers, and write the one fleet colour set.
+        // Nothing locks white balance or exposure: a camera fixed to one room's exposure and
+        // white balance records wrong colour under any other light (locked colour presets
+        // were removed on 2026-11-27).
+        let controls::CaptureControls {
+            exposure: held,
+            auto_white_balance,
+            colour,
+        } = controls::apply_capture_controls(&self.device, entities, config)?;
         if held != config.start {
             return Err(format!(
                 "camera holds exposure/gain {}/{} after requesting the start setting",
@@ -286,6 +290,7 @@ impl Port for UsbfsPort {
                 "high_speed": high_speed,
             }),
             auto_white_balance,
+            colour,
         }))
     }
 
@@ -319,6 +324,8 @@ struct UsbfsCamera {
     negotiated: Value,
     /// Whether the camera read auto white balance back as on after the open's last write.
     auto_white_balance: Result<(), String>,
+    /// Whether the camera read [`controls::FLEET_COLOUR`] back after the open's last write.
+    colour: Result<(), String>,
 }
 
 impl CameraSource for UsbfsCamera {
@@ -351,6 +358,14 @@ impl CameraSource for UsbfsCamera {
         report["auto_white_balance_at_open"] = match &self.auto_white_balance {
             Ok(()) => json!({"state": "enabled"}),
             Err(detail) => json!({"state": "unverified", "detail": detail}),
+        };
+        let fleet: serde_json::Map<String, Value> = controls::FLEET_COLOUR
+            .iter()
+            .map(|&(name, _, value)| (name.to_owned(), json!(value)))
+            .collect();
+        report["colour_at_open"] = match &self.colour {
+            Ok(()) => json!({"state": "held", "controls": fleet}),
+            Err(detail) => json!({"state": "unverified", "controls": fleet, "detail": detail}),
         };
         report
     }
