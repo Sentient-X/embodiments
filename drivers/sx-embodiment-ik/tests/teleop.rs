@@ -2408,6 +2408,116 @@ fn mixed_off_center_sweep_and_500hz_pace_keep_smoothing_contract() {
     );
 }
 
+/// The mixed session at the station's 500 Hz with the torso shared and smoothed: the left
+/// hand operator-driven on a sweep that swings the torso, the right paced at 0.15 m/s toward
+/// a goal 0.10 m out, then (at 0.8 s, still moving) one 0.10 m the other way, so the run
+/// covers the speed-up from rest, cruise at the cap, the reversal and the stop. Returns the
+/// right tool's speed per tick, measured from the last command (the cap's own origin) by FK.
+fn fast_shared_torso_mixed_speeds(smoothness: f64) -> Vec<f64> {
+    let mut solve = teleop();
+    solve.set_input_filter(None);
+    solve.set_target_shaping(false);
+    solve.set_smoothness(smoothness);
+    let mut q = start(&solve);
+    let available = vec![true; q.len()];
+    let torso = index(&solve, "torso_joint");
+    let initial = solve.tool_poses(&q);
+    let left_pose = initial[0].expect("left pose");
+    let right_pose = initial[1].expect("right pose");
+    let dt = 0.002;
+    let mut speeds = Vec::with_capacity(1000);
+    let mut torso_travel = 0.0_f64;
+    solve.reset();
+    for tick in 0..1000_u32 {
+        let time_s = f64::from(tick) * dt;
+        let mut tcp_left = left_pose;
+        tcp_left.translation_m[0] += 0.12 * (time_s * std::f64::consts::TAU * 0.8).sin();
+        tcp_left.translation_m[1] += 0.08 * (time_s * std::f64::consts::TAU * 1.1).sin();
+        let arm = sx_embodiment_ik::teleop::OperatorArm {
+            shoulder_m: [0.0, 0.2, 0.4],
+            elbow_m: [
+                0.2,
+                0.35 + 0.04 * (time_s * std::f64::consts::TAU * 9.0).sin(),
+                0.4,
+            ],
+            wrist_m: [0.4, 0.2, 0.4],
+        };
+        let mut right_goal = right_pose;
+        right_goal.translation_m[0] += if tick < 400 { 0.10 } else { -0.10 };
+        let targets = Targets {
+            tcp: sx_embodiment_ik::teleop::hands([Some(tcp_left), Some(right_goal)]),
+            arm: sx_embodiment_ik::teleop::hands([Some(arm), None]),
+            tool_speed: sx_embodiment_ik::teleop::hands([None, Some(linear(0.15))]),
+            ..Targets::default()
+        };
+        let measured: Vec<Option<f64>> = q.iter().copied().map(Some).collect();
+        let before = solve.tool_poses(&q)[1].expect("right pose").translation_m;
+        let step = solve
+            .step(&q, &measured, &available, &targets, dt)
+            .expect("step");
+        assert_eq!(step.solve, Solve::Solved, "tick {tick} not solved");
+        let next = step.q.clone();
+        torso_travel += (next[torso] - q[torso]).abs();
+        let after = solve.tool_poses(&next)[1]
+            .expect("right pose")
+            .translation_m;
+        let moved = ((after[0] - before[0]).powi(2)
+            + (after[1] - before[1]).powi(2)
+            + (after[2] - before[2]).powi(2))
+        .sqrt();
+        speeds.push(moved / dt);
+        q = next;
+    }
+    // The case is only the shared-torso case if the torso actually moves under both hands.
+    assert!(
+        torso_travel > 0.05,
+        "torso barely moved ({torso_travel:.4} rad): not a shared-torso run"
+    );
+    speeds
+}
+
+#[test]
+fn mixed_500hz_shared_torso_keeps_tool_cap_every_tick() {
+    // The cap is the QP's linearised tool rows, then `bound_tool_speed`'s shortening by forward
+    // kinematics. At 500 Hz the shortening has almost no room: a joint braking at its
+    // acceleration cap sets the floor at 1 (measured: every over-cap tick here has floor 1.0
+    // and scale 1.0), so what is left is the rows' linearisation residual, second order in the
+    // step: about the 0.3 mm step over the arm's ~0.3 m lever, 1e-3 relative (seen: 0.15014,
+    // 9e-4 over, with smoothing off as on). 2e-3 relative (0.3 mm/s) bounds that and nothing
+    // more; the 0.26 m/s against 0.2 m/s failure this guards was 30 % over.
+    const CAP: f64 = 0.15;
+    let tolerance = CAP * 2e-3;
+    for smoothness in [0.0, 1e-4, 1e-2] {
+        let speeds = fast_shared_torso_mixed_speeds(smoothness);
+        let (worst_tick, worst) =
+            speeds
+                .iter()
+                .copied()
+                .enumerate()
+                .fold(
+                    (0, 0.0_f64),
+                    |best, (i, v)| if v > best.1 { (i, v) } else { best },
+                );
+        eprintln!(
+            "smoothness {smoothness:e}: max right tool speed {worst:.6} m/s at tick {worst_tick}"
+        );
+        for (tick, &speed) in speeds.iter().enumerate() {
+            assert!(
+                speed <= CAP + tolerance,
+                "smoothness {smoothness:e}: right tool {speed:.6} m/s over its {CAP} m/s cap at tick {tick}"
+            );
+        }
+        // The pace is reached, before and after the reversal, so the cap was exercised.
+        let reached = |range: std::ops::Range<usize>| {
+            speeds[range].iter().copied().fold(0.0_f64, f64::max) >= CAP * 0.97
+        };
+        assert!(
+            reached(0..400) && reached(400..1000),
+            "smoothness {smoothness:e}: right tool never reached its pace"
+        );
+    }
+}
+
 fn measure_rest_peak_jerk(smoothness: f64) -> f64 {
     use sx_embodiment_ik::{Caps, Ik, Settings, Target};
 
