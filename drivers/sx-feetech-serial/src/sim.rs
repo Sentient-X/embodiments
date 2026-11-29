@@ -154,7 +154,10 @@ impl SimBus {
         let state = self.state();
         let at = usize::from(PRESENT_LOAD);
         let raw = u16::from_le_bytes([state.servos[&id][at], state.servos[&id][at + 1]]);
-        crate::scservo_sdk::ProtocolPacketHandler::<()>::scs_tohost(raw, 10)
+        crate::scservo_sdk::ProtocolPacketHandler::<()>::scs_tohost(
+            raw,
+            crate::chain::PRESENT_LOAD_SIGN_BIT,
+        )
     }
 
     /// Let `elapsed` pass: every servo holding torque moves toward its goal, at most its

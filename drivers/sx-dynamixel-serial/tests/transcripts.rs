@@ -13,8 +13,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sx_dynamixel_serial::chain::{
-    GOAL_CURRENT, GOAL_POSITION, LIMITS_READ_LENGTH, PRESENT_POSITION, PROFILE_ACCELERATION,
-    PROFILE_VELOCITY,
+    GOAL_CURRENT, GOAL_POSITION, HOLD_READ_LENGTH, LIMITS_READ_LENGTH, PRESENT_CURRENT,
+    PRESENT_POSITION, PROFILE_ACCELERATION, PROFILE_VELOCITY,
 };
 use sx_dynamixel_serial::dynamixel_sdk::{GroupSyncRead, Protocol2PacketHandler, update_crc};
 use sx_dynamixel_serial::{
@@ -23,7 +23,7 @@ use sx_dynamixel_serial::{
 };
 use sx_embodiment_drivers::{
     ActuatorChain, ApproachLimit, AxisReading, BRING_UP_APPROACH, BodyBindings, ChainError,
-    ChainFailure, Evidence, MissingReason, fresh_positions,
+    ChainFailure, Evidence, MissingReason, Reports, fresh_positions,
 };
 
 const GOLDEN: &str = include_str!("fixtures/dynamixel_sdk/xl330_xm430.json");
@@ -841,4 +841,107 @@ fn a_held_stop_writes_each_held_servos_goal_where_it_stands_and_disables_the_res
 /// The held motors' bus addresses, in order.
 fn ids(held: &[sx_embodiment_drivers::Motor]) -> Vec<u16> {
     held.iter().map(|motor| motor.bus_id).collect()
+}
+
+/// One servo's registers 126..=146 as a hold read answers them: `Present Current`,
+/// `Present Velocity`, `Present Position` and `Present Temperature`, the rest zero.
+fn hold_image(current: i16, velocity: i32, present: u32, celsius: u8) -> Vec<u8> {
+    let mut image = vec![0; usize::from(HOLD_READ_LENGTH)];
+    image[0..2].copy_from_slice(&current.to_le_bytes());
+    image[2..6].copy_from_slice(&velocity.to_le_bytes());
+    image[6..10].copy_from_slice(&present.to_le_bytes());
+    image[20] = celsius;
+    image
+}
+
+/// The chain after a stop that holds servo 1 and releases servo 2, then `after`.
+fn held_chain(golden: &Golden, after: &[Exchange]) -> DynamixelChain<FakePort> {
+    use sx_embodiment_drivers::Rest;
+    let read_tick = [sync_read_held(golden)];
+    let hold = [
+        read(1, PRESENT_POSITION, &REST.to_le_bytes()),
+        write(1, GOAL_POSITION, &REST.to_le_bytes()),
+        golden.safe_stop[1].clone(),
+        golden.safe_stop[3].clone(),
+    ];
+    let mut chain = open(
+        golden,
+        &[
+            &golden.safe_stop,
+            &positions(),
+            &enabling(golden),
+            &read_tick,
+            &hold,
+            &positions(),
+            after,
+        ],
+    );
+    let rests = [Rest::Hold { gravity: 0.0 }, Rest::Release];
+    chain.stop_holding(&rests);
+    chain.command(&[0.0, 0.0]).expect("commanded");
+    let report = chain.stop_holding(&rests);
+    assert!(report.is_proven(), "{report:?}");
+    chain
+}
+
+fn close(actual: f64, expected: f64) -> bool {
+    (actual - expected).abs() < 1e-9
+}
+
+/// A hold read is one READ of 126..=146 per servo, nothing written: each servo's
+/// `Present Current` in its model's steps (XL330 1 mA, XM430 2.69 mA) as its share of the
+/// model's stall current (1.47 A, 2.3 A) times its stall torque (0.52, 4.1 N·m).
+#[test]
+fn a_hold_read_reports_each_servos_current_as_signed_torque_at_the_shaft() {
+    let golden = golden();
+    let reads = [
+        read(1, PRESENT_CURRENT, &hold_image(-300, 0, REST, 38)),
+        read(2, PRESENT_CURRENT, &hold_image(400, -10, REST, 45)),
+    ];
+    let mut chain = held_chain(&golden, &reads);
+    let before = chain.port().written.len();
+    let receipt = chain.keep_holding().expect("read");
+    assert!(chain.port().expected.is_empty(), "every exchange was made");
+    let sent: Vec<String> = chain.port().written[before..]
+        .iter()
+        .map(|packet| hex(packet))
+        .collect();
+    let asked: Vec<String> = reads
+        .iter()
+        .map(|exchange| exchange.request.clone())
+        .collect();
+    assert_eq!(sent, asked, "one READ per servo, as a position read");
+    let feedback = &receipt.feedback;
+    let (_, finger) = feedback[0].motion().expect("measured");
+    assert!(close(finger, -300.0 * 0.001 / 1.47 * 0.52), "{finger}");
+    let (velocity, wrist) = feedback[1].motion().expect("measured");
+    assert!(close(wrist, 400.0 * 0.002_69 / 2.3 * 4.1), "{wrist}");
+    assert!(
+        close(velocity, -10.0 * 0.229 * std::f64::consts::TAU / 60.0),
+        "{velocity}"
+    );
+    assert_eq!(
+        feedback[1].temperature().map(|(id, t)| (id, t.hottest())),
+        Some((2, 45))
+    );
+    assert!(feedback[0].held && !feedback[1].held);
+    assert!(receipt.observed.iter().all(|joint| joint.is_finite()));
+}
+
+#[test]
+fn a_silent_servos_hold_read_reports_no_torque_never_zero() {
+    let golden = golden();
+    let mut reads = [
+        read(1, PRESENT_CURRENT, &hold_image(-300, 0, REST, 38)),
+        read(2, PRESENT_CURRENT, &hold_image(400, 0, REST, 45)),
+    ];
+    reads[1].response = String::new();
+    let mut chain = held_chain(&golden, &reads);
+    let receipt = chain.keep_holding().expect("read");
+    assert!(receipt.feedback[0].motion().is_some());
+    assert_eq!(receipt.feedback[1].motion(), None);
+    assert_eq!(receipt.feedback[1].temperature(), None);
+    assert!(receipt.observed[1].is_nan());
+    let readings = chain.command_readings().expect("readings");
+    assert_eq!(readings[1], AxisReading::Missing(MissingReason::Timeout));
 }
