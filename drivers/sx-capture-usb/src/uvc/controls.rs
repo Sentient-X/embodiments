@@ -6,11 +6,11 @@
 //! `exposure_time_absolute` is `CT_EXPOSURE_TIME_ABSOLUTE_CONTROL` (100 µs units), and
 //! `gain` is `PU_GAIN_CONTROL` — so the laptop pod's settings and these are the same numbers.
 //!
-//! On every open the driver enables firmware auto white balance once and reads it back;
-//! exposure and gain stay within the caller's bounds for the rig's exposure controller.
-//! Nothing locks white balance or exposure to one environment: the per-camera colour presets
-//! that did were removed on 2026-11-27 (blue, dark wrists under any light but the one they
-//! were measured in). The processing-unit selectors below stay as the UVC facts.
+//! On every open the driver enables firmware auto white balance once, writes the one fleet
+//! colour set ([`FLEET_COLOUR`]) and reads both back; exposure and gain stay within the
+//! caller's bounds for the rig's exposure controller. Nothing locks white balance or exposure
+//! to one environment: the per-camera colour presets that did were removed on 2026-11-27
+//! (blue, dark wrists under any light but the one they were measured in).
 
 use std::io;
 
@@ -37,6 +37,32 @@ pub const PU_WHITE_BALANCE_TEMPERATURE_CONTROL: u8 = 0x0a;
 pub const PU_WHITE_BALANCE_TEMPERATURE_AUTO_CONTROL: u8 = 0x0b;
 
 pub const CT_AE_PRIORITY_CONTROL: u8 = 0x03;
+
+/// The one colour set every wrist camera records with: the camera's factory processing-unit
+/// values except contrast 32 → 28 and saturation 60 → 76. Chosen on the suprajs bench on
+/// 2026-11-30 against a SpyderCHECKR 24 beside a Quest 3S (headset-device skill,
+/// `references/wrist-colour.md`): colour ΔE00 against the printed chart 4.6/5.3 → 3.4/3.6
+/// and grey-ramp tone 4.2 → 3.4/3.7, left/right. It holds no exposure, gain or white balance,
+/// so it stays valid under any light; the exposure controller still sets brightness.
+/// (name, selector, value); every one is a 2-byte processing-unit control.
+pub const FLEET_COLOUR: [(&str, u8, i16); 6] = [
+    ("brightness", PU_BRIGHTNESS_CONTROL, 0),
+    ("contrast", PU_CONTRAST_CONTROL, 28),
+    ("saturation", PU_SATURATION_CONTROL, 76),
+    ("hue", PU_HUE_CONTROL, 0),
+    ("gamma", PU_GAMMA_CONTROL, 100),
+    ("sharpness", PU_SHARPNESS_CONTROL, 2),
+];
+
+/// What the camera held after the open's last write. White balance and colour refusals are
+/// reported without stopping capture; exposure is required.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureControls {
+    pub exposure: Setting,
+    pub auto_white_balance: Result<(), String>,
+    /// [`FLEET_COLOUR`] held, or each control that was refused or read back otherwise.
+    pub colour: Result<(), String>,
+}
 
 /// Where the rig's controls live on one camera.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,18 +196,23 @@ fn write_exposure(
     })
 }
 
-/// Enable firmware white balance, establish bounded manual exposure, then verify white
-/// balance after the last write. A white balance refusal is reported without stopping capture.
+/// Enable firmware white balance, establish bounded manual exposure, write [`FLEET_COLOUR`],
+/// then verify white balance and colour after the last write (a later write may move an
+/// earlier control).
 pub fn apply_capture_controls(
     control: &impl Control,
     entities: &Entities,
     config: ExposureConfig,
-) -> Result<(Setting, Result<(), String>), String> {
+) -> Result<CaptureControls, String> {
     check_exposure(config, config.start)?;
     let unit = entities.processing_unit;
     let selector = PU_WHITE_BALANCE_TEMPERATURE_AUTO_CONTROL;
     let requested = set(control, entities, unit, selector, &[1]);
     let exposure = write_exposure(control, entities, config.start, true)?;
+    let colour_writes: Vec<io::Result<()>> = FLEET_COLOUR
+        .iter()
+        .map(|&(_, sel, value)| set(control, entities, unit, sel, &value.to_le_bytes()))
+        .collect();
     let auto_white_balance = requested
         .map_err(|error| format!("SET_CUR: {error}"))
         .and_then(|()| {
@@ -195,7 +226,34 @@ pub fn apply_capture_controls(
                 ))
             }
         });
-    Ok((exposure, auto_white_balance))
+    let problems: Vec<String> = FLEET_COLOUR
+        .iter()
+        .zip(colour_writes)
+        .filter_map(|(&(name, sel, value), write)| {
+            let problem = match write {
+                Err(error) => format!("{name} SET_CUR: {error}"),
+                Ok(()) => match get::<2>(control, entities, unit, sel) {
+                    Err(error) => format!("{name} GET_CUR: {error}"),
+                    Ok(bytes) if i16::from_le_bytes(bytes) == value => return None,
+                    Ok(bytes) => format!(
+                        "{name} expected {value}, read back {}",
+                        i16::from_le_bytes(bytes)
+                    ),
+                },
+            };
+            Some(problem)
+        })
+        .collect();
+    let colour = if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
+    };
+    Ok(CaptureControls {
+        exposure,
+        auto_white_balance,
+        colour,
+    })
 }
 
 /// The Sonix register-access extension control over a usbfs control pipe, so the pod's one
@@ -263,6 +321,7 @@ pub(crate) mod tests {
         pub(crate) log: RefCell<Vec<Request>>,
         pub(crate) hold_auto: bool,
         hold_white_balance_off: bool,
+        hold_saturation: Option<i16>,
     }
 
     impl Control for Controls {
@@ -289,6 +348,11 @@ pub(crate) mod tests {
                 && value == u16::from(PU_WHITE_BALANCE_TEMPERATURE_AUTO_CONTROL) << 8
             {
                 stored = vec![0];
+            }
+            if let Some(saturation) = self.hold_saturation
+                && value == u16::from(PU_SATURATION_CONTROL) << 8
+            {
+                stored = saturation.to_le_bytes().to_vec();
             }
             data[..stored.len()].copy_from_slice(&stored);
             Ok(stored.len())
@@ -353,15 +417,22 @@ pub(crate) mod tests {
     #[test]
     fn firmware_white_balance_readback_follows_the_manual_exposure_setup() {
         let controls = Controls::default();
-        let (exposure, white_balance) =
-            apply_capture_controls(&controls, &ENTITIES, CONTROLS).unwrap();
-        assert_eq!(exposure, CONTROLS.start);
-        assert_eq!(white_balance, Ok(()));
+        let held = apply_capture_controls(&controls, &ENTITIES, CONTROLS).unwrap();
+        assert_eq!(held.exposure, CONTROLS.start);
+        assert_eq!(held.auto_white_balance, Ok(()));
+        assert_eq!(held.colour, Ok(()));
         let log = controls.log.borrow();
-        assert_eq!(log.len(), 8);
+        assert_eq!(log.len(), 8 + 2 * FLEET_COLOUR.len());
         assert_eq!(log[0], (0x21, SET_CUR, 0x0b00, 0x0200, vec![1]));
         assert_eq!(log[1], (0x21, SET_CUR, 0x0200, 0x0100, vec![1]));
-        assert_eq!(log[7], (0xa1, GET_CUR, 0x0b00, 0x0200, vec![]));
+        // The colour set follows exposure, each a 2-byte little-endian processing-unit write.
+        assert_eq!(log[7], (0x21, SET_CUR, 0x0300, 0x0200, vec![28, 0]));
+        assert_eq!(log[8], (0x21, SET_CUR, 0x0700, 0x0200, vec![76, 0]));
+        assert_eq!(log[10], (0x21, SET_CUR, 0x0900, 0x0200, vec![100, 0]));
+        // Every read-back comes after the last write.
+        let last_write = log.iter().rposition(|entry| entry.1 == SET_CUR).unwrap();
+        assert_eq!(log[last_write + 1], (0xa1, GET_CUR, 0x0b00, 0x0200, vec![]));
+        assert!(log[last_write + 1..].iter().all(|entry| entry.1 == GET_CUR));
     }
 
     #[test]
@@ -370,12 +441,27 @@ pub(crate) mod tests {
             hold_white_balance_off: true,
             ..Controls::default()
         };
-        let (exposure, white_balance) =
-            apply_capture_controls(&controls, &ENTITIES, CONTROLS).unwrap();
-        assert_eq!(exposure, CONTROLS.start);
+        let held = apply_capture_controls(&controls, &ENTITIES, CONTROLS).unwrap();
+        assert_eq!(held.exposure, CONTROLS.start);
         assert_eq!(
-            white_balance,
+            held.auto_white_balance,
             Err("expected auto white balance 1, read back 0".to_owned())
+        );
+        assert_eq!(held.colour, Ok(()));
+    }
+
+    #[test]
+    fn a_colour_control_the_camera_does_not_hold_is_named_without_stopping_capture() {
+        let controls = Controls {
+            hold_saturation: Some(60),
+            ..Controls::default()
+        };
+        let held = apply_capture_controls(&controls, &ENTITIES, CONTROLS).unwrap();
+        assert_eq!(held.exposure, CONTROLS.start);
+        assert_eq!(held.auto_white_balance, Ok(()));
+        assert_eq!(
+            held.colour,
+            Err("saturation expected 76, read back 60".to_owned())
         );
     }
 
