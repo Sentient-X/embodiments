@@ -426,9 +426,10 @@ pub(crate) mod tests {
         assert_eq!(log[0], (0x21, SET_CUR, 0x0b00, 0x0200, vec![1]));
         assert_eq!(log[1], (0x21, SET_CUR, 0x0200, 0x0100, vec![1]));
         // The colour set follows exposure, each a 2-byte little-endian processing-unit write.
-        assert_eq!(log[7], (0x21, SET_CUR, 0x0300, 0x0200, vec![28, 0]));
-        assert_eq!(log[8], (0x21, SET_CUR, 0x0700, 0x0200, vec![76, 0]));
-        assert_eq!(log[10], (0x21, SET_CUR, 0x0900, 0x0200, vec![100, 0]));
+        assert_eq!(log[7], (0x21, SET_CUR, 0x0200, 0x0200, vec![0, 0]));
+        assert_eq!(log[8], (0x21, SET_CUR, 0x0300, 0x0200, vec![28, 0]));
+        assert_eq!(log[9], (0x21, SET_CUR, 0x0700, 0x0200, vec![76, 0]));
+        assert_eq!(log[11], (0x21, SET_CUR, 0x0900, 0x0200, vec![100, 0]));
         // Every read-back comes after the last write.
         let last_write = log.iter().rposition(|entry| entry.1 == SET_CUR).unwrap();
         assert_eq!(log[last_write + 1], (0xa1, GET_CUR, 0x0b00, 0x0200, vec![]));
