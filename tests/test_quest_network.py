@@ -94,11 +94,87 @@ def test_ping_with_nothing_back_is_all_lost() -> None:
     assert parse_ping("ping: unknown host nas\n").loss == 1.0
 
 
-def test_take_age_is_the_headset_clock_less_the_newest_write() -> None:
-    assert parse_take_age("1764590000\n20261201_141500\n1764589998\n") == 2.0
-    assert parse_take_age("1764590000\n") is None
+def test_take_age_is_the_headset_clock_less_the_newest_write_in_any_capture_app() -> None:
+    oqc, unity = "com.samusynth.OpenQuestCapture", "io.sentientx.capture.quest"
+    assert parse_take_age(f"1764590000\n{oqc} 1764589998\n") == 2.0
+    # The take is in the other capture app's folder: it still counts.
+    assert parse_take_age(f"1764590000\n{oqc} 1764500000\n{unity} 1764589999\n") == 1.0
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "",  # nothing at all
+        "1764590000\n",  # no capture app's files folder: nobody can tell
+        "1764590000\ncom.samusynth.OpenQuestCapture \n",  # the folder could not be read
+        "1764590000\ncom.samusynth.OpenQuestCapture stat: missing\n",
+        "1764590000\ncom.example.other 1764589998\n",
+        "soon\ncom.samusynth.OpenQuestCapture 1764589998\n",
+    ],
+)
+def test_a_take_that_cannot_be_read_is_never_idle(said: str) -> None:
     with pytest.raises(QuestUnavailableError):
-        parse_take_age("1764590000\n20261201_141500\nstat: missing\n")
+        parse_take_age(said)
+
+
+class Adb:
+    """A headset's adb as a script of answers; records what was asked."""
+
+    def __init__(self, answers: dict[str, list[object]]) -> None:
+        self.answers = answers
+        self.asked: list[str] = []
+
+    def __call__(self, quest: QuestNetwork, *args: str, timeout: float = 0.0) -> str:
+        key = " ".join(args)
+        self.asked.append(key)
+        for prefix, queue in self.answers.items():
+            if key.startswith(prefix) and queue:
+                answer = queue.pop(0) if len(queue) > 1 else queue[0]
+                if isinstance(answer, Exception):
+                    raise answer
+                return str(answer)
+        raise AssertionError(f"unexpected adb {key}")
+
+
+def test_wifi_off_and_on_runs_only_over_usb_and_always_turns_it_back_on(monkeypatch) -> None:
+    monkeypatch.setattr("sx_embodiments.quest_network.time.sleep", lambda _s: None)
+    over_wifi = QuestNetwork("192.168.0.217:5555")
+    adb = Adb({})
+    monkeypatch.setattr(
+        QuestNetwork, "_adb", lambda self, *a, timeout=0.0: adb(self, *a, timeout=timeout)
+    )
+    with pytest.raises(QuestUnavailableError):
+        over_wifi.reconnect_wifi()
+    assert adb.asked == []
+
+    adb = Adb(
+        {
+            "shell dumpsys wifi": [JOINED],
+            "shell svc wifi disable": [QuestUnavailableError("adb: device offline")],
+            "shell svc wifi enable": ["ok"],
+        }
+    )
+    monkeypatch.setattr(
+        QuestNetwork, "_adb", lambda self, *a, timeout=0.0: adb(self, *a, timeout=timeout)
+    )
+    done = QuestNetwork("2G0YC5ZG8L05ZM").reconnect_wifi()
+    assert done.error is not None and done.after is not None and done.after.connected
+    assert "shell svc wifi enable" in adb.asked
+
+
+def test_a_restart_is_judged_by_the_uptime_not_the_exit_code(monkeypatch) -> None:
+    monkeypatch.setattr("sx_embodiments.quest_network.time.sleep", lambda _s: None)
+    adb = Adb(
+        {
+            "shell cat /proc/uptime": ["5000.0 100.0", QuestUnavailableError("gone"), "12.5 1.0"],
+            "reboot": [QuestUnavailableError("adb: device offline")],
+        }
+    )
+    monkeypatch.setattr(
+        QuestNetwork, "_adb", lambda self, *a, timeout=0.0: adb(self, *a, timeout=timeout)
+    )
+    done = QuestNetwork("2G0YC5ZG8L05ZM").reboot()
+    assert done.restarted and done.back and done.error == "adb: device offline"
 
 
 def test_ping_refuses_anything_but_a_plain_host() -> None:

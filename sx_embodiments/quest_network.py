@@ -6,13 +6,19 @@ headset's OS says about its Wi-Fi, its path to a host on the LAN and whether a t
 written now, and carries the two network actions a floor watcher may run on it (reconnect its
 Wi-Fi, reboot it). Every read is safe on a worn headset in the middle of a take: nothing is
 launched, stopped or relaunched. The actions are not; whoever calls them checks
-`take_written_within` first.
+`take_written_within` first, right before acting, and acts only on False.
+
+Each action is judged by what the headset says afterwards, never by adb's exit code: a reboot
+or a Wi-Fi toggle can happen and still exit non-zero when adb loses the headset under it. A Wi-Fi
+off-and-on runs only over USB adb, in one session that turns Wi-Fi back on whatever happens; over
+Wi-Fi adb nothing could turn it back on once it is off.
 
 The parsers are pure and take the text the headset prints, so they are tested without one.
 """
 
 from __future__ import annotations
 
+import contextlib
 import re
 import statistics
 import subprocess
@@ -21,7 +27,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
 
-from sx_embodiments.quest_capture import ADB_TIMEOUT_S, QUEST_FILES_DIR, QuestUnavailableError
+from sx_embodiments.quest_capture import ADB_TIMEOUT_S, QUEST_PACKAGE, QuestUnavailableError
 
 #: How long a `ping` from the headset may take in all.
 PING_TIMEOUT_S: Final = 20.0
@@ -29,7 +35,13 @@ PING_TIMEOUT_S: Final = 20.0
 REJOIN_TIMEOUT_S: Final = 60.0
 #: How long Wi-Fi stays off during a reconnect.
 WIFI_OFF_S: Final = 3
-_TAKE_FOLDER: Final = re.compile(r"^\d{8}_\d{6}$")
+#: How long a restarted headset may take to answer adb again with a fresh uptime.
+REBOOT_BACK_S: Final = 120.0
+#: A headset still up this long after `adb reboot` with its old uptime did not restart.
+REBOOT_GONE_S: Final = 30.0
+#: Every capture app a headset may record with: OpenQuestCapture (the rigs'), and the Unity
+#: capture app for Quest and PICO (`headset-device` skill). A take in any of them counts.
+CAPTURE_PACKAGES: Final = (QUEST_PACKAGE, "io.sentientx.capture.quest", "io.sentientx.capture.pico")
 _ADDRESS: Final = re.compile(r"^(?P<host>[0-9.]+):(?P<port>\d+)$")
 
 
@@ -75,10 +87,22 @@ class PingResult:
 @dataclass(frozen=True, slots=True)
 class WifiReconnect:
     """What a Wi-Fi reconnect read before and after. `after` is None when the headset did not
-    answer adb again within `REJOIN_TIMEOUT_S`."""
+    answer adb again within `REJOIN_TIMEOUT_S`; `error` is what adb said if the toggle itself
+    failed (it may still have happened: `after` says)."""
 
     before: QuestWifi
     after: QuestWifi | None
+    error: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Restart:
+    """What `reboot` saw. `restarted`: the headset answered with a fresh uptime, or left adb.
+    `back`: it answered adb again within `REBOOT_BACK_S`. `error`: what `adb reboot` said."""
+
+    restarted: bool
+    back: bool
+    error: str | None = None
 
 
 def parse_adb_devices(text: str) -> list[AdbHeadset]:
@@ -176,26 +200,38 @@ def parse_ping(text: str) -> PingResult:
     return PingResult(loss=loss, rtt_ms=rtt)
 
 
-def parse_take_age(text: str) -> float | None:
-    """Seconds since the newest take folder was last written, from `_TAKE_AGE`'s output: the
-    headset's clock now, then the newest folder's name and the newest mtime in it. None when
-    the headset holds no take folder."""
+def parse_take_age(text: str) -> float:
+    """Seconds since anything in a capture app's files folder was last written, from
+    `_TAKE_AGE`'s output: the headset's clock now, then one `<package> <newest mtime>` line per
+    capture app whose files folder exists. The newest mtime counts the folder itself and every
+    folder and file in it, so a take folder made a moment ago with nothing in it yet is a write.
+
+    Fails closed (`QuestUnavailableError`): no capture app's folder at all, or any line it cannot
+    read, means nobody can tell that the headset is idle."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if len(lines) < 3 or not _TAKE_FOLDER.match(lines[1]):
-        return None
+    if not lines:
+        raise QuestUnavailableError("the headset said nothing about its takes")
     try:
-        now, written = int(lines[0]), int(lines[2])
+        now = int(lines[0])
     except ValueError as error:
-        raise QuestUnavailableError(f"unreadable take times: {lines!r}") from error
-    return float(max(0, now - written))
+        raise QuestUnavailableError(f"unreadable headset clock: {lines[0]!r}") from error
+    newest: list[int] = []
+    for line in lines[1:]:
+        package, _, written = line.partition(" ")
+        if package not in CAPTURE_PACKAGES or not written.strip().isdigit():
+            raise QuestUnavailableError(f"unreadable take times: {line!r}")
+        newest.append(int(written))
+    if not newest:
+        raise QuestUnavailableError("no capture app's files folder on the headset")
+    return float(max(0, now - max(newest)))
 
 
-#: The newest `yyyyMMdd_HHmmss` take folder of the capture app and the newest mtime of any
-#: file in it, both on the headset's own clock (`headset-device` skill, recording watch).
-_TAKE_AGE: Final = (
-    f"date +%s; d=$(ls -1 {QUEST_FILES_DIR} 2>/dev/null | grep -E '^[0-9]{{8}}_[0-9]{{6}}$' "
-    f'| sort | tail -1); [ -n "$d" ] || exit 0; echo $d; '
-    f"find {QUEST_FILES_DIR}/$d -type f -exec stat -c %Y {{}} + | sort -n | tail -1"
+#: Per capture app with a files folder: its package and the newest mtime of the folder and
+#: everything in it, on the headset's own clock (`headset-device` skill, recording watch).
+_TAKE_AGE: Final = "date +%s; " + " ".join(
+    f'd=/sdcard/Android/data/{package}/files; if [ -d "$d" ]; then '
+    f'echo "{package} $(find "$d" -exec stat -c %Y {{}} + 2>/dev/null | sort -n | tail -1)"; fi;'
+    for package in CAPTURE_PACKAGES
 )
 
 
@@ -242,28 +278,74 @@ class QuestNetwork:
         )
         return parse_ping(out)
 
-    def take_written_within(self, seconds: float) -> bool | None:
-        """Whether the newest take was written to in the last `seconds` (a take recording now
-        writes every second). None when the headset holds no take."""
-        age = parse_take_age(self._adb("shell", _TAKE_AGE, timeout=15.0))
-        return None if age is None else age <= seconds
+    def take_written_within(self, seconds: float) -> bool:
+        """Whether any capture app wrote to its files folder in the last `seconds` (a take
+        recording now writes every second). Raises `QuestUnavailableError` when that cannot be
+        read: never read as idle."""
+        return parse_take_age(self._adb("shell", _TAKE_AGE, timeout=15.0)) <= seconds
+
+    @property
+    def on_usb(self) -> bool:
+        return not _ADDRESS.match(self._serial)
 
     def reconnect_wifi(self) -> WifiReconnect:
-        """Turn Wi-Fi off and on again. The off-and-on runs detached on the headset, so it
-        finishes even when adb itself rides that Wi-Fi and drops; then adb reconnects (Wi-Fi)
-        and the link is read again within `REJOIN_TIMEOUT_S`."""
+        """Turn Wi-Fi off and on again, over USB adb only, in one session: Wi-Fi is turned on
+        again even if the wait fails. Then the link is read until it has rejoined, within
+        `REJOIN_TIMEOUT_S`. Raises `QuestUnavailableError` over Wi-Fi adb, before touching
+        anything: once Wi-Fi is off, nothing could reach the headset to turn it back on."""
+        if not self.on_usb:
+            raise QuestUnavailableError(
+                "Wi-Fi off and on needs the headset on USB adb: over Wi-Fi adb nothing could "
+                "turn it back on"
+            )
         before = self.wifi()
-        self._adb(
-            "shell",
-            "nohup sh -c 'svc wifi disable; sleep "
-            f"{WIFI_OFF_S}; svc wifi enable' >/dev/null 2>&1 &",
-            timeout=10.0,
-        )
-        return WifiReconnect(before=before, after=self._rejoined())
+        error: str | None = None
+        try:
+            self._adb(
+                "shell",
+                f"svc wifi disable; sleep {WIFI_OFF_S}; svc wifi enable",
+                timeout=WIFI_OFF_S + 20.0,
+            )
+        except QuestUnavailableError as failed:
+            error = str(failed)
+            with contextlib.suppress(QuestUnavailableError):
+                self._adb("shell", "svc wifi enable", timeout=10.0)
+        return WifiReconnect(before=before, after=self._rejoined(), error=error)
 
-    def reboot(self) -> None:
-        """Restart the headset. adb drops; the headset comes back by itself."""
-        self._adb("reboot", timeout=15.0)
+    def _uptime_s(self) -> float:
+        text = self._adb("shell", "cat /proc/uptime", timeout=10.0).split()
+        try:
+            return float(text[0])
+        except (IndexError, ValueError) as error:
+            raise QuestUnavailableError(f"unreadable uptime: {text!r}") from error
+
+    def reboot(self) -> Restart:
+        """Restart the headset and see it happen: a fresh uptime, or the headset leaving adb.
+        A headset on Wi-Fi adb does not come back on it (Wi-Fi adb is off after a restart), so
+        `back` is False for it even when the restart went well."""
+        before = self._uptime_s()
+        error: str | None = None
+        try:
+            self._adb("reboot", timeout=15.0)
+        except QuestUnavailableError as failed:
+            error = str(failed)
+        started = time.monotonic()
+        went_away = False
+        while time.monotonic() - started < REBOOT_BACK_S:
+            time.sleep(5)
+            if not self.on_usb:
+                with contextlib.suppress(QuestUnavailableError):
+                    _run_adb("connect", self._serial, timeout=10.0)
+            try:
+                now = self._uptime_s()
+            except QuestUnavailableError:
+                went_away = True
+                continue
+            if now < before:
+                return Restart(restarted=True, back=True, error=error)
+            if not went_away and time.monotonic() - started >= REBOOT_GONE_S:
+                return Restart(restarted=False, back=True, error=error)
+        return Restart(restarted=went_away, back=False, error=error)
 
     def _rejoined(self) -> QuestWifi | None:
         deadline = time.monotonic() + REJOIN_TIMEOUT_S
