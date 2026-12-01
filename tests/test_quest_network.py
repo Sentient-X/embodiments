@@ -1,6 +1,7 @@
 """The Quest network driver reads what a real headset prints, without a headset."""
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -101,9 +102,9 @@ def test_ping_with_nothing_back_is_all_lost() -> None:
 
 def test_take_age_is_the_headset_clock_less_the_newest_write_in_any_capture_app() -> None:
     oqc, unity = "com.samusynth.OpenQuestCapture", "io.sentientx.capture.quest"
-    assert parse_take_age(f"1764590000\n{oqc} 1764589998\n") == 2.0
+    assert parse_take_age(f"1764590000\n{oqc} 1764589998 0 0\n") == 2.0
     # The take is in the other capture app's folder: it still counts.
-    assert parse_take_age(f"1764590000\n{oqc} 1764500000\n{unity} 1764589999\n") == 1.0
+    assert parse_take_age(f"1764590000\n{oqc} 1764500000 0 0\n{unity} 1764589999 0 0\n") == 1.0
 
 
 @pytest.mark.parametrize(
@@ -111,10 +112,16 @@ def test_take_age_is_the_headset_clock_less_the_newest_write_in_any_capture_app(
     [
         "",  # nothing at all
         "1764590000\n",  # no capture app's files folder: nobody can tell
-        "1764590000\ncom.samusynth.OpenQuestCapture \n",  # the folder could not be read
+        "1764590000\ncom.samusynth.OpenQuestCapture 1 124\n",  # nothing was read
         "1764590000\ncom.samusynth.OpenQuestCapture stat: missing\n",
-        "1764590000\ncom.example.other 1764589998\n",
-        "soon\ncom.samusynth.OpenQuestCapture 1764589998\n",
+        "1764590000\ncom.samusynth.OpenQuestCapture 1764589998\n",  # no exits
+        "1764590000\ncom.example.other 1764589998 0 0\n",
+        "soon\ncom.samusynth.OpenQuestCapture 1764589998 0 0\n",
+        # Read only in part: an old number beside a failed find or xargs is never an answer.
+        "1764590000\ncom.samusynth.OpenQuestCapture 1000000000 1 0\n",  # a folder unread
+        "1764590000\ncom.samusynth.OpenQuestCapture 1000000000 0 123\n",  # a stat failed
+        "1764590000\ncom.samusynth.OpenQuestCapture 1000000000 0 124\n",  # a batch aborted
+        "1764590000\ncom.samusynth.OpenQuestCapture 1000000000 0 125\n",  # a batch killed
     ],
 )
 def test_a_take_that_cannot_be_read_is_never_idle(said: str) -> None:
@@ -134,28 +141,64 @@ def test_take_age_reads_every_file_however_many_the_headset_holds() -> None:
     )
 
 
-@pytest.mark.skipif(
-    subprocess.run(["stat", "-c", "%Y", "."], capture_output=True, check=False).returncode != 0,
-    reason="needs GNU or toybox stat (-c), as on the headset",
-)
-def test_take_age_command_finds_the_newest_write_among_thousands(tmp_path: Path) -> None:
+def _gnu_stat() -> str | None:
+    """A `stat -c` like the headset's toybox one: GNU stat, or Homebrew's `gstat` on a Mac."""
+    for name in ("stat", "gstat"):
+        path = shutil.which(name)
+        if path and subprocess.run([path, "-c", "%Y", "."], capture_output=True).returncode == 0:
+            return path
+    return None
+
+
+def _old_take_tree(root: Path, entries: int) -> Path:
+    """A capture app's files folder of `entries` old files; returns the one that sorts last."""
+    files = root / "com.samusynth.OpenQuestCapture" / "files"
+    take = files / "20261119_110631"
+    take.mkdir(parents=True)
+    paths = [take / f"chunk_{n:05d}.bin" for n in range(entries)]
+    for path in paths:
+        path.touch()
+    for path in [*paths, take, files]:
+        os.utime(path, (1_000_000_000, 1_000_000_000))
+    return paths[-1]
+
+
+def _run_take_age(root: Path, bin_dir: Path) -> str:
     from sx_embodiments.quest_network import _TAKE_AGE  # pyright: ignore[reportPrivateUsage]
 
-    files = tmp_path / "com.samusynth.OpenQuestCapture" / "files"
-    old = files / "20261119_110631"
-    old.mkdir(parents=True)
-    for n in range(3000):
-        (old / f"chunk_{n:05d}.bin").touch()
-    os.utime(old, (1_000_000_000, 1_000_000_000))
-    for child in old.iterdir():
-        os.utime(child, (1_000_000_000, 1_000_000_000))
-    os.utime(files, (1_000_000_000, 1_000_000_000))
-    take = files / "20261202_000327"
-    take.mkdir()
-    (take / "hmd_poses.csv").write_text("t\n")
-    command = _TAKE_AGE.replace("/sdcard/Android/data", str(tmp_path))
-    said = subprocess.run(["sh", "-c", command], capture_output=True, text=True, check=True).stdout
-    assert parse_take_age(said) < 60
+    command = _TAKE_AGE.replace("/sdcard/Android/data", str(root))
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    # The headset's `adb shell` is mksh; bash has the same PIPESTATUS.
+    return subprocess.run(
+        ["bash", "-c", command], capture_output=True, text=True, check=True, env=env
+    ).stdout
+
+
+@pytest.mark.skipif(_gnu_stat() is None, reason="needs a `stat -c` (GNU or gstat), as on the headset")
+def test_take_age_finds_a_write_deep_in_thousands_of_files(tmp_path: Path) -> None:
+    # The newest write is an append to a file late in the walk, with every folder's mtime old:
+    # an answer from any first batch, or from the folders alone, reads hours idle.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "stat").symlink_to(str(_gnu_stat()))
+    last = _old_take_tree(tmp_path / "data", 3000)
+    with last.open("a") as handle:
+        handle.write("pose\n")
+    assert parse_take_age(_run_take_age(tmp_path / "data", bin_dir)) < 60
+
+
+@pytest.mark.skipif(_gnu_stat() is None, reason="needs a `stat -c` (GNU or gstat), as on the headset")
+def test_a_stat_batch_that_dies_is_never_read_as_idle(tmp_path: Path) -> None:
+    # Every file is old, so a partial read would say "idle for years". The shim answers its
+    # batch and then exits 255, as a dying stat does: xargs aborts the rest, and the read must
+    # refuse instead of passing on what the first batch said.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "stat").write_text(f'#!/bin/sh\n"{_gnu_stat()}" "$@"\nexit 255\n')
+    (bin_dir / "stat").chmod(0o755)
+    _old_take_tree(tmp_path / "data", 3000)
+    with pytest.raises(QuestUnavailableError, match="read only in part"):
+        parse_take_age(_run_take_age(tmp_path / "data", bin_dir))
 
 
 class Adb:

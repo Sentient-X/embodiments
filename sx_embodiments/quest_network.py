@@ -202,12 +202,15 @@ def parse_ping(text: str) -> PingResult:
 
 def parse_take_age(text: str) -> float:
     """Seconds since anything in a capture app's files folder was last written, from
-    `_TAKE_AGE`'s output: the headset's clock now, then one `<package> <newest mtime>` line per
-    capture app whose files folder exists. The newest mtime counts the folder itself and every
-    folder and file in it, so a take folder made a moment ago with nothing in it yet is a write.
+    `_TAKE_AGE`'s output: the headset's clock now, then one `<package> <newest mtime> <find exit>
+    <xargs exit>` line per capture app whose files folder exists. The newest mtime counts the
+    folder itself and every folder and file in it, so a take folder made a moment ago with
+    nothing in it yet is a write.
 
-    Fails closed (`QuestUnavailableError`): no capture app's folder at all, or any line it cannot
-    read, means nobody can tell that the headset is idle."""
+    Fails closed (`QuestUnavailableError`): no capture app's folder at all, any line it cannot
+    read, or a `find` or `xargs` that did not exit 0 (a folder it could not read, a stat batch
+    that died or aborted the rest) means nobody can tell that the headset is idle: the files
+    it missed may hold the newest write."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     if not lines:
         raise QuestUnavailableError("the headset said nothing about its takes")
@@ -217,25 +220,37 @@ def parse_take_age(text: str) -> float:
         raise QuestUnavailableError(f"unreadable headset clock: {lines[0]!r}") from error
     newest: list[int] = []
     for line in lines[1:]:
-        package, _, written = line.partition(" ")
-        if package not in CAPTURE_PACKAGES or not written.strip().isdigit():
+        fields = line.split()
+        if (
+            len(fields) != 4
+            or fields[0] not in CAPTURE_PACKAGES
+            or not all(field.isdigit() for field in fields[1:])
+        ):
             raise QuestUnavailableError(f"unreadable take times: {line!r}")
-        newest.append(int(written))
+        if fields[2:] != ["0", "0"]:
+            raise QuestUnavailableError(
+                f"the take times were read only in part (find exit {fields[2]}, xargs exit "
+                f"{fields[3]}): {fields[0]}"
+            )
+        newest.append(int(fields[1]))
     if not newest:
         raise QuestUnavailableError("no capture app's files folder on the headset")
     return float(max(0, now - max(newest)))
 
 
-#: Per capture app with a files folder: its package and the newest mtime of the folder and
-#: everything in it, on the headset's own clock (`headset-device` skill, recording watch).
-#: Paths stream through `xargs`, which splits them under the argument limit. The Quest's toybox
-#: `find -exec stat {} +` does not: on Rig 12 (20 019 entries, 2026-12-02) it failed with
-#: "Argument list too long" after 452, and the newest write it saw was 5.9 h old while a take
-#: was being written, so a recording headset read as idle.
+#: Per capture app with a files folder: its package, the newest mtime of the folder and
+#: everything in it on the headset's own clock (`headset-device` skill, recording watch), and
+#: the exit of `find` and `xargs`. Paths stream through `xargs`, which splits them under the
+#: argument limit. The Quest's toybox `find -exec stat {} +` does not: on Rig 12 (20 019
+#: entries, 2026-12-02) it failed with "Argument list too long" after 452, its error went to
+#: /dev/null, and the newest write it saw was 5.9 h old while a take was being written, so a
+#: recording headset read as idle. The exits travel with the number for the same reason: an
+#: error is never allowed to leave a plausible old answer. `adb shell` is mksh, which has
+#: PIPESTATUS; the line is unquoted on purpose, so the newline before the exits becomes a space.
 _TAKE_AGE: Final = "date +%s; " + " ".join(
     f'd=/sdcard/Android/data/{package}/files; if [ -d "$d" ]; then '
-    f'echo "{package} $(find "$d" -print0 2>/dev/null | xargs -0 stat -c %Y 2>/dev/null '
-    f'| sort -n | tail -1)"; fi;'
+    f'r=$(find "$d" -print0 2>/dev/null | xargs -0 stat -c %Y 2>/dev/null | sort -n | tail -1; '
+    f'echo " ${{PIPESTATUS[0]}} ${{PIPESTATUS[1]}}"); echo {package} $r; fi;'
     for package in CAPTURE_PACKAGES
 )
 
