@@ -1,9 +1,14 @@
 """The Quest network driver reads what a real headset prints, without a headset."""
 
+import os
+import subprocess
+from pathlib import Path
+
 import pytest
 
 from sx_embodiments.quest_capture import QuestUnavailableError
 from sx_embodiments.quest_network import (
+    CAPTURE_PACKAGES,
     AdbHeadset,
     QuestNetwork,
     Transport,
@@ -115,6 +120,42 @@ def test_take_age_is_the_headset_clock_less_the_newest_write_in_any_capture_app(
 def test_a_take_that_cannot_be_read_is_never_idle(said: str) -> None:
     with pytest.raises(QuestUnavailableError):
         parse_take_age(said)
+
+
+def test_take_age_reads_every_file_however_many_the_headset_holds() -> None:
+    # The Quest's toybox `find -exec ... {} +` fails past its argument limit and reads only the
+    # first batch (Rig 12, 2026-12-02: 452 of 20 019 entries, a recording headset read as idle).
+    # Paths go through `xargs -0`, which splits them.
+    from sx_embodiments.quest_network import _TAKE_AGE  # pyright: ignore[reportPrivateUsage]
+
+    assert "-exec" not in _TAKE_AGE
+    assert _TAKE_AGE.count("-print0") == _TAKE_AGE.count("xargs -0 stat -c %Y") == len(
+        CAPTURE_PACKAGES
+    )
+
+
+@pytest.mark.skipif(
+    subprocess.run(["stat", "-c", "%Y", "."], capture_output=True, check=False).returncode != 0,
+    reason="needs GNU or toybox stat (-c), as on the headset",
+)
+def test_take_age_command_finds_the_newest_write_among_thousands(tmp_path: Path) -> None:
+    from sx_embodiments.quest_network import _TAKE_AGE  # pyright: ignore[reportPrivateUsage]
+
+    files = tmp_path / "com.samusynth.OpenQuestCapture" / "files"
+    old = files / "20261119_110631"
+    old.mkdir(parents=True)
+    for n in range(3000):
+        (old / f"chunk_{n:05d}.bin").touch()
+    os.utime(old, (1_000_000_000, 1_000_000_000))
+    for child in old.iterdir():
+        os.utime(child, (1_000_000_000, 1_000_000_000))
+    os.utime(files, (1_000_000_000, 1_000_000_000))
+    take = files / "20261202_000327"
+    take.mkdir()
+    (take / "hmd_poses.csv").write_text("t\n")
+    command = _TAKE_AGE.replace("/sdcard/Android/data", str(tmp_path))
+    said = subprocess.run(["sh", "-c", command], capture_output=True, text=True, check=True).stdout
+    assert parse_take_age(said) < 60
 
 
 class Adb:

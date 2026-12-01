@@ -228,9 +228,14 @@ def parse_take_age(text: str) -> float:
 
 #: Per capture app with a files folder: its package and the newest mtime of the folder and
 #: everything in it, on the headset's own clock (`headset-device` skill, recording watch).
+#: Paths stream through `xargs`, which splits them under the argument limit. The Quest's toybox
+#: `find -exec stat {} +` does not: on Rig 12 (20 019 entries, 2026-12-02) it failed with
+#: "Argument list too long" after 452, and the newest write it saw was 5.9 h old while a take
+#: was being written, so a recording headset read as idle.
 _TAKE_AGE: Final = "date +%s; " + " ".join(
     f'd=/sdcard/Android/data/{package}/files; if [ -d "$d" ]; then '
-    f'echo "{package} $(find "$d" -exec stat -c %Y {{}} + 2>/dev/null | sort -n | tail -1)"; fi;'
+    f'echo "{package} $(find "$d" -print0 2>/dev/null | xargs -0 stat -c %Y 2>/dev/null '
+    f'| sort -n | tail -1)"; fi;'
     for package in CAPTURE_PACKAGES
 )
 
