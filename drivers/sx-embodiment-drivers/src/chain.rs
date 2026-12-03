@@ -534,6 +534,52 @@ impl Reports for () {
     }
 }
 
+/// What one serial servo (Feetech, Dynamixel) measured beyond its position in a hold read
+/// ([`ActuatorChain::keep_holding`]): one register read per servo. Its command answers report
+/// nothing (the SYNC WRITE has no answer, as the registry declares), so a command's feedback
+/// stays empty.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ServoAnswer {
+    pub bus_id: u16,
+    /// Whether the chain's last proven stop left this servo holding under torque.
+    pub held: bool,
+    /// What the servo answered, or `None` when it was silent, answered corrupt or with error
+    /// flags: an unanswered servo is never read as zero load.
+    pub reading: Option<ServoReading>,
+}
+
+/// One servo's answered hold read, in its shaft's coordinates (the actuator's, positive toward
+/// increasing encoder ticks).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ServoReading {
+    /// rad/s at the shaft.
+    pub velocity: f64,
+    /// N·m at the shaft: the servo's load register converted through its model's rating.
+    pub torque: f64,
+    /// The servo's one temperature sensor, °C.
+    pub celsius: u8,
+}
+
+impl Reports for ServoAnswer {
+    fn motion(&self) -> Option<(f64, f64)> {
+        self.reading
+            .filter(|reading| reading.velocity.is_finite() && reading.torque.is_finite())
+            .map(|reading| (reading.velocity, reading.torque))
+    }
+
+    fn temperature(&self) -> Option<(u16, MotorTemperature)> {
+        self.reading.map(|reading| {
+            (
+                self.bus_id,
+                MotorTemperature {
+                    mos_celsius: reading.celsius,
+                    rotor_celsius: reading.celsius,
+                },
+            )
+        })
+    }
+}
+
 /// A chain of bound actuators, in the embodiment's native state order.
 pub trait ActuatorChain {
     type Error: ChainError;

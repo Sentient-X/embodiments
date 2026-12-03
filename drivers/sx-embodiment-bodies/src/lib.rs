@@ -67,7 +67,9 @@ use std::time::Duration;
 use serde::Deserialize;
 use sx_damiao_can::b601;
 use sx_damiao_can::body::DamiaoBody;
-use sx_damiao_can::chain::{DAMIAO_CAN, DamiaoAxis, DamiaoChain, DamiaoChainError, MotorFeedback};
+use sx_damiao_can::chain::{
+    DAMIAO_CAN, DamiaoAxis, DamiaoChain, DamiaoChainError, MotorFeedback, MotorState,
+};
 use sx_damiao_can::observe::DamiaoObserver;
 use sx_dynamixel_serial::DYNAMIXEL_SERIAL;
 use sx_dynamixel_serial::body::{DynamixelBody, ServoSetup as DynamixelSetup};
@@ -81,7 +83,7 @@ use sx_embodiment_drivers::{
     ActuatorBus, ActuatorChain, ApproachLimit, Axes, AxisReading, BodyBindings, BodyError,
     BoundAxis, ChainError, ChainFailure, Chains, ChainsError, CommandRange, CompliantCommand,
     CompliantError, Feedforward, FeedforwardLimit, InstanceDrive, Masked, Observe, Receipt,
-    StopReport,
+    ServoAnswer, StopReport,
 };
 use sx_feetech_serial::FEETECH_SERIAL;
 use sx_feetech_serial::body::{FeetechBody, ServoSetup as FeetechSetup};
@@ -2367,6 +2369,90 @@ impl Answer for () {
         axes.iter()
             .map(|axis| MotorFeedback::unavailable(axis.binding.bus_id))
             .collect()
+    }
+}
+
+/// A serial servo's hold read in the body's one answer type: an answered servo as enabled when
+/// its last stop left it held (else disabled), its velocity, torque (N·m at the shaft) and its
+/// one temperature for both of a motor's; its position stays `NaN` (the axis reading carries
+/// it). A servo that did not answer, or a command (whose SYNC WRITE has no answer, so its
+/// feedback is empty), is `Unavailable`, reporting neither motion nor temperature.
+impl Answer for ServoAnswer {
+    fn into_feedback(answers: Axes<Self>, axes: &[BoundAxis]) -> Axes<MotorFeedback> {
+        if answers.len() != axes.len() {
+            return <() as Answer>::into_feedback(Axes::new(), axes);
+        }
+        answers
+            .iter()
+            .map(|answer| match answer.reading {
+                None => MotorFeedback::unavailable(answer.bus_id),
+                // The body's answer carries f32, as a Damiao frame measures it.
+                #[allow(clippy::cast_possible_truncation)]
+                Some(reading) => MotorFeedback {
+                    bus_id: answer.bus_id,
+                    state: if answer.held {
+                        MotorState::Enabled
+                    } else {
+                        MotorState::Disabled
+                    },
+                    position: f32::NAN,
+                    velocity: reading.velocity as f32,
+                    torque: reading.torque as f32,
+                    mos_celsius: reading.celsius,
+                    rotor_celsius: reading.celsius,
+                },
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod servo_answers {
+    use super::*;
+    use sx_embodiment_drivers::{Reports, ServoReading};
+
+    fn axes() -> Vec<BoundAxis> {
+        BodyBindings::parse(sx_feetech_serial::static_upper_body::BINDINGS)
+            .expect("bindings")
+            .axes
+            .into_iter()
+            .take(2)
+            .collect()
+    }
+
+    #[test]
+    fn a_servos_hold_read_reaches_the_body_as_its_torque_and_a_silent_one_as_unavailable() {
+        let answers: Axes<ServoAnswer> = [
+            ServoAnswer {
+                bus_id: 1,
+                held: true,
+                reading: Some(ServoReading {
+                    velocity: -0.5,
+                    torque: -0.75,
+                    celsius: 41,
+                }),
+            },
+            ServoAnswer {
+                bus_id: 2,
+                held: true,
+                reading: None,
+            },
+        ]
+        .into_iter()
+        .collect();
+        let body = <ServoAnswer as Answer>::into_feedback(answers, &axes());
+        assert_eq!(body[0].motion(), Some((-0.5, -0.75)));
+        assert_eq!(body[0].state, MotorState::Enabled);
+        assert_eq!(
+            body[0].temperature().map(|(id, t)| (id, t.hottest())),
+            Some((1, 41))
+        );
+        assert_eq!((body[1].motion(), body[1].temperature()), (None, None));
+        assert_eq!(body[1].bus_id, 2);
+        // A command's empty feedback is one unavailable answer per axis.
+        let command = <ServoAnswer as Answer>::into_feedback(Axes::new(), &axes());
+        assert_eq!(command.len(), 2);
+        assert!(command.iter().all(|answer| answer.motion().is_none()));
     }
 }
 

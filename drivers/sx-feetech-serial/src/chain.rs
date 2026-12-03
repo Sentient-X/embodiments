@@ -170,8 +170,8 @@ use sx_embodiment_drivers::serial::SerialPort;
 use sx_embodiment_drivers::{
     ActuatorBus, ActuatorChain, ActuatorModel, Axes, AxisReading, BindingError, BodyError,
     BoundAxis, ChainError, ChainFailure, CommandRange, CompliantCommand, CompliantError, Evidence,
-    Feedforward, MissingReason, Motor, Receipt, StopReport, TargetError, check_compliant,
-    check_reach, fresh_positions, validate_chain,
+    Feedforward, MissingReason, Motor, Receipt, ServoAnswer, ServoReading, StopReport, TargetError,
+    check_compliant, check_reach, fresh_positions, validate_chain,
 };
 pub use sx_embodiment_drivers::{ApproachLimit, BRING_UP_APPROACH};
 use thiserror::Error;
@@ -180,7 +180,8 @@ use crate::scservo_sdk::{
     CommResult, GroupSyncRead, GroupSyncWrite, MAX_ID, ProtocolPacketHandler, SMS_STS_ACC,
     SMS_STS_GOAL_POSITION_L, SMS_STS_GOAL_SPEED_L, SMS_STS_MAX_ANGLE_LIMIT_L,
     SMS_STS_MIN_ANGLE_LIMIT_L, SMS_STS_MODE, SMS_STS_MODEL_L, SMS_STS_OFS_L,
-    SMS_STS_PRESENT_POSITION_L, SMS_STS_TORQUE_ENABLE, SmsSts,
+    SMS_STS_PRESENT_LOAD_L, SMS_STS_PRESENT_POSITION_L, SMS_STS_PRESENT_SPEED_L,
+    SMS_STS_PRESENT_TEMPERATURE, SMS_STS_TORQUE_ENABLE, SmsSts,
 };
 
 /// `ActuatorModel.FEETECH_STS3215` in the registry.
@@ -208,6 +209,18 @@ const SYNC_READ_LENGTH: u8 = SMS_STS_PRESENT_POSITION_L + 2 - SMS_STS_TORQUE_ENA
 const PRESENT_POSITION_SIGN_BIT: u32 = 15;
 /// `Homing_Offset`'s sign bit (`LeRobot` `STS_SMS_SERIES_ENCODINGS_TABLE`).
 const HOMING_OFFSET_SIGN_BIT: u32 = 11;
+/// `Present_Speed`'s sign bit (`SMS_STS::ReadSpeed` in `FTServo_Arduino` `src/SMS_STS.cpp`;
+/// `LeRobot` `STS_SMS_SERIES_ENCODINGS_TABLE`), its magnitude in `Goal_Speed` steps.
+const PRESENT_SPEED_SIGN_BIT: u32 = 15;
+/// `Present_Load`'s sign bit: sign-magnitude at bit 10 (`SMS_STS::ReadLoad` in `FTServo_Arduino`
+/// `src/SMS_STS.cpp`; `LeRobot` `STS_SMS_SERIES_ENCODINGS_TABLE`).
+pub(crate) const PRESENT_LOAD_SIGN_BIT: u32 = 10;
+/// `Present_Load`'s full scale: its magnitude counts tenths of a percent of the drive's output
+/// (the vendor's "0.1%"), so 1000 is the servo driving at its stall torque.
+const PRESENT_LOAD_FULL_SCALE: f64 = 1000.0;
+/// A hold read's registers: `Present_Position` (56) through `Present_Temperature` (63), which
+/// carry `Present_Speed` (58) and `Present_Load` (60) between them.
+const HOLD_READ_LENGTH: u8 = SMS_STS_PRESENT_TEMPERATURE + 1 - SMS_STS_PRESENT_POSITION_L;
 
 // The control-table addresses `sms_sts.py` does not name, from `LeRobot`'s
 // `STS_SMS_SERIES_CONTROL_TABLE` (`src/lerobot/motors/feetech/tables.py:41-100`).
@@ -701,6 +714,77 @@ pub(crate) fn present_position<P: SerialPort>(
         )),
         received,
     }
+}
+
+/// `Present_Load` (60..=61) as a signed share of the servo's stall torque, -1 to 1, positive
+/// driving toward increasing ticks: sign-magnitude at bit 10, tenths of a percent.
+#[must_use]
+pub fn load_share(raw: u16) -> f64 {
+    f64::from(ProtocolPacketHandler::<()>::scs_tohost(
+        raw,
+        PRESENT_LOAD_SIGN_BIT,
+    )) / PRESENT_LOAD_FULL_SCALE
+}
+
+/// One servo's hold read: `Present_Position` through `Present_Temperature` (56..=63) in one
+/// `READ`, as its axis's reading (as [`present_position`] reads it) and its answer: velocity
+/// from `Present_Speed` (steps/s, sign at bit 15), torque from `Present_Load` as
+/// [`load_share`] of its model's stall torque (the registry's `peak_torque_nm`, the STS3215's
+/// 30 kg·cm at 12 V), both at the shaft, and its temperature. A servo that is silent, answers
+/// corrupt or with error flags answers nothing: its torque is unknown, never zero.
+pub(crate) fn present_answer<P: SerialPort>(
+    ph: &mut ProtocolPacketHandler<P>,
+    servo: &FeetechServo,
+    held: bool,
+) -> (AxisReading, ServoAnswer) {
+    let (data, result, error) =
+        ph.read_tx_rx(servo.scs_id(), SMS_STS_PRESENT_POSITION_L, HOLD_READ_LENGTH);
+    let received = Instant::now();
+    let mut answer = ServoAnswer {
+        bus_id: servo.axis.binding.bus_id,
+        held,
+        reading: None,
+    };
+    if result != CommResult::Success || error != 0 {
+        return (unanswered(result, error), answer);
+    }
+    let data = data.as_slice();
+    let word = |address: u8| {
+        let at = usize::from(address - SMS_STS_PRESENT_POSITION_L);
+        match (data.get(at), data.get(at + 1)) {
+            (Some(low), Some(high)) => Some(ph.scs_makeword(*low, *high)),
+            _ => None,
+        }
+    };
+    let celsius = data
+        .get(usize::from(
+            SMS_STS_PRESENT_TEMPERATURE - SMS_STS_PRESENT_POSITION_L,
+        ))
+        .copied();
+    let (Some(position), Some(speed), Some(load), Some(celsius)) = (
+        word(SMS_STS_PRESENT_POSITION_L),
+        word(SMS_STS_PRESENT_SPEED_L),
+        word(SMS_STS_PRESENT_LOAD_L),
+        celsius,
+    ) else {
+        return (AxisReading::Missing(MissingReason::Corrupt), answer);
+    };
+    answer.reading = Some(ServoReading {
+        velocity: f64::from(ProtocolPacketHandler::<()>::scs_tohost(
+            speed,
+            PRESENT_SPEED_SIGN_BIT,
+        )) * SPEED_STEP_RAD_PER_S,
+        torque: load_share(load) * servo.axis.binding.model.rating().peak_torque_nm,
+        celsius,
+    });
+    let reading = AxisReading::Fresh {
+        position: servo.joint_from_raw(ProtocolPacketHandler::<()>::scs_tohost(
+            position,
+            PRESENT_POSITION_SIGN_BIT,
+        )),
+        received,
+    };
+    (reading, answer)
 }
 
 impl<P: SerialPort> FeetechChain<P> {
@@ -1363,9 +1447,9 @@ impl<P: SerialPort> FeetechChain<P> {
 
 impl<P: SerialPort> ActuatorChain for FeetechChain<P> {
     type Error = FeetechChainError;
-    /// The SYNC WRITE that carries a command has no answer; its observed joints are the SYNC
-    /// READ that follows it.
-    type Feedback = ();
+    /// The SYNC WRITE that carries a command has no answer, so a command's feedback is empty
+    /// (its observed joints are the SYNC READ that follows it); a hold read answers per servo.
+    type Feedback = ServoAnswer;
 
     /// Exchanges on the way to enabling (a register write and its acknowledgement, or a
     /// register read) answered corrupt or not at all and tried once more.
@@ -1381,7 +1465,7 @@ impl<P: SerialPort> ActuatorChain for FeetechChain<P> {
         &self.commandable
     }
 
-    fn command(&mut self, joints: &[f64]) -> Result<Receipt<()>, FeetechChainError> {
+    fn command(&mut self, joints: &[f64]) -> Result<Receipt<ServoAnswer>, FeetechChainError> {
         if self.stop_pending {
             return Err(FeetechChainError::StopPending);
         }
@@ -1557,10 +1641,18 @@ impl<P: SerialPort> ActuatorChain for FeetechChain<P> {
         self.settle(&hold)
     }
 
-    /// Every servo's `Present_Position`, as a command's SYNC READ would see it: nothing is
-    /// written, a held servo holds its goal on its own.
-    fn keep_holding(&mut self) -> Result<Receipt<()>, FeetechChainError> {
-        let readings = self.present_positions();
+    /// Every servo's hold read ([`present_answer`]): one `READ` of 56..=63 per servo, as many
+    /// exchanges as a position read, six more bytes in each answer. Nothing is written: a held
+    /// servo holds its goal on its own. Each answer is the servo's measured velocity, torque
+    /// (from `Present_Load`) and temperature, or nothing for one that did not answer.
+    fn keep_holding(&mut self) -> Result<Receipt<ServoAnswer>, FeetechChainError> {
+        let mut readings: Axes<AxisReading> = Axes::new();
+        let mut feedback: Axes<ServoAnswer> = Axes::new();
+        for (servo, held) in self.servos.iter().zip(&self.holding) {
+            let (reading, answer) = present_answer(&mut self.sms.ph, servo, *held);
+            readings.push(reading);
+            feedback.push(answer);
+        }
         let observed: Axes<f64> = readings
             .iter()
             .map(|reading| reading.position().unwrap_or(f64::NAN))
@@ -1569,7 +1661,7 @@ impl<P: SerialPort> ActuatorChain for FeetechChain<P> {
         Ok(Receipt {
             evidence: Evidence::DispatchAttempted,
             observed,
-            feedback: Axes::new(),
+            feedback,
         })
     }
 
