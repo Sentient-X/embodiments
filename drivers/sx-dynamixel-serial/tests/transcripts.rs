@@ -889,10 +889,10 @@ fn close(actual: f64, expected: f64) -> bool {
 }
 
 /// A hold read is one READ of 126..=146 per servo, nothing written: each servo's
-/// `Present Current` in its model's steps (XL330 1 mA, XM430 2.69 mA) as its share of the
-/// model's stall current (1.47 A, 2.3 A) times its stall torque (0.52, 4.1 N·m).
+/// `Present Current` in its model's steps (XL330 1 mA, XM430 2.69 mA) as its signed share of the
+/// model's stall current (1.47 A, 2.3 A), never as a torque.
 #[test]
-fn a_hold_read_reports_each_servos_current_as_signed_torque_at_the_shaft() {
+fn a_hold_read_reports_each_servos_current_as_its_signed_drive_share() {
     let golden = golden();
     let reads = [
         read(1, PRESENT_CURRENT, &hold_image(-300, 0, REST, 38)),
@@ -912,10 +912,12 @@ fn a_hold_read_reports_each_servos_current_as_signed_torque_at_the_shaft() {
         .collect();
     assert_eq!(sent, asked, "one READ per servo, as a position read");
     let feedback = &receipt.feedback;
-    let (_, finger) = feedback[0].motion().expect("measured");
-    assert!(close(finger, -300.0 * 0.001 / 1.47 * 0.52), "{finger}");
-    let (velocity, wrist) = feedback[1].motion().expect("measured");
-    assert!(close(wrist, 400.0 * 0.002_69 / 2.3 * 4.1), "{wrist}");
+    assert!(feedback.iter().all(|answer| answer.motion().is_none()));
+    let finger = feedback[0].drive_share().expect("measured");
+    assert!(close(finger, -300.0 * 0.001 / 1.47), "{finger}");
+    let wrist = feedback[1].drive_share().expect("measured");
+    assert!(close(wrist, 400.0 * 0.002_69 / 2.3), "{wrist}");
+    let velocity = feedback[1].reading.expect("answered").velocity;
     assert!(
         close(velocity, -10.0 * 0.229 * std::f64::consts::TAU / 60.0),
         "{velocity}"
@@ -929,7 +931,7 @@ fn a_hold_read_reports_each_servos_current_as_signed_torque_at_the_shaft() {
 }
 
 #[test]
-fn a_silent_servos_hold_read_reports_no_torque_never_zero() {
+fn a_silent_servos_hold_read_reports_no_load_never_zero() {
     let golden = golden();
     let mut reads = [
         read(1, PRESENT_CURRENT, &hold_image(-300, 0, REST, 38)),
@@ -938,8 +940,8 @@ fn a_silent_servos_hold_read_reports_no_torque_never_zero() {
     reads[1].response = String::new();
     let mut chain = held_chain(&golden, &reads);
     let receipt = chain.keep_holding().expect("read");
-    assert!(receipt.feedback[0].motion().is_some());
-    assert_eq!(receipt.feedback[1].motion(), None);
+    assert!(receipt.feedback[0].drive_share().is_some());
+    assert_eq!(receipt.feedback[1].drive_share(), None);
     assert_eq!(receipt.feedback[1].temperature(), None);
     assert!(receipt.observed[1].is_nan());
     let readings = chain.command_readings().expect("readings");

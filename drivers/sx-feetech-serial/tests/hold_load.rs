@@ -1,7 +1,7 @@
 //! A held neck's hold read reports each servo's load: one `READ` of `Present_Position` through
 //! `Present_Temperature` per servo, as many exchanges as a position read, its `Present_Load`
-//! (sign-magnitude at bit 10, tenths of a percent) converted to N·m at the shaft through the
-//! STS3215's stall torque, and a silent servo reporting nothing rather than zero load.
+//! (sign-magnitude at bit 10, tenths of a percent) as a signed drive share and never as a
+//! torque, and a silent servo reporting nothing rather than zero load.
 
 use sx_embodiment_drivers::{ActuatorChain, BodyBindings, Reports, Rest};
 use sx_feetech_serial::sim::SimBus;
@@ -14,9 +14,6 @@ const CALIBRATION: MotorCalibration = MotorCalibration {
     range_min: 0,
     range_max: 4095,
 };
-
-/// The registry's STS3215 stall torque, N·m (30 kg·cm at 12 V).
-const STALL_NM: f64 = 2.94;
 
 /// `READ` (0x02) of eight registers from `Present_Position` (56).
 const HOLD_READ: [u8; 2] = [56, 8];
@@ -55,7 +52,7 @@ fn close(actual: f64, expected: f64) -> bool {
 }
 
 #[test]
-fn a_held_servos_load_is_its_signed_share_of_stall_torque_at_the_shaft() {
+fn a_held_servos_load_is_its_signed_drive_share_and_never_a_torque() {
     let (mut chain, bus) = held_neck();
     // Servo 2 drives a quarter of stall toward decreasing ticks; servo 3 half toward increasing.
     put(&bus, 2, 60, 0x0400 | 250);
@@ -66,11 +63,15 @@ fn a_held_servos_load_is_its_signed_share_of_stall_torque_at_the_shaft() {
     let receipt = chain.keep_holding().expect("read");
     let feedback = &receipt.feedback;
     assert_eq!(feedback.len(), 6);
-    let torque = |index: usize| feedback[index].motion().expect("measured").1;
-    assert!(close(torque(1), -0.25 * STALL_NM), "{}", torque(1));
-    assert!(close(torque(2), 0.5 * STALL_NM), "{}", torque(2));
-    assert!(close(torque(3), 0.0), "unloaded reads zero");
-    let (velocity, _) = feedback[3].motion().expect("measured");
+    let share = |index: usize| feedback[index].drive_share().expect("measured");
+    assert!(close(share(1), -0.25), "{}", share(1));
+    assert!(close(share(2), 0.5), "{}", share(2));
+    assert!(close(share(3), 0.0), "unloaded reads zero");
+    assert!(
+        feedback.iter().all(|answer| answer.motion().is_none()),
+        "a drive share is never reported as a torque"
+    );
+    let velocity = feedback[3].reading.expect("answered").velocity;
     assert!(
         close(velocity, -100.0 * std::f64::consts::TAU / 4096.0),
         "{velocity}"
@@ -89,9 +90,9 @@ fn a_silent_servo_reports_no_load_never_zero_and_the_rest_stand() {
     bus.kill(5);
     let receipt = chain.keep_holding().expect("read");
     assert_eq!(
-        receipt.feedback[4].motion(),
+        receipt.feedback[4].drive_share(),
         None,
-        "silent: unknown, not 0 N·m"
+        "silent: unknown, not zero load"
     );
     assert_eq!(receipt.feedback[4].temperature(), None);
     assert_eq!(receipt.feedback[4].bus_id, 5);
@@ -99,15 +100,15 @@ fn a_silent_servo_reports_no_load_never_zero_and_the_rest_stand() {
     let readings = chain.command_readings().expect("readings");
     assert!(!readings[4].is_fresh());
     assert!(close(
-        receipt.feedback[1].motion().expect("measured").1,
-        0.3 * STALL_NM
+        receipt.feedback[1].drive_share().expect("measured"),
+        0.3
     ));
     assert!(
         receipt
             .feedback
             .iter()
             .enumerate()
-            .all(|(index, answer)| index == 4 || answer.motion().is_some())
+            .all(|(index, answer)| index == 4 || answer.drive_share().is_some())
     );
 }
 

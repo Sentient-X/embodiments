@@ -127,21 +127,22 @@ pub fn model_number(model: ActuatorModel) -> Option<u16> {
 /// Each known model's `Present Current(126)` step, mA, and its stall current at the supply
 /// its stall torque (the registry's `peak_torque_nm`) is rated at, A, from its e-manual page
 /// (`docs/en/dxl/x/xl330-m288.md`: 1 mA, 0.52 N·m at 5 V and 1.47 A; `xm430-w350.md`: 2.69 mA,
-/// 4.1 N·m at 12 V and 2.3 A). A servo's torque is its current's share of the stall current
-/// times the stall torque: the e-manual's torque-current curve taken as a line through stall,
-/// which overstates a light load by the no-load current's share (about 0.1 A on either).
+/// 4.1 N·m at 12 V and 2.3 A). A servo's drive share is its current's share of the stall
+/// current: not a torque, since it carries the no-load current (about 0.1 A on either) and
+/// reads a held joint's gravity less gear friction.
 pub const CURRENT_TO_STALL: [(ActuatorModel, f64, f64); 2] = [
     (DYNAMIXEL_XL330_M288, 1.0, 1.47),
     (DYNAMIXEL_XM430_W350, 2.69, 2.3),
 ];
 
-/// N·m at the shaft per `Present Current` step for `model`, when this crate knows the model.
+/// Share of the stall current per `Present Current` step for `model`, when this crate knows
+/// the model.
 #[must_use]
-pub fn torque_per_current_step(model: ActuatorModel) -> Option<f64> {
+pub fn drive_share_per_current_step(model: ActuatorModel) -> Option<f64> {
     CURRENT_TO_STALL
         .iter()
         .find(|(known, _, _)| *known == model)
-        .map(|(_, step_ma, stall_a)| step_ma / 1000.0 / stall_a * model.rating().peak_torque_nm)
+        .map(|(_, step_ma, stall_a)| step_ma / 1000.0 / stall_a)
 }
 
 // The X series' control table (e-manual "Control Table"; `LeRobot` `X_SERIES_CONTROL_TABLE`).
@@ -590,10 +591,11 @@ pub(crate) fn present_position<P: SerialPort>(
 
 /// One servo's hold read: `Present Current` through `Present Temperature` (126..=146) in one
 /// `READ`, as its axis's reading (as [`present_position`] reads it) and its answer: velocity
-/// from `Present Velocity` (0.229 rev/min steps), torque from `Present Current` through its
-/// model's [`torque_per_current_step`], both at the shaft (positive toward increasing ticks,
-/// as `Drive Mode` leaves the servo's own direction), and its temperature. A servo that is
-/// silent, answers corrupt or with an error answers nothing: its torque is unknown, never zero.
+/// from `Present Velocity` (0.229 rev/min steps), its drive share from `Present Current`
+/// through its model's [`drive_share_per_current_step`], both at the shaft (positive toward
+/// increasing ticks, as `Drive Mode` leaves the servo's own direction), and its temperature. A
+/// servo that is silent, answers corrupt or with an error answers nothing: its load is unknown,
+/// never zero.
 pub(crate) fn present_answer<P: SerialPort>(
     ph: &mut Protocol2PacketHandler<P>,
     servo: &DynamixelServo,
@@ -622,11 +624,11 @@ pub(crate) fn present_answer<P: SerialPort>(
         return (AxisReading::Missing(MissingReason::Corrupt), answer);
     };
     // Open refuses a model this crate does not know, so every servo here has a step.
-    let torque = torque_per_current_step(servo.axis.binding.model)
+    let drive_share = drive_share_per_current_step(servo.axis.binding.model)
         .map_or(f64::NAN, |step| f64::from(signed2(current)) * step);
     answer.reading = Some(ServoReading {
         velocity: f64::from(signed(velocity)) * PROFILE_VELOCITY_STEP_RAD_PER_S,
-        torque,
+        drive_share,
         celsius,
     });
     let reading = AxisReading::Fresh {
@@ -1174,8 +1176,8 @@ impl<P: SerialPort> ActuatorChain for DynamixelChain<P> {
 
     /// Every servo's hold read ([`present_answer`]): one `READ` of 126..=146 per servo, as
     /// many exchanges as a position read, seventeen more bytes in each answer. Nothing is
-    /// written. Each answer is the servo's measured velocity, torque (from `Present Current`)
-    /// and temperature, or nothing for one that did not answer.
+    /// written. Each answer is the servo's measured velocity, drive share (from `Present
+    /// Current`) and temperature, or nothing for one that did not answer.
     fn keep_holding(&mut self) -> Result<Receipt<ServoAnswer>, DynamixelChainError> {
         let mut readings: Axes<AxisReading> = Axes::new();
         let mut feedback: Axes<ServoAnswer> = Axes::new();

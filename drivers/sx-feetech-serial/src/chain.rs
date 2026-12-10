@@ -730,8 +730,9 @@ pub(crate) fn present_position<P: SerialPort>(
     }
 }
 
-/// `Present_Load` (60..=61) as a signed share of the servo's stall torque, -1 to 1, positive
-/// driving toward increasing ticks: sign-magnitude at bit 10, tenths of a percent.
+/// `Present_Load` (60..=61) as a signed share of the servo's drive, -1 to 1, positive driving
+/// toward increasing ticks: sign-magnitude at bit 10, tenths of a percent of output duty. A duty,
+/// not a torque: it scales with supply and reads a held joint's gravity less gear friction.
 #[must_use]
 pub fn load_share(raw: u16) -> f64 {
     f64::from(ProtocolPacketHandler::<()>::scs_tohost(
@@ -742,10 +743,9 @@ pub fn load_share(raw: u16) -> f64 {
 
 /// One servo's hold read: `Present_Position` through `Present_Temperature` (56..=63) in one
 /// `READ`, as its axis's reading (as [`present_position`] reads it) and its answer: velocity
-/// from `Present_Speed` (steps/s, sign at bit 15), torque from `Present_Load` as
-/// [`load_share`] of its model's stall torque (the registry's `peak_torque_nm`, the STS3215's
-/// 30 kg·cm at 12 V), both at the shaft, and its temperature. A servo that is silent, answers
-/// corrupt or with error flags answers nothing: its torque is unknown, never zero.
+/// from `Present_Speed` (steps/s, sign at bit 15), its drive share from `Present_Load`
+/// ([`load_share`]), both at the shaft, and its temperature. A servo that is silent, answers
+/// corrupt or with error flags answers nothing: its load is unknown, never zero.
 pub(crate) fn present_answer<P: SerialPort>(
     ph: &mut ProtocolPacketHandler<P>,
     servo: &FeetechServo,
@@ -788,7 +788,7 @@ pub(crate) fn present_answer<P: SerialPort>(
             speed,
             PRESENT_SPEED_SIGN_BIT,
         )) * SPEED_STEP_RAD_PER_S,
-        torque: load_share(load) * servo.axis.binding.model.rating().peak_torque_nm,
+        drive_share: load_share(load),
         celsius,
     });
     let reading = AxisReading::Fresh {
@@ -1861,8 +1861,8 @@ impl<P: SerialPort> ActuatorChain for FeetechChain<P> {
 
     /// Every servo's hold read ([`present_answer`]): one `READ` of 56..=63 per servo, as many
     /// exchanges as a position read, six more bytes in each answer. Nothing is written: a held
-    /// servo holds its goal on its own. Each answer is the servo's measured velocity, torque
-    /// (from `Present_Load`) and temperature, or nothing for one that did not answer.
+    /// servo holds its goal on its own. Each answer is the servo's measured velocity, drive
+    /// share (from `Present_Load`) and temperature, or nothing for one that did not answer.
     fn keep_holding(&mut self) -> Result<Receipt<ServoAnswer>, FeetechChainError> {
         let mut readings: Axes<AxisReading> = Axes::new();
         let mut feedback: Axes<ServoAnswer> = Axes::new();
