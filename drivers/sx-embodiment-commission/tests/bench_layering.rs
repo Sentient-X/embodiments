@@ -1,13 +1,14 @@
 //! Never skip a layer: a bench tool reaches a robot through the embodiment layer
 //! (`sx_embodiment_bodies` to open or observe a body, the governor to move it), never by a
 //! vendor's protocol, transport or serial port. Three such tools broke on 2026-10-26 the moment
-//! the registry changed. This check reads every bench binary's source and refuses one that
-//! names a vendor crate, a CAN or serial port, or a USB stack.
+//! the registry changed. This check reads every bench binary's source, including the modules
+//! a binary keeps in its own `src/bin/<name>/` directory, and refuses one that names a
+//! vendor crate, a CAN or serial port, or a USB stack.
 //!
 //! A tool that still does is listed in [`NOT_YET`] with why, and the list only shrinks: a
 //! listed tool that no longer names a vendor fails the check until its entry is removed.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What a bench binary must not name: the vendor crates, the raw ports and the USB stacks.
 const VENDOR: &[&str] = &[
@@ -30,17 +31,39 @@ const NOT_YET: &[(&str, &str)] = &[(
      wrist skips onto out_of_service",
 )];
 
+/// Every Rust source under `dir`, descending into a binary's module directories.
+fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("a source directory") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            sources(&path, found);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            found.push(path);
+        }
+    }
+}
+
 #[test]
 fn bench_tools_go_through_the_embodiment_layer() {
     let bins = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin");
+    let mut files = Vec::new();
+    sources(&bins, &mut files);
+    // A binary's own module is checked too, so a layer skip cannot hide one directory down.
+    assert!(
+        files
+            .iter()
+            .any(|path| path.parent() != Some(bins.as_path())),
+        "expected sx-teach's modules under src/bin/sx-teach/"
+    );
     let mut refused = Vec::new();
     let mut stale = Vec::new();
-    for entry in std::fs::read_dir(&bins).expect("src/bin") {
-        let path = entry.expect("an entry").path();
+    for path in files {
+        // Named relative to src/bin: `sx-identify.rs`, `sx-teach/camera.rs`.
         let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .expect("a file name")
+            .strip_prefix(&bins)
+            .expect("under src/bin")
+            .to_str()
+            .expect("a UTF-8 path")
             .to_owned();
         let source = std::fs::read_to_string(&path).expect("source");
         let named: Vec<&str> = VENDOR

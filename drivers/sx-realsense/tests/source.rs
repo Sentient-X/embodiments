@@ -193,8 +193,6 @@ fn a_frame_not_in_global_time_or_at_another_raster_is_refused() {
         },
         frame(Stream::Color, 1, EPOCH_MS + 40.0, (640, 480)),
         frame(Stream::Infrared1, 1, EPOCH_MS + 40.0, (1280, 720)),
-        // Further ahead of the host than the regression's uncertainty.
-        frame(Stream::Color, 1, EPOCH_MS + 90.0, (1280, 720)),
     ] {
         let mut source = RealSenseSource::with_clock(
             RecordedDevice::new([vec![bad]]),
@@ -203,6 +201,81 @@ fn a_frame_not_in_global_time_or_at_another_raster_is_refused() {
         );
         assert!(matches!(source.next(), Err(CaptureError::Device(_))));
     }
+}
+
+#[test]
+fn transient_clock_lead_discards_only_the_bad_frame() {
+    let request = CaptureRequest::for_track(
+        &track(&document(PLANS, "humanoid-head-color")),
+        Emitter::Off,
+    )
+    .unwrap();
+    let raster = (1280, 720);
+    let start = Instant::now();
+    let mut source = RealSenseSource::with_clock(
+        RecordedDevice::new([
+            vec![frame(Stream::Color, 1, EPOCH_MS + 90.0, raster)],
+            vec![frame(Stream::Color, 2, EPOCH_MS + 100.0, raster)],
+        ]),
+        request.clone(),
+        clock(start),
+    );
+    let good = source.next().unwrap();
+    assert!(
+        (good
+            .captured
+            .wall
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64()
+            * 1000.0
+            - EPOCH_MS
+            - 100.0)
+            .abs()
+            < 0.001
+    );
+    let mut elapsed = 0;
+    let mut source = RealSenseSource::with_clock(
+        RecordedDevice::new([
+            vec![frame(Stream::Color, 1, EPOCH_MS + 100.0, raster)],
+            vec![frame(Stream::Color, 2, EPOCH_MS + 5100.0, raster)],
+        ]),
+        request,
+        Box::new(move || {
+            let time = Duration::from_secs(elapsed);
+            elapsed += 5;
+            HostSample {
+                monotonic: start + time,
+                wall: UNIX_EPOCH + Duration::from_secs_f64(EPOCH_MS / 1000.0) + time,
+            }
+        }),
+    );
+    assert!(matches!(source.next(), Err(CaptureError::Device(_))));
+}
+
+#[test]
+fn a_clock_lead_after_the_first_exposure_is_refused_not_discarded() {
+    let request = CaptureRequest::for_track(
+        &track(&document(PLANS, "humanoid-head-color")),
+        Emitter::Off,
+    )
+    .unwrap();
+    let raster = (1280, 720);
+    let mut source = RealSenseSource::with_clock(
+        RecordedDevice::new([
+            vec![frame(Stream::Color, 1, EPOCH_MS + 40.0, raster)],
+            // 50 ms past the next host sample: past the regression's uncertainty.
+            vec![frame(Stream::Color, 2, EPOCH_MS + 160.0, raster)],
+            vec![frame(Stream::Color, 3, EPOCH_MS + 120.0, raster)],
+        ]),
+        request,
+        clock(Instant::now()),
+    );
+    source.next().expect("the settled first exposure");
+    let Err(CaptureError::Device(reason)) = source.next() else {
+        panic!("a lead mid-capture must stop the track");
+    };
+    assert!(reason.contains("leads the host clock"), "{reason}");
 }
 
 #[test]
