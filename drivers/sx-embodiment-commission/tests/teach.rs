@@ -1853,8 +1853,13 @@ fn pilot_refuses_velocity_and_start_stop_acceleration_without_moving_to_start() 
         take.samples[1].t_s = 0.01;
         take.samples[1].position[rig.selected] += delta;
         rig.controller.set_episode(take).unwrap();
-        assert_eq!(rig.tick(None).mode, Mode::Hold);
-        let refusal = rig.controller.take_replay_refusal().unwrap();
+        let refusal = (0..8)
+            .find_map(|_| {
+                assert_eq!(rig.tick(None).mode, Mode::Hold);
+                rig.controller.take_replay_refusal()
+            })
+            .expect("bounded preflight refuses the invalid take");
+
         assert!(
             refusal.contains(SELECTED) && refusal.contains(reason),
             "{refusal}"
@@ -1883,8 +1888,11 @@ fn pilot_tracks_the_selected_rate_and_captures_dispatched_positions() {
             })
             .collect();
         rig.controller.set_episode(take).unwrap();
-        rig.tick(None);
-        rig.tick(None);
+        for _ in 0..8 {
+            if rig.tick(None).mode == Mode::Hold && rig.controller.replay_ready() {
+                break;
+            }
+        }
         assert!(
             rig.controller.replay_ready(),
             "{:?}",
