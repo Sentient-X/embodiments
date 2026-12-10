@@ -57,8 +57,12 @@ impl CameraTake {
             .map_err(|error| error.to_string())
     }
 
+    /// Wait for the recorder to exit. Without a saved window first, closing the window
+    /// channel here tells it the take was abandoned, so it never waits for one.
     pub fn finish(self) -> Result<(), String> {
-        self.done.recv().map_err(|error| error.to_string())?
+        let Self { finish, done } = self;
+        drop(finish);
+        done.recv().map_err(|error| error.to_string())?
     }
 }
 

@@ -847,6 +847,15 @@ impl<C: ActuatorChain> Controller<C> {
             self.target.copy_from_slice(&self.q);
             self.pause_since_still = None;
             self.pause_reason = None;
+            // The pause held the support it had, which may be the guidance profile's. Blend
+            // back to the model as an ordinary Teach-to-Hold does, never in one tick.
+            if let Some(guidance) = &mut self.guidance {
+                let now = Instant::now();
+                guidance.started = Some(now);
+                guidance.last = Some(now);
+                guidance.from.copy_from_slice(&self.applied_gravity);
+                guidance.returning = true;
+            }
             self.mode = Mode::Hold;
         }
         let elapsed = self.last.elapsed();
@@ -1864,6 +1873,10 @@ impl<C: ActuatorChain> Controller<C> {
             return Err("control timing exceeded 50 ms while monitoring a paused hold".into());
         }
         self.last = Instant::now();
+        // The proof that every motor still answers is this fresh read plus check_feedback's
+        // complete, finite reply below. A chain's `held` set and its evidence are not that
+        // proof on their own: Damiao counts a motor sent its hold as held and reports bus
+        // evidence even for a silent one.
         self.observe(true)?;
         let receipt = self.governor.keep_holding().map_err(|e| e.to_string())?;
         self.monitor_hold(&receipt);

@@ -2180,3 +2180,217 @@ fn replay_approach_waits_for_position_tolerance_and_native_velocity() {
     }
     assert_eq!(moving.controller.mode(), Mode::ReadyReplay);
 }
+
+// Paused-hold and replay checks added by the refute pass on #344-#346.
+fn pause_until_resume_ready(rig: &mut Rig) {
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(rig.controller.tick(None).unwrap().mode, Mode::Paused);
+    let began = Instant::now();
+    while !rig.controller.resume_ready() {
+        assert!(began.elapsed() < Duration::from_secs(2));
+        assert_eq!(rig.tick(None).mode, Mode::Paused);
+    }
+}
+
+#[test]
+fn a_guided_pause_resumed_by_replay_blends_support_back() {
+    let mut rig = Rig::configured_profile(
+        false,
+        false,
+        Vec::new(),
+        None,
+        [0.0, 1.0, 0.0],
+        false,
+        &[],
+        Some(GuidanceCase::TightCap),
+        None,
+    );
+    let held = rig.tick(Some(Action::Engage));
+    rig.wait_engagement();
+    rig.controller
+        .set_episode(rig.episode(held.position))
+        .unwrap();
+    while !rig.controller.replay_ready() {
+        rig.tick(None);
+    }
+    rig.tick(Some(Action::Teach));
+    let until = Instant::now() + Duration::from_millis(2100);
+    while Instant::now() < until {
+        rig.tick(None);
+    }
+    let guided = rig.controller.diagnostics()[rig.selected]
+        .completed_gravity_command_nm
+        .unwrap();
+    pause_until_resume_ready(&mut rig);
+    assert_eq!(rig.tick(Some(Action::Replay)).mode, Mode::Approach);
+    let after = rig.controller.diagnostics()[rig.selected]
+        .completed_gravity_command_nm
+        .unwrap();
+    assert!(
+        (after - guided).abs() < 0.03,
+        "support stepped {guided} -> {after} on resume"
+    );
+}
+
+#[test]
+fn a_second_stall_while_paused_faults() {
+    let mut rig = Rig::new();
+    rig.tick(Some(Action::Engage));
+    rig.wait_engagement();
+    rig.tick(Some(Action::Teach));
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(rig.controller.tick(None).unwrap().mode, Mode::Paused);
+    std::thread::sleep(Duration::from_millis(60));
+    assert!(rig.controller.tick(None).is_err());
+    assert_eq!(rig.controller.mode(), Mode::Fault);
+}
+
+#[test]
+fn only_teach_or_replay_resumes_a_pause_and_motion_restarts_its_settle_window() {
+    // Hold / Engage / Gripper keys never resume; arm motion restarts the window.
+    let mut rig = Rig::new();
+    rig.tick(Some(Action::Engage));
+    rig.wait_engagement();
+    rig.tick(Some(Action::Teach));
+    pause_until_resume_ready(&mut rig);
+    for action in [Action::Hold, Action::Engage, Action::GripperStep(0.05)] {
+        assert_eq!(rig.tick(Some(action)).mode, Mode::Paused);
+    }
+    rig.bus.state().motors.get_mut(&rig.id).unwrap().q += rig.gain * 0.01;
+    rig.tick(None);
+    assert!(
+        !rig.controller.resume_ready(),
+        "motion must restart the settle window"
+    );
+    assert_eq!(rig.tick(Some(Action::Teach)).mode, Mode::Paused);
+    assert_eq!(rig.tick(Some(Action::Release)).mode, Mode::Released);
+}
+
+#[test]
+fn a_motor_silent_after_the_pause_began_faults_instead_of_resuming() {
+    let mut rig = Rig::new();
+    rig.tick(Some(Action::Engage));
+    rig.wait_engagement();
+    rig.tick(Some(Action::Teach));
+    pause_until_resume_ready(&mut rig);
+    // The motor answered the stop that began the pause, then went silent.
+    rig.bus.kill(rig.id);
+    let mut faulted = false;
+    for _ in 0..5 {
+        std::thread::sleep(Duration::from_millis(10));
+        if rig.controller.tick(Some(Action::Teach)).is_err() {
+            faulted = true;
+            break;
+        }
+    }
+    assert!(faulted);
+    assert_eq!(rig.controller.mode(), Mode::Fault);
+}
+
+#[test]
+fn stop_while_paused_is_terminal() {
+    let mut rig = Rig::new();
+    rig.tick(Some(Action::Engage));
+    rig.wait_engagement();
+    rig.tick(Some(Action::Teach));
+    pause_until_resume_ready(&mut rig);
+    std::thread::sleep(Duration::from_millis(10));
+    assert!(rig.controller.tick(Some(Action::Stop)).is_err());
+    assert_eq!(rig.controller.mode(), Mode::Fault);
+}
+
+#[test]
+fn a_pause_resumed_by_replay_approaches_at_the_capped_speed() {
+    let mut rig = Rig::new();
+    let held = rig.tick(Some(Action::Engage));
+    rig.wait_engagement();
+    let mut far = held.position.clone();
+    far[rig.selected] += 0.5;
+    rig.controller.set_episode(rig.episode(far)).unwrap();
+    while !rig.controller.replay_ready() {
+        rig.tick(None);
+    }
+    rig.tick(Some(Action::Teach));
+    pause_until_resume_ready(&mut rig);
+    let quantum = 2.0 * rig.bus.state().motors[&rig.id].limits[0] / 65535.0 / rig.gain.abs();
+    assert_eq!(rig.tick(Some(Action::Replay)).mode, Mode::Approach);
+    let mut previous = commanded_joint_position(&rig);
+    let mut previous_at = Instant::now();
+    let mut peak: f64 = 0.0;
+    for _ in 0..100 {
+        rig.tick(None);
+        let now = Instant::now();
+        let actual = commanded_joint_position(&rig);
+        let dt = now.duration_since(previous_at).as_secs_f64();
+        peak = peak.max(((actual - previous).abs() - 3.0 * quantum) / dt);
+        previous = actual;
+        previous_at = now;
+    }
+    assert!(peak <= 0.2 * 1.05, "approach after resume at {peak} rad/s");
+}
+
+#[test]
+fn a_refused_take_unloads_the_previous_replay() {
+    let mut rig = Rig::with_replay_rate(1.0);
+    let held = rig.tick(Some(Action::Engage));
+    rig.wait_engagement();
+    rig.controller
+        .set_episode(rig.episode(held.position.clone()))
+        .unwrap();
+    while !rig.controller.replay_ready() {
+        rig.tick(None);
+    }
+    let mut fast = held.position.clone();
+    fast[rig.selected] += 0.3;
+    let width = fast.len();
+    let bad = Episode {
+        header: Header::new("a".repeat(64), rig.controller.joints(), 0.01).unwrap(),
+        samples: vec![
+            Sample {
+                t_s: 0.0,
+                position: held.position.clone(),
+                velocity: vec![0.0; width],
+            },
+            Sample {
+                t_s: 0.01,
+                position: fast,
+                velocity: vec![0.0; width],
+            },
+        ],
+    };
+    rig.controller.set_episode(bad).unwrap();
+    for _ in 0..20 {
+        rig.tick(None);
+    }
+    assert!(rig.controller.take_replay_refusal().is_some());
+    assert!(
+        !rig.controller.replay_ready(),
+        "previous take still loaded after a refusal"
+    );
+}
+
+#[test]
+fn guided_hand_motion_over_the_observed_speed_limit_faults() {
+    let mut rig = Rig::configured_profile(
+        false,
+        false,
+        Vec::new(),
+        None,
+        [0.0, 1.0, 0.0],
+        false,
+        &[],
+        Some(GuidanceCase::Distinct),
+        None,
+    );
+    rig.tick(Some(Action::Engage));
+    rig.wait_engagement();
+    rig.tick(Some(Action::Teach));
+    std::thread::sleep(Duration::from_millis(10));
+    rig.bus.state().motors.get_mut(&rig.id).expect("motor").q += rig.gain * 0.6;
+    let reason = rig
+        .controller
+        .tick(None)
+        .expect_err("guided joint too fast");
+    assert!(reason.contains("observed speed limit"), "{reason}");
+    assert_eq!(rig.controller.mode(), Mode::Fault);
+}

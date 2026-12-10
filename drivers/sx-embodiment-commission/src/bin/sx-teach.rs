@@ -856,6 +856,28 @@ fn notice(sender: &SyncSender<String>, message: impl Into<String>) {
     let _ = sender.try_send(message.into());
 }
 
+/// Abandon an incomplete take; nothing of it is queued for upload. Its camera recorder still
+/// drains with the cameras held, so report when it lets them go and return whether it will.
+fn abandon(capture: Capture, sender: &SyncSender<DiskResult>) -> bool {
+    let Capture { camera, .. } = capture;
+    let Some(camera) = camera else {
+        return false;
+    };
+    let sender = sender.clone();
+    thread::Builder::new()
+        .name("sx-teach-abandon".to_owned())
+        .spawn(move || {
+            let video = camera.finish().and(Err(
+                "take interrupted; its camera recording is not kept".to_owned(),
+            ));
+            let _ = sender.send(DiskResult::CameraSaved {
+                video,
+                metadata: None,
+            });
+        })
+        .is_ok()
+}
+
 fn finalize(
     capture: Capture,
     header: Header,
@@ -1061,7 +1083,7 @@ fn control(
                         .map_or(Ok(()), camera::CameraTake::check)
                 });
             if let Err(error) = failure {
-                drop(capture.take());
+                draining |= capture.take().is_some_and(|take| abandon(take, &disk_tx));
                 notice(
                     &notices,
                     format!(
@@ -1220,7 +1242,7 @@ fn control(
                                 "Recording write failed: {error}. Partial take retained. Check storage, then press r in Teach."
                             ),
                         );
-                        drop(capture.take());
+                        draining |= capture.take().is_some_and(|take| abandon(take, &disk_tx));
                     } else {
                         take.last = Some(now);
                         take.samples += 1;
@@ -1270,7 +1292,7 @@ fn control(
             let take = capture.take().expect("capture exists");
             // A stop/fault is not a successfully completed demonstration.
             if !held_successfully || take.samples < 2 {
-                drop(take);
+                draining |= abandon(take, &disk_tx);
                 notice(&notices, "Recording interrupted; incomplete take retained.");
             } else {
                 pending = true;
@@ -1331,7 +1353,11 @@ fn control(
         if resume_ready && !last_resume_ready {
             notice(
                 &notices,
-                "Ready to resume. Press t for Teach, or p to approach the replay start.",
+                if controller.replay_ready() {
+                    "Ready to resume. Press t for Teach, or p to approach the replay start."
+                } else {
+                    "Ready to resume. Press t for Teach."
+                },
             );
         }
         last_resume_ready = resume_ready;
@@ -1875,6 +1901,38 @@ fi
         );
         assert!(media.join("aborted").is_file());
         assert!(!media.join("window").exists());
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_abandoned_take_releases_its_recorder_without_a_window() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = temp_directory();
+        std::fs::create_dir(&scratch).unwrap();
+        let helper = scratch.join("camera-helper");
+        std::fs::write(
+            &helper,
+            "#!/bin/sh\nset -eu\nmkdir \"$3\"\nprintf '\\002'\nif IFS= read -r window; then exit 3; fi\ntouch \"$3/aborted\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (session, _) = channel();
+        let config = camera::Config {
+            helper,
+            plan: scratch.join("media-plan.json"),
+            instance: "1".repeat(64),
+            session,
+        };
+        let take = scratch.join("abandoned.jsonl");
+        let camera = camera::CameraTake::start(config, &take, "2".repeat(64)).unwrap();
+        let (done, finished) = channel();
+        std::thread::spawn(move || done.send(camera.finish()).unwrap());
+        assert_eq!(
+            finished.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Ok(())
+        );
+        assert!(take.with_extension("media").join("aborted").is_file());
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 
