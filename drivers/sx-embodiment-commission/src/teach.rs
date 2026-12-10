@@ -1316,36 +1316,48 @@ impl<C: ActuatorChain> Controller<C> {
             } else {
                 0.0
             };
-            let speed_limit = self.observed_speed_limit(index);
-            if check_speed
-                && active
-                && !(self.mode == Mode::Teach && self.selected[index])
-                && self.dq[index].abs() > speed_limit
-            {
-                let receive_dt = received.zip(self.q_received[index]).map_or_else(
-                    || "unavailable".to_owned(),
-                    |(current, previous)| {
-                        format!(
-                            "{:.6}",
-                            current.saturating_duration_since(previous).as_secs_f64()
-                        )
-                    },
-                );
-                return Err(format!(
-                    "{} exceeds observed speed limit: {:.6} rad/s > {:.6} rad/s; previous={:.9}, current={:.9}, delta={:.9} rad, batch_dt={dt:.6} s, host_receive_dt={receive_dt} s",
-                    axis.joint,
-                    self.dq[index].abs(),
-                    speed_limit,
-                    self.q[index],
-                    value,
-                    value - self.q[index],
-                ));
+            // In every mode, guided Teach included: measured motion past the hardware's
+            // rated speed is a drop or a runaway, never a hand.
+            if check_speed && active {
+                self.check_observed_speed(index, value, dt, received)?;
             }
             self.q[index] = value;
             self.q_received[index] = received;
         }
         self.read_at = now;
         Ok(())
+    }
+
+    /// Refuse a measured joint speed past the axis's observed limit, naming the evidence.
+    fn check_observed_speed(
+        &self,
+        index: usize,
+        value: f64,
+        dt: f64,
+        received: Option<Instant>,
+    ) -> Result<(), String> {
+        let speed_limit = self.observed_speed_limit(index);
+        if self.dq[index].abs() <= speed_limit {
+            return Ok(());
+        }
+        let receive_dt = received.zip(self.q_received[index]).map_or_else(
+            || "unavailable".to_owned(),
+            |(current, previous)| {
+                format!(
+                    "{:.6}",
+                    current.saturating_duration_since(previous).as_secs_f64()
+                )
+            },
+        );
+        Err(format!(
+            "{} exceeds observed speed limit: {:.6} rad/s > {:.6} rad/s; previous={:.9}, current={:.9}, delta={:.9} rad, batch_dt={dt:.6} s, host_receive_dt={receive_dt} s",
+            self.governor.axes()[index].joint,
+            self.dq[index].abs(),
+            speed_limit,
+            self.q[index],
+            value,
+            value - self.q[index],
+        ))
     }
 
     fn compute_gravity(&mut self) -> Result<(), String> {

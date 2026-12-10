@@ -1152,18 +1152,21 @@ fn teaching_uses_full_platform_range_and_still_stops_outside_bounds() {
 }
 
 #[test]
-fn teach_does_not_latch_on_encoder_speed_alone_when_motor_feedback_is_healthy() {
+fn hand_motion_over_the_observed_speed_limit_stops_before_another_compliant_frame() {
     let mut rig = Rig::new();
     rig.tick(Some(Action::Engage));
     rig.tick(Some(Action::Teach));
     std::thread::sleep(Duration::from_millis(10));
-    rig.bus.state().motors.get_mut(&rig.id).expect("motor").q += rig.gain * 0.2;
-    let snapshot = rig
+    // Change the encoder, not v_des: the default simulated motor reports zero planned
+    // velocity, so the independent measured-position derivative must catch this.
+    rig.bus.state().motors.get_mut(&rig.id).expect("motor").q += rig.gain * 0.6;
+    let reason = rig
         .controller
         .tick(None)
-        .expect("motor reports normal velocity");
-    assert_eq!(snapshot.mode, Mode::Teach);
-    assert!(snapshot.velocity[rig.selected].abs() > 5.0);
+        .expect_err("too fast by measured encoder motion");
+    assert!(reason.contains("observed speed limit"), "{reason}");
+    assert_eq!(rig.controller.mode(), Mode::Fault);
+    assert!(kp(rig.frame()) > 0);
 }
 
 #[test]
