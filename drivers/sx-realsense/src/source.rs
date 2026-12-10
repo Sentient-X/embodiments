@@ -1,6 +1,7 @@
 //! One planned track's capture from one RealSense device.
 
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use sx_embodiment_drivers::{CaptureError, Exposure, FrameSource, I420Image, Track};
 use thiserror::Error;
@@ -202,6 +203,7 @@ pub struct RealSenseSource<D: Device> {
     request: CaptureRequest,
     clock: Clock,
     last: Option<(u64, f64)>,
+    clock_unsettled_since: Option<Instant>,
 }
 
 impl<D: Device> RealSenseSource<D> {
@@ -219,6 +221,7 @@ impl<D: Device> RealSenseSource<D> {
             request,
             clock,
             last: None,
+            clock_unsettled_since: None,
         }
     }
 
@@ -277,8 +280,19 @@ impl<D: Device> RealSenseSource<D> {
                 )));
             }
         }
-        let captured = clock::captured_at(first.timestamp_ms, host)
-            .map_err(|error| device(error.to_string()))?;
+        let captured = match clock::captured_at(first.timestamp_ms, host) {
+            Ok(captured) => captured,
+            Err(error @ clock::ClockError::Leads { .. }) => {
+                // Keep this pipeline open while the SDK's global-time regression settles.
+                let since = self.clock_unsettled_since.get_or_insert(host.monotonic);
+                if host.monotonic.duration_since(*since) < Duration::from_secs(5) {
+                    return Ok(None);
+                }
+                return Err(device(error.to_string()));
+            }
+            Err(error) => return Err(device(error.to_string())),
+        };
+        self.clock_unsettled_since = None;
         let views = taken
             .iter()
             .map(convert)
