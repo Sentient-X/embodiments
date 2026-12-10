@@ -71,22 +71,27 @@ class YubiVariant(StrEnum):
 
 
 def managed_yubi_recording_variant(recorded: RecordedEmbodiment) -> YubiVariant | None:
-    """Resolve the legacy managed collection cohort established in sx#1354.
+    """Resolve the hardware a managed collection recording was made on.
 
-    The published `yubi` descriptions up to `description7` carry the four-bar geometry
-    and an empty variant even though that cohort was recorded on parallel hardware;
-    `description8` draws the parallel jaws on the same frames, still with an empty
-    variant. An unregistered document or an explicitly named variant needs its own
-    evidence.
+    The published `yubi` description carries the four-bar geometry and an empty
+    variant even though the cohort established in sx#1354 was recorded on parallel
+    hardware. `yubi-parallel` names its variant: the parallel-jaw CAD on the same
+    frames. An unregistered document or any other variant needs its own evidence.
     This projection never changes the recording's geometry or content identity.
     """
     from . import development_embodiments
     from .identity import EmbodimentName
     from .recorded import historical_identities
 
-    name = EmbodimentName("yubi")
+    family = EmbodimentName("yubi")
     body = recorded.embodiment
-    if body.name != name or body.lineage.family != name or body.lineage.variant:
+    if body.lineage.family != family:
+        return None
+    if body.name == family and not body.lineage.variant:
+        name = family
+    elif body.name == "yubi-parallel" and body.lineage.variant == YubiVariant.PARALLEL:
+        name = EmbodimentName("yubi-parallel")
+    else:
         return None
     if recorded.recorded_id == development_embodiments[
         name

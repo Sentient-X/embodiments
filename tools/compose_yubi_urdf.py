@@ -1,36 +1,26 @@
 #!/usr/bin/env python3
-"""Compose the two authoritative YUBI CAD exports into one bimanual URDF.
+"""Compose each YUBI package's two per-hand descriptions into one bimanual URDF.
 
-The source descriptions deliberately stay as the two per-hand descriptions: the kinematic
-tree of the four-bar Onshape exports, with the parallel-jaw CAD's meshes expressed in each
-link's own frame and one marker frame on each finger. This generator only namespaces their
-link/joint/material names, rewrites the closed mesh bundle, and adds the Quest tracking
-frames needed by recorded controller poses.
+Two packages share the one kinematic tree of the four-bar Onshape exports (every link, joint,
+origin, axis, limit and mimic): ``yubi_description`` draws the four-bar CAD on it (the
+published ``yubi`` body, its bytes frozen because episode seals and per-unit mount
+calibrations are keyed to them) and ``yubi_parallel_description`` draws the parallel-jaw CAD
+on the same frames, with one marker frame on each finger (``yubi-parallel``). The per-hand
+sources stay as supplied; this generator only namespaces their link/joint/material names,
+rewrites the closed mesh bundle, and adds the Quest tracking frames needed by recorded
+controller poses.
 """
 
 from __future__ import annotations
 
 import copy
+import sys
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
-DESCRIPTION = ROOT / "assets/yubi_description"
-TARGET = DESCRIPTION / "urdf/yubi_hands.urdf"
-SOURCE = {
-    "left": DESCRIPTION / "source/yubi_left_gripper.urdf",
-    "right": DESCRIPTION / "source/yubi_right_gripper.urdf",
-}
 
-_SHARED_MESHES = {
-    "link_base_link.stl": "link_base_link.stl",
-    "link_connector_left.stl": "link_connector_left.stl",
-    "link_connector_right.stl": "link_connector_right.stl",
-    "link_left_finger.stl": "link_left_finger.stl",
-    "link_left_nail.stl": "link_left_nail.stl",
-    "link_right_finger.stl": "link_right_finger.stl",
-    "link_right_nail.stl": "link_right_nail.stl",
-}
 _SIDE_MESHES = {
     "left": {
         "link_controller_left.stl": "link_controller.stl",
@@ -43,6 +33,55 @@ _SIDE_MESHES = {
 }
 
 
+@dataclass(frozen=True)
+class YubiPackage:
+    """One YUBI description package: where its sources, meshes and composed URDF live."""
+
+    name: str
+    shared_meshes: dict[str, str]
+    sources_said: str
+
+    @property
+    def directory(self) -> Path:
+        return ROOT / "assets" / self.name
+
+    @property
+    def target(self) -> Path:
+        return self.directory / "urdf/yubi_hands.urdf"
+
+    def source(self, side: str) -> Path:
+        return self.directory / f"source/yubi_{side}_gripper.urdf"
+
+
+FOUR_BAR = YubiPackage(
+    name="yubi_description",
+    shared_meshes={
+        "link_base_link.stl": "link_base_link.stl",
+        "link_connector_left.stl": "link_connector.stl",
+        "link_connector_right.stl": "link_connector.stl",
+        "link_left_finger.stl": "link_left_finger.stl",
+        "link_left_nail.stl": "link_left_nail.stl",
+        "link_right_finger.stl": "link_right_finger.stl",
+        "link_right_nail.stl": "link_right_nail.stl",
+    },
+    sources_said="CAD exports",
+)
+PARALLEL = YubiPackage(
+    name="yubi_parallel_description",
+    shared_meshes={
+        "link_base_link.stl": "link_base_link.stl",
+        "link_connector_left.stl": "link_connector_left.stl",
+        "link_connector_right.stl": "link_connector_right.stl",
+        "link_left_finger.stl": "link_left_finger.stl",
+        "link_left_nail.stl": "link_left_nail.stl",
+        "link_right_finger.stl": "link_right_finger.stl",
+        "link_right_nail.stl": "link_right_nail.stl",
+    },
+    sources_said="descriptions",
+)
+PACKAGES = (FOUR_BAR, PARALLEL)
+
+
 def _link_name(side: str, source_name: str) -> str:
     if source_name == "world":
         return f"{side}_hand_root"
@@ -53,40 +92,41 @@ def _link_name(side: str, source_name: str) -> str:
     return f"{side}_{source_name}"
 
 
-def _mesh_path(side: str, filename: str) -> str:
+def _mesh_path(package: YubiPackage, side: str, filename: str) -> str:
     basename = PurePosixPath(filename).name
-    if basename in _SHARED_MESHES:
-        relative = f"shared/{_SHARED_MESHES[basename]}"
+    if basename in package.shared_meshes:
+        relative = f"shared/{package.shared_meshes[basename]}"
     elif basename in _SIDE_MESHES[side]:
         relative = f"{side}/{_SIDE_MESHES[side][basename]}"
     else:
         raise ValueError(f"{side} YUBI source references an unknown mesh {filename!r}")
-    target = DESCRIPTION / "meshes" / relative
+    target = package.directory / "meshes" / relative
     if not target.is_file():
         raise ValueError(f"YUBI mesh bundle is missing {target.relative_to(ROOT)}")
-    return f"package://yubi_description/meshes/{relative}"
+    return f"package://{package.name}/meshes/{relative}"
 
 
-def _canonical_elements(side: str) -> list[ET.Element]:
-    source_root = ET.parse(SOURCE[side]).getroot()
+def _canonical_elements(package: YubiPackage, side: str) -> list[ET.Element]:
+    source = package.source(side)
+    source_root = ET.parse(source).getroot()
     required_links = {"world", "base_link", "camera_link", f"controller_{side}"}
     links = {link.get("name") for link in source_root.findall("link")}
     if not required_links <= links:
-        raise ValueError(f"{SOURCE[side].name} lacks links {sorted(required_links - links)}")
+        raise ValueError(f"{source.name} lacks links {sorted(required_links - links)}")
 
     elements = [copy.deepcopy(element) for element in source_root]
     for element in elements:
         if element.tag == "link":
             source_name = element.get("name")
             if source_name is None:
-                raise ValueError(f"{SOURCE[side].name} contains an unnamed link")
+                raise ValueError(f"{source.name} contains an unnamed link")
             element.set("name", _link_name(side, source_name))
             if source_name == "camera_link":
                 element.set("data-frame-convention", "camera_optical")
         elif element.tag == "joint":
             source_name = element.get("name")
             if source_name is None:
-                raise ValueError(f"{SOURCE[side].name} contains an unnamed joint")
+                raise ValueError(f"{source.name} contains an unnamed joint")
             element.set("name", f"{side}_{source_name}")
             for relation in ("parent", "child"):
                 frame = element.find(relation)
@@ -107,8 +147,8 @@ def _canonical_elements(side: str) -> list[ET.Element]:
         for mesh in element.iter("mesh"):
             filename = mesh.get("filename")
             if filename is None:
-                raise ValueError(f"{SOURCE[side].name} contains a mesh without a filename")
-            mesh.set("filename", _mesh_path(side, filename))
+                raise ValueError(f"{source.name} contains a mesh without a filename")
+            mesh.set("filename", _mesh_path(package, side, filename))
     return elements
 
 
@@ -172,11 +212,11 @@ def _validate_tree(robot: ET.Element) -> None:
         raise ValueError(f"composed YUBI URDF has unreachable links {set(links) - reached}")
 
 
-def render() -> bytes:
+def render(package: YubiPackage = FOUR_BAR) -> bytes:
     robot = ET.Element("robot", {"name": "yubi_hands"})
     robot.append(ET.Element("link", {"name": "quest_origin"}))
     for side in ("left", "right"):
-        robot.extend(_canonical_elements(side))
+        robot.extend(_canonical_elements(package, side))
         tracking_link, tracking_joint = _tracking_frame(side)
         robot.extend((tracking_link, tracking_joint))
     robot.extend((_floating_mount("left", 0.16), _floating_mount("right", -0.16)))
@@ -186,13 +226,21 @@ def render() -> bytes:
     header = (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         "<!-- Generated by tools/compose_yubi_urdf.py from the two "
-        "assets/yubi_description/source/*.urdf descriptions. -->\n"
+        f"assets/{package.name}/source/*.urdf {package.sources_said}. -->\n"
     )
     return (header + body + "\n").encode()
 
 
 def main() -> None:
-    TARGET.write_bytes(render())
+    """Write every package's composed URDF, or with ``--check`` fail on any that is stale."""
+    check = sys.argv[1:] == ["--check"]
+    stale = [package.name for package in PACKAGES if package.target.read_bytes() != render(package)]
+    if check:
+        if stale:
+            raise SystemExit(f"stale composed YUBI URDF: {', '.join(stale)}")
+        return
+    for package in PACKAGES:
+        package.target.write_bytes(render(package))
 
 
 if __name__ == "__main__":
