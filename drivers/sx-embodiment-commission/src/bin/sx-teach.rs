@@ -830,10 +830,15 @@ enum DiskResult {
         Result<(EpisodeWriter, Option<camera::CameraTake>), String>,
     ),
     CameraUnavailable(String),
+    /// The joint file is closed and reloaded; Teach and replay need wait for nothing more.
     Finished {
         path: PathBuf,
         episode: Result<Episode, String>,
-        video: Option<Result<(), String>>,
+    },
+    /// The camera recorder drained after its take's joint file finished. Until then it holds
+    /// the cameras, so only a new recording waits for this.
+    CameraSaved {
+        video: Result<(), String>,
         metadata: Option<Result<PathBuf, String>>,
     },
 }
@@ -873,29 +878,28 @@ fn finalize(
                 .and_then(|_| {
                     Episode::load(&capture.path, &header).map_err(|error| error.to_string())
                 });
-            let video = capture
-                .camera
-                .zip(video_requested)
-                .map(|(camera, requested)| requested.and_then(|()| camera.finish()));
-            let metadata = collection.as_ref().and_then(|collection| {
-                (result.is_ok() && matches!(video, Some(Ok(())))).then(|| {
-                    let started = capture
-                        .started_at_unix_ns
-                        .ok_or("first sample has no wall time")?;
-                    capture_metadata::save(
-                        &capture.path,
-                        collection,
-                        &header.configuration_sha256,
-                        started,
-                    )
-                })
-            });
+            let joint_saved = result.is_ok();
             let _ = sender.send(DiskResult::Finished {
-                path: capture.path,
+                path: capture.path.clone(),
                 episode: result,
-                video,
-                metadata,
             });
+            if let Some((camera, requested)) = capture.camera.zip(video_requested) {
+                let video = requested.and_then(|()| camera.finish());
+                let metadata = collection.as_ref().and_then(|collection| {
+                    (joint_saved && video.is_ok()).then(|| {
+                        let started = capture
+                            .started_at_unix_ns
+                            .ok_or("first sample has no wall time")?;
+                        capture_metadata::save(
+                            &capture.path,
+                            collection,
+                            &header.configuration_sha256,
+                            started,
+                        )
+                    })
+                });
+                let _ = sender.send(DiskResult::CameraSaved { video, metadata });
+            }
             drop(session);
         })
         .map_err(|error| error.to_string())?;
@@ -934,6 +938,8 @@ fn control(
     let mut last_error: Option<String> = None;
     let mut reported_faults = BTreeSet::new();
     let mut pending = false;
+    // A finished take's camera recorder still owns the cameras while it drains.
+    let mut draining = false;
     let mut lost_handled = false;
     let mut sequence = 0_u64;
     let mut last_mode = controller.mode();
@@ -953,7 +959,11 @@ fn control(
             );
         }
         while let Ok(result) = disk_rx.try_recv() {
-            pending = false;
+            if matches!(result, DiskResult::CameraSaved { .. }) {
+                draining = false;
+            } else {
+                pending = false;
+            }
             match result {
                 DiskResult::Created(path, Ok((writer, camera)))
                     if controller.mode() == Mode::Teach =>
@@ -993,14 +1003,18 @@ fn control(
                         ),
                     );
                 }
-                DiskResult::Finished {
-                    path,
-                    episode: Ok(episode),
-                    video,
-                    metadata,
-                } => {
+                DiskResult::CameraSaved { video, metadata } => {
+                    match video {
+                        Ok(()) => notice(&notices, "Camera recording saved."),
+                        Err(error) => notice(
+                            &notices,
+                            format!(
+                                "Camera recording incomplete: {error}. Joint file retained. Re-enter Teach and press r to retry."
+                            ),
+                        ),
+                    }
                     match metadata {
-                        Some(Ok(_))
+                        Some(Ok(path))
                             if collection.as_ref().is_some_and(|c| c.review_before_upload) =>
                         {
                             notice(&notices, format!("Awaiting review. {}", path.display()));
@@ -1016,19 +1030,11 @@ fn control(
                         }
                         None => {}
                     }
-                    match video {
-                        Some(Ok(())) => notice(&notices, "Camera recording saved."),
-                        Some(Err(error)) => {
-                            notice(
-                                &notices,
-                                format!(
-                                    "Camera recording incomplete: {error}. Joint file retained. Re-enter Teach and press r to retry."
-                                ),
-                            );
-                            continue;
-                        }
-                        None => {}
-                    }
+                }
+                DiskResult::Finished {
+                    path,
+                    episode: Ok(episode),
+                } => {
                     if let Err(error) = controller.set_episode(episode) {
                         notice(
                             &notices,
@@ -1086,6 +1092,11 @@ fn control(
                 // Finish only after this tick has established a successful hold.
                 action = Some(Action::Hold);
                 finish_requested = true;
+            } else if draining {
+                notice(
+                    &notices,
+                    "The camera recorder is still saving the previous take. Press r after it reports saved.",
+                );
             } else if controller.mode() == Mode::Teach {
                 sequence += 1;
                 let timestamp = SystemTime::now()
@@ -1132,7 +1143,10 @@ fn control(
                 notice(&notices, "Press t to enter teaching before recording.");
             }
         }
-        if action.is_some_and(|action| matches!(action, Action::Release)) && capture.is_some() {
+        // The camera drain no longer holds `pending`, so release waits only for the joint file.
+        if action.is_some_and(|action| matches!(action, Action::Release))
+            && (capture.is_some() || pending)
+        {
             notice(&notices, "Finish the recording before releasing torque.");
             action = Some(Action::Hold);
         }
@@ -1260,6 +1274,7 @@ fn control(
                 notice(&notices, "Recording interrupted; incomplete take retained.");
             } else {
                 pending = true;
+                draining = take.camera.is_some();
                 let session = camera_config.as_ref().map(|config| config.session.clone());
                 if let Err(error) = finalize(
                     take,
@@ -1269,6 +1284,7 @@ fn control(
                     session,
                 ) {
                     pending = false;
+                    draining = false;
                     notice(
                         &notices,
                         format!("Could not finish recording: {error}. Partial take retained."),
