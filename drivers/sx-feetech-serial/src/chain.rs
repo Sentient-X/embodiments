@@ -745,7 +745,8 @@ pub fn load_share(raw: u16) -> f64 {
 /// `READ`, as its axis's reading (as [`present_position`] reads it) and its answer: velocity
 /// from `Present_Speed` (steps/s, sign at bit 15), its drive share from `Present_Load`
 /// ([`load_share`]), both at the shaft, and its temperature. A servo that is silent, answers
-/// corrupt or with error flags answers nothing: its load is unknown, never zero.
+/// corrupt or with error flags answers nothing: its load is unknown, never zero. An answer that
+/// stops short after its position keeps the position and reports no load.
 pub(crate) fn present_answer<P: SerialPort>(
     ph: &mut ProtocolPacketHandler<P>,
     servo: &FeetechServo,
@@ -775,22 +776,27 @@ pub(crate) fn present_answer<P: SerialPort>(
             SMS_STS_PRESENT_TEMPERATURE - SMS_STS_PRESENT_POSITION_L,
         ))
         .copied();
-    let (Some(position), Some(speed), Some(load), Some(celsius)) = (
-        word(SMS_STS_PRESENT_POSITION_L),
+    // The position is read as a position-only read reads it: an answer that carries it is
+    // Fresh even when it stops short of the registers after it, so the longer read never
+    // makes a held joint fall silent where a position read would not. Its load is reported
+    // only when every register of it arrived, and is unknown (never zero) otherwise.
+    let Some(position) = word(SMS_STS_PRESENT_POSITION_L) else {
+        return (AxisReading::Missing(MissingReason::Corrupt), answer);
+    };
+    if let (Some(speed), Some(load), Some(celsius)) = (
         word(SMS_STS_PRESENT_SPEED_L),
         word(SMS_STS_PRESENT_LOAD_L),
         celsius,
-    ) else {
-        return (AxisReading::Missing(MissingReason::Corrupt), answer);
-    };
-    answer.reading = Some(ServoReading {
-        velocity: f64::from(ProtocolPacketHandler::<()>::scs_tohost(
-            speed,
-            PRESENT_SPEED_SIGN_BIT,
-        )) * SPEED_STEP_RAD_PER_S,
-        drive_share: load_share(load),
-        celsius,
-    });
+    ) {
+        answer.reading = Some(ServoReading {
+            velocity: f64::from(ProtocolPacketHandler::<()>::scs_tohost(
+                speed,
+                PRESENT_SPEED_SIGN_BIT,
+            )) * SPEED_STEP_RAD_PER_S,
+            drive_share: load_share(load),
+            celsius,
+        });
+    }
     let reading = AxisReading::Fresh {
         position: servo.joint_from_raw(ProtocolPacketHandler::<()>::scs_tohost(
             position,

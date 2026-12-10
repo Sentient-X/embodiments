@@ -142,3 +142,40 @@ fn a_commands_feedback_stays_empty_as_its_bus_declares() {
     let receipt = chain.command(&rest).expect("commanded");
     assert!(receipt.feedback.is_empty());
 }
+
+/// A reply that stops short but is well formed: one that still carries `Present_Position` keeps
+/// the joint Fresh, as a position read would, and reports no load; one shorter than the
+/// position is corrupt. Neither reads a missing load as zero.
+#[test]
+fn a_short_answer_keeps_its_position_and_reports_no_load_never_zero() {
+    let (mut chain, bus) = held_neck();
+    put(&bus, 2, 60, 300);
+    put(&bus, 3, 60, 300);
+    bus.short_reads(2, 4);
+    bus.short_reads(3, 1);
+    let receipt = chain.keep_holding().expect("read");
+    let readings = chain.command_readings().expect("readings");
+    assert!(
+        readings[1].is_fresh(),
+        "the position arrived: {:?}",
+        readings[1]
+    );
+    assert!(receipt.observed[1].is_finite());
+    assert_eq!(receipt.feedback[1].reading, None);
+    assert_eq!(
+        receipt.feedback[1].drive_share(),
+        None,
+        "unknown, not zero load"
+    );
+    assert!(
+        !readings[2].is_fresh(),
+        "no position arrived: {:?}",
+        readings[2]
+    );
+    assert!(receipt.observed[2].is_nan());
+    assert_eq!(receipt.feedback[2].drive_share(), None);
+    assert!(close(
+        receipt.feedback[3].drive_share().expect("whole answer"),
+        0.0
+    ));
+}

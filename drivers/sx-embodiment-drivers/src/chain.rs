@@ -520,8 +520,8 @@ pub trait Reports {
     fn motion(&self) -> Option<(f64, f64)>;
     /// The motor's bus id and temperatures, when its answer reports them and it answered.
     fn temperature(&self) -> Option<(u16, MotorTemperature)>;
-    /// The signed share of its stall drive the motor gave (-1 to 1, positive toward
-    /// increasing ticks), when its answer measures drive rather than torque: a serial servo's
+    /// The signed share of its stall drive the motor gave (about -1 to 1, positive toward
+    /// increasing ticks; a Feetech `Present_Load` reads up to 1.023), when its answer measures drive rather than torque: a serial servo's
     /// `Present_Load` duty or `Present Current`. A drive share is reported, never weighed: it
     /// is not a torque (a duty scales with supply and reads gravity less gear friction), so
     /// nothing releases, weighs or rests a joint on it until a bench measurement says how it
@@ -570,7 +570,7 @@ pub struct ServoAnswer {
 pub struct ServoReading {
     /// rad/s at the shaft.
     pub velocity: f64,
-    /// The signed share of its stall drive, -1 to 1 ([`Reports::drive_share`]).
+    /// The signed share of its stall drive, about -1 to 1 ([`Reports::drive_share`]).
     pub drive_share: f64,
     /// The servo's one temperature sensor, °C.
     pub celsius: u8,

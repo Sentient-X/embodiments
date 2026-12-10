@@ -947,3 +947,34 @@ fn a_silent_servos_hold_read_reports_no_load_never_zero() {
     let readings = chain.command_readings().expect("readings");
     assert_eq!(readings[1], AxisReading::Missing(MissingReason::Timeout));
 }
+
+/// A reply that stops short of the hold read's registers, even well formed: the SDK refuses it
+/// as corrupt (its data must reach the asked length before the CRC), so the axis reads
+/// `Missing(Corrupt)` and its load is unknown, never zero.
+#[test]
+fn a_short_hold_answer_is_corrupt_and_reports_no_load_never_zero() {
+    let golden = golden();
+    let whole = read(1, PRESENT_CURRENT, &hold_image(-300, 0, REST, 38));
+    let reads = [
+        Exchange {
+            request: whole.request.clone(),
+            response: status(1, 0, &hold_image(-300, 0, REST, 38)[..10]),
+        },
+        read(2, PRESENT_CURRENT, &hold_image(400, 0, REST, 45)),
+    ];
+    let mut chain = held_chain(&golden, &reads);
+    let receipt = chain.keep_holding().expect("read");
+    assert!(chain.port().expected.is_empty(), "every exchange was made");
+    let readings = chain.command_readings().expect("readings");
+    assert_eq!(readings[0], AxisReading::Missing(MissingReason::Corrupt));
+    assert_eq!(receipt.feedback[0].reading, None);
+    assert_eq!(
+        receipt.feedback[0].drive_share(),
+        None,
+        "unknown, not zero load"
+    );
+    assert!(
+        receipt.feedback[1].drive_share().is_some(),
+        "the other servo stands"
+    );
+}

@@ -46,6 +46,9 @@ pub struct SimState {
     pub dead: BTreeSet<u8>,
     /// How many SYNC READ answers each servo still loses, as a noisy line drops one reply.
     pub lost: BTreeMap<u8, u32>,
+    /// Servos whose READ answers stop after this many registers: a well-formed status packet,
+    /// checksum and all, carrying fewer registers than were asked for.
+    pub short: BTreeMap<u8, usize>,
     pub inbox: VecDeque<u8>,
     /// Every packet written, in order.
     pub written: Vec<Vec<u8>>,
@@ -258,6 +261,11 @@ impl SimBus {
     pub fn lose_replies(&self, id: u8, count: u32) {
         self.state().lost.insert(id, count);
     }
+
+    /// Make servo `id` answer every READ with at most `registers` of the registers asked for.
+    pub fn short_reads(&self, id: u8, registers: usize) {
+        self.state().short.insert(id, registers);
+    }
 }
 
 fn checksum(bytes: &[u8]) -> u8 {
@@ -334,7 +342,11 @@ impl SimState {
             (INST_PING, []) => status(inbox, *id, &[]),
             (INST_READ, [address, count]) => {
                 let start = usize::from(*address);
-                status(inbox, *id, &registers[start..start + usize::from(*count)]);
+                let count = self
+                    .short
+                    .get(id)
+                    .map_or(usize::from(*count), |most| usize::from(*count).min(*most));
+                status(inbox, *id, &registers[start..start + count]);
             }
             (INST_WRITE, [address, data @ ..]) => {
                 if !self.ignored.contains(&(*id, *address)) {

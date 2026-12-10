@@ -2443,6 +2443,16 @@ mod servo_answers {
         ]
         .into_iter()
         .collect();
+        let released: Axes<ServoAnswer> = answers
+            .iter()
+            .map(|answer| ServoAnswer {
+                held: false,
+                ..*answer
+            })
+            .collect();
+        let released = <ServoAnswer as Answer>::into_feedback(released, &axes());
+        assert_eq!(released[0].state, MotorState::Disabled, "a released servo");
+        assert_eq!(released[1].state, MotorState::Unavailable, "a silent one");
         let body = <ServoAnswer as Answer>::into_feedback(answers, &axes());
         assert_eq!(body[0].drive_share(), Some(-0.25));
         assert_eq!(body[0].state, MotorState::Enabled);
