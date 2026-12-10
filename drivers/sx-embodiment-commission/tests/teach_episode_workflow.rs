@@ -134,6 +134,7 @@ fn measured_teaching_survives_durable_save_and_reload_then_replays_only_explicit
             damping: 0.5,
             period: PERIOD,
             max_seconds: 20.0,
+            replay_rate: None,
         },
     )
     .unwrap();
