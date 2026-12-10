@@ -72,6 +72,22 @@ pub fn is_elevated() -> bool {
     policy & !libc::SCHED_RESET_ON_FORK == libc::SCHED_FIFO
 }
 
+pub(super) fn monotonic_ns() -> std::io::Result<u64> {
+    let mut stamp = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    // SAFETY: the pointer is writable for one timespec; success initializes it.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, stamp.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: clock_gettime succeeded and initialized the timespec.
+    let stamp = unsafe { stamp.assume_init() };
+    let seconds = u64::try_from(stamp.tv_sec).map_err(std::io::Error::other)?;
+    let nanos = u64::try_from(stamp.tv_nsec).map_err(std::io::Error::other)?;
+    seconds
+        .checked_mul(1_000_000_000)
+        .and_then(|value| value.checked_add(nanos))
+        .ok_or_else(|| std::io::Error::other("monotonic clock exceeds u64 nanoseconds"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::named;
