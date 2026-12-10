@@ -34,6 +34,7 @@ def test_the_companys_own_robots_are_entitled_only() -> None:
         "sentient_rwh",
         "sentient_static_upper_body",
         "yubi_description",
+        "yubi_parallel_description",
         "piper_umi_description",
         "sentient_humanoid",
     }
