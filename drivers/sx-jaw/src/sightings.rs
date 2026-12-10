@@ -243,6 +243,12 @@ mod tests {
         assert_eq!(hot.sightings, sightings);
         assert_eq!(hot.ending, Ending::Stopped("thermal_moderate".into()));
         let seen = parse(&(whole + &ended(3, 1)), "right").unwrap();
-        assert_eq!(seen.ending, Ending::Ended { offered: 3, dropped: 1 });
+        assert_eq!(
+            seen.ending,
+            Ending::Ended {
+                offered: 3,
+                dropped: 1
+            }
+        );
     }
 }
