@@ -31,7 +31,7 @@ struct Kind { const char* label; rs2_stream type; int index; rs2_format format; 
 const Kind kinds[]={{"rgb",RS2_STREAM_COLOR,0,RS2_FORMAT_YUYV,2},{"depth",RS2_STREAM_DEPTH,0,RS2_FORMAT_Z16,2},
                     {"ir1",RS2_STREAM_INFRARED,1,RS2_FORMAT_Y8,1},{"ir2",RS2_STREAM_INFRARED,2,RS2_FORMAT_Y8,1}};
 struct Track {
-    Kind kind; fs::path prefix; double min_hz,max_hz; rs2::frame_queue queue{32,true}; std::atomic<unsigned> records{0};
+    Kind kind; fs::path prefix; double min_hz,max_hz; rs2::frame_queue queue{QUEUE_FRAMES,true}; std::atomic<unsigned> records{0};
     std::atomic<uint64_t> callback_sequence{0};
     std::atomic<unsigned> callback_gaps{0};
     CaptureClock clock;
@@ -89,7 +89,6 @@ static void journal(Track& track,std::atomic<bool>& stop,Startup& startup,const 
             std::cerr<<track.prefix.filename()<<": restarting clock warm-up ("<<reason<<")"<<std::endl;
         track.clock.invalid(startup.acknowledged,reason);
     };
-    bool reported_gap=false;
     while(!stop.load()) {
         rs2::frame frame;
         if(!track.queue.try_wait_for_frame(&frame,200)){
@@ -105,9 +104,14 @@ static void journal(Track& track,std::atomic<bool>& stop,Startup& startup,const 
             continue;
         }
         const uint64_t mono1=ns(CLOCK_MONOTONIC), wall=ns(CLOCK_REALTIME), mono2=ns(CLOCK_MONOTONIC);
-        uint64_t native=std::llround(frame.get_timestamp()*1e6);
-        int64_t age=int64_t(wall)-int64_t(native);
-        if(age<0 || age>250000000){
+        const double stamped=frame.get_timestamp();
+        if(!std::isfinite(stamped) || stamped<0){
+            invalid_clock("exposure clock is not a time");
+            continue;
+        }
+        const uint64_t native=std::llround(stamped*1e6);
+        uint64_t age=0;
+        if(!exposure_age(wall,native,age)){
             invalid_clock("exposure clock outside host interval");
             continue;
         }
@@ -121,11 +125,7 @@ static void journal(Track& track,std::atomic<bool>& stop,Startup& startup,const 
         const uint64_t seq=frame.get_frame_number();
         {
             std::lock_guard lock(startup.mutex);
-            const auto& recent=track.clock.recent;
-            if(!reported_gap && !recent.empty() && seq!=recent.back().first+1){
-                reported_gap=true;
-                std::cerr<<track.prefix.filename()<<" journal sequence "<<recent.back().first<<" -> "<<seq<<std::endl;
-            }
+            track.clock.sequence(seq,startup.acknowledged);
             track.clock.add(seq,tick,mono2,track.min_hz,track.max_hz);
         }
         if(!preview_dir.empty() && track.kind.type==RS2_STREAM_COLOR && track.records%12==0)
@@ -225,12 +225,36 @@ int main(int argc,char** argv) try {
                 }
             }
         }
-        pollfd fd{0,POLLIN,0};if(poll(&fd,1,20)>0 && fd.revents&(POLLIN|POLLHUP))break;
+        // Any byte, end of file or a closed stdin is the caller's stop.
+        pollfd fd{0,POLLIN,0};if(poll(&fd,1,20)>0 && fd.revents&(POLLIN|POLLHUP|POLLERR|POLLNVAL))break;
     }
     stop=true;
     for(auto& w:workers)w.join();
     for(auto& s:opened){s.stop();s.close();}
-    for(auto& t:tracks)
-        if(t->callback_gaps)std::cerr<<t->prefix.filename()<<" SDK callback discontinuities including warm-up: "<<t->callback_gaps<<std::endl;
+    bool acknowledged;
+    {
+        std::lock_guard lock(startup.mutex);
+        acknowledged=startup.acknowledged;
+    }
+    if(!failed && !acknowledged){
+        std::cerr<<"60 fps capture: stopped before every stream was ready; nothing was recorded"<<std::endl;
+        failed=true;
+    }
+    // Every sequence break after readiness, beside the journals for the station consumer.
+    std::ofstream summary(directory/"gaps.json");
+    summary.exceptions(std::ios::failbit|std::ios::badbit);
+    summary<<"{\"schema\":\"sx.native60-gaps/v1\",\"acknowledged\":"<<(acknowledged?"true":"false")<<",\"tracks\":[";
+    for(size_t i=0;i<tracks.size();i++){
+        const auto& t=*tracks[i];
+        const auto name=t.prefix.filename().string();
+        summary<<(i?",":"")<<"{\"track\":\""<<name<<"\",\"records\":"<<t.records
+               <<",\"gaps\":"<<t.clock.gaps<<",\"missing\":"<<t.clock.missing
+               <<",\"callback_gaps\":"<<t.callback_gaps<<"}";
+        if(t.clock.gaps)
+            std::cerr<<name<<": "<<t.clock.gaps<<" sequence gaps after readiness, "<<t.clock.missing<<" frames missing"<<std::endl;
+        if(t.callback_gaps)std::cerr<<name<<" SDK callback discontinuities including warm-up: "<<t.callback_gaps<<std::endl;
+    }
+    summary<<"]}\n";
+    summary.close();
     return failed?1:0;
 } catch(const std::exception& e){std::cerr<<"60 fps capture: "<<e.what()<<std::endl;return 1;}
