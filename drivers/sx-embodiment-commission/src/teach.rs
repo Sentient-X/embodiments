@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use sx_embodiment_drivers::dynamics::Scratch;
 use sx_embodiment_drivers::guidance::{GuidanceProfile, GuidanceScratch};
 use sx_embodiment_drivers::{
-    ActuatorChain, AxisLimits, AxisReading, CompliantCommand, Dynamics, Feedforward,
-    FeedforwardLimit, Governor, Receipt, Reports, Rest,
+    ActuatorChain, AxisLimits, AxisReading, CompliantCommand, Dynamics, Evidence, Feedforward,
+    FeedforwardLimit, Governor, Motor, Receipt, Reports, Rest,
 };
 
 use crate::teach_episode::{Episode, MAX_AXES, MAX_REPLAY_RATE};
@@ -17,6 +17,7 @@ use crate::teach_episode::{Episode, MAX_AXES, MAX_REPLAY_RATE};
 pub const PLAYBACK_RATE: f64 = 1.0;
 
 const FRESH: Duration = Duration::from_millis(50);
+const RECOVERABLE_STALL_MAX: Duration = Duration::from_millis(100);
 const HOLD_ERROR: f64 = 0.2;
 const REPLAY_POSITION_TOLERANCE: f64 = 0.05;
 const REPLAY_STATIONARY_SPEED: f64 = 0.05;
@@ -52,6 +53,7 @@ pub enum Mode {
     Approach,
     ReadyReplay,
     Replay,
+    Paused,
     Fault,
     Released,
 }
@@ -229,6 +231,8 @@ pub struct Controller<C: ActuatorChain> {
     model_observed_at: Option<Instant>,
     gravity_command_completed_at: Option<Instant>,
     hold_problem: Option<String>,
+    pause_since_still: Option<Instant>,
+    pause_reason: Option<String>,
     released_axes: Vec<bool>,
     silent_since: Vec<Option<Instant>>,
     began: Instant,
@@ -489,6 +493,8 @@ impl<C: ActuatorChain> Controller<C> {
             model_observed_at: None,
             gravity_command_completed_at: None,
             hold_problem: None,
+            pause_since_still: None,
+            pause_reason: None,
             released_axes: vec![false; width],
             silent_since: vec![None; width],
             began: now,
@@ -619,7 +625,7 @@ impl<C: ActuatorChain> Controller<C> {
     #[must_use]
     pub fn engagement_ready(&self) -> bool {
         self.engaged
-            && !matches!(self.mode, Mode::Fault | Mode::Released)
+            && !matches!(self.mode, Mode::Paused | Mode::Fault | Mode::Released)
             && self.engagement_complete
     }
 
@@ -738,6 +744,8 @@ impl<C: ActuatorChain> Controller<C> {
         self.settled_support.reset();
         self.engagement_started = None;
         self.engagement_complete = false;
+        self.pause_since_still = None;
+        self.pause_reason = None;
         if matches!(self.mode, Mode::Disarmed | Mode::Released) {
             self.mode = Mode::Fault;
             return;
@@ -774,7 +782,10 @@ impl<C: ActuatorChain> Controller<C> {
             action
         };
         if action == Some(Action::Release) {
-            if !matches!(self.mode, Mode::Hold | Mode::Fault | Mode::Disarmed) {
+            if !matches!(
+                self.mode,
+                Mode::Hold | Mode::Paused | Mode::Fault | Mode::Disarmed
+            ) {
                 return Err("hold before releasing torque".into());
             }
             self.settled_support.reset();
@@ -811,18 +822,74 @@ impl<C: ActuatorChain> Controller<C> {
             self.last = Instant::now();
             return Ok(self.snapshot());
         }
+        if self.mode == Mode::Paused && action == Some(Action::Stop) {
+            return Err("operator Stop: teaching/replay ended".into());
+        }
+        let resumed = self.mode == Mode::Paused;
+        if resumed {
+            if self.began.elapsed().as_secs_f64() > self.config.max_seconds {
+                return Err("local session duration reached".into());
+            }
+            let was_ready = self.resume_ready();
+            self.refresh_pause()?;
+            if !was_ready
+                || !self.resume_ready()
+                || !matches!(action, Some(Action::Teach | Action::Replay))
+            {
+                return Ok(self.snapshot());
+            }
+            // Rebase onto freshly measured joints. Replay uses the ordinary approach
+            // branch again, and never uses the old playback timestamp.
+            self.governor.start_at(&self.q).map_err(|e| e.to_string())?;
+            self.governor
+                .set_speed_cap(Some(self.config.speed))
+                .map_err(|e| e.to_string())?;
+            self.target.copy_from_slice(&self.q);
+            self.pause_since_still = None;
+            self.pause_reason = None;
+            self.mode = Mode::Hold;
+        }
         let elapsed = self.last.elapsed();
         if self.mode != Mode::Disarmed && elapsed > FRESH {
-            return Err(format!(
+            let reason = format!(
                 "{:?} control tick took {:.3} ms, exceeding 50 ms",
                 self.mode,
                 elapsed.as_secs_f64() * 1000.0
-            ));
+            );
+            if elapsed <= RECOVERABLE_STALL_MAX
+                && action != Some(Action::Stop)
+                && self.engagement_ready()
+                && !self.governor.is_latched()
+                && matches!(
+                    self.mode,
+                    Mode::Teach | Mode::Approach | Mode::ReadyReplay | Mode::Replay
+                )
+            {
+                if !self.establish_hold() {
+                    let problem = self
+                        .hold_problem
+                        .take()
+                        .unwrap_or_else(|| "required joint not held".into());
+                    return Err(format!("{reason}; {problem}"));
+                }
+                self.pause_since_still = None;
+                self.mode = Mode::Paused;
+                self.last = Instant::now();
+                // Surface the reason without routing a proven pause through terminal fault.
+                self.pause_reason = Some(reason);
+                self.refresh_pause()?;
+                return Ok(self.snapshot());
+            }
+            return Err(reason);
         }
-        self.last = Instant::now();
+        if !resumed {
+            self.last = Instant::now();
+        }
         let retries_before = self.governor.retried();
         let read_began = Instant::now();
-        self.observe(self.mode != Mode::Disarmed)?;
+        if !resumed {
+            self.observe(self.mode != Mode::Disarmed)?;
+        }
         let read_took = read_began.elapsed();
         let gravity_began = Instant::now();
         self.compute_gravity()?;
@@ -1129,7 +1196,7 @@ impl<C: ActuatorChain> Controller<C> {
                     }
                 }
             }
-            Mode::Disarmed | Mode::Fault | Mode::Released => {}
+            Mode::Disarmed | Mode::Paused | Mode::Fault | Mode::Released => {}
         }
         let dispatch_took = dispatch_began.elapsed();
         let took = self.last.elapsed();
@@ -1250,7 +1317,11 @@ impl<C: ActuatorChain> Controller<C> {
                 0.0
             };
             let speed_limit = self.observed_speed_limit(index);
-            if check_speed && active && self.dq[index].abs() > speed_limit {
+            if check_speed
+                && active
+                && !(self.mode == Mode::Teach && self.selected[index])
+                && self.dq[index].abs() > speed_limit
+            {
                 let receive_dt = received.zip(self.q_received[index]).map_or_else(
                     || "unavailable".to_owned(),
                     |(current, previous)| {
@@ -1762,6 +1833,64 @@ impl<C: ActuatorChain> Controller<C> {
         }
     }
 
+    #[must_use]
+    pub fn resume_ready(&self) -> bool {
+        self.mode == Mode::Paused
+            && self
+                .pause_since_still
+                .is_some_and(|at| at.elapsed() >= SUPPORT_WINDOW)
+            && self.read_at.elapsed() <= FRESH
+    }
+
+    #[must_use]
+    pub fn pause_reason(&self) -> Option<&str> {
+        self.pause_reason.as_deref()
+    }
+
+    fn refresh_pause(&mut self) -> Result<(), String> {
+        if self.last.elapsed() > FRESH {
+            return Err("control timing exceeded 50 ms while monitoring a paused hold".into());
+        }
+        self.last = Instant::now();
+        self.observe(true)?;
+        let receipt = self.governor.keep_holding().map_err(|e| e.to_string())?;
+        self.monitor_hold(&receipt);
+        if let Some(problem) = self.hold_problem.take() {
+            return Err(problem);
+        }
+        self.check_feedback(&receipt, true)?;
+        if receipt.evidence != Evidence::BusObservedComplete {
+            return Err("paused hold has no confirming bus response".into());
+        }
+        if self.last.elapsed() > FRESH {
+            return Err("paused hold feedback took more than 50 ms".into());
+        }
+        if !self.support_stationary() {
+            self.pause_since_still = None;
+            return Ok(());
+        }
+        let window = &mut self.settled_support;
+        if self.pause_since_still.is_some() {
+            for &i in &self.active {
+                window.q_min[i] = window.q_min[i].min(self.q[i]);
+                window.q_max[i] = window.q_max[i].max(self.q[i]);
+            }
+            if self
+                .active
+                .iter()
+                .any(|&i| window.q_max[i] - window.q_min[i] > SUPPORT_SPREAD)
+            {
+                self.pause_since_still = None;
+            }
+        }
+        if self.pause_since_still.is_none() {
+            window.q_min.copy_from_slice(&self.q);
+            window.q_max.copy_from_slice(&self.q);
+            self.pause_since_still = Some(Instant::now());
+        }
+        Ok(())
+    }
+
     fn support_stationary(&self) -> bool {
         self.active
             .iter()
@@ -1933,7 +2062,7 @@ impl<C: ActuatorChain> Controller<C> {
         }
     }
 
-    fn establish_hold(&mut self) {
+    fn establish_hold(&mut self) -> bool {
         let rests: Vec<_> = self
             .applied_gravity
             .iter()
@@ -1953,6 +2082,11 @@ impl<C: ActuatorChain> Controller<C> {
         self.playback_at = None;
         self.approach_at = None;
         self.reached = None;
+        self.hold_problem.is_none()
+            && self.active.iter().all(|index| {
+                stop.held
+                    .contains(&Motor::of(&self.governor.axes()[*index]))
+            })
     }
 
     fn snapshot(&self) -> Snapshot {

@@ -948,7 +948,7 @@ fn a_stalled_control_loop_faults_into_hold_instead_of_resuming_teach() {
     let mut rig = Rig::new();
     rig.tick(Some(Action::Engage));
     rig.tick(Some(Action::Teach));
-    std::thread::sleep(Duration::from_millis(60));
+    std::thread::sleep(Duration::from_millis(150));
     assert!(
         rig.controller
             .tick(None)
@@ -958,6 +958,53 @@ fn a_stalled_control_loop_faults_into_hold_instead_of_resuming_teach() {
     assert_eq!(rig.controller.mode(), Mode::Fault);
     assert!(kp(rig.frame()) > 0);
     assert_eq!(rig.tick(Some(Action::Teach)).mode, Mode::Fault);
+}
+
+#[test]
+fn short_stall_requires_a_confirmed_hold_and_fresh_explicit_teach_request() {
+    let mut rig = Rig::new();
+    rig.tick(Some(Action::Engage));
+    rig.wait_engagement();
+    rig.tick(Some(Action::Teach));
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(
+        rig.controller.tick(Some(Action::Teach)).unwrap().mode,
+        Mode::Paused
+    );
+    assert!(kp(rig.frame()) > 0);
+    assert_eq!(rig.tick(Some(Action::Teach)).mode, Mode::Paused);
+    let began = Instant::now();
+    while !rig.controller.resume_ready() {
+        assert!(began.elapsed() < Duration::from_secs(2));
+        assert_eq!(rig.tick(None).mode, Mode::Paused);
+    }
+    assert_eq!(rig.tick(None).mode, Mode::Paused);
+    assert_eq!(rig.tick(Some(Action::Teach)).mode, Mode::Teach);
+}
+
+#[test]
+fn explicit_stop_is_terminal_even_when_the_teach_tick_is_late() {
+    let mut rig = Rig::new();
+    rig.tick(Some(Action::Engage));
+    rig.wait_engagement();
+    rig.tick(Some(Action::Teach));
+    std::thread::sleep(Duration::from_millis(60));
+    assert!(rig.controller.tick(Some(Action::Stop)).is_err());
+    assert_eq!(rig.controller.mode(), Mode::Fault);
+    assert!(!rig.controller.resume_ready());
+}
+
+#[test]
+fn short_stall_with_missing_motor_does_not_admit_resume() {
+    let mut rig = Rig::new();
+    rig.tick(Some(Action::Engage));
+    rig.wait_engagement();
+    rig.tick(Some(Action::Teach));
+    rig.bus.kill(rig.id);
+    std::thread::sleep(Duration::from_millis(60));
+    assert!(rig.controller.tick(None).is_err());
+    assert_eq!(rig.controller.mode(), Mode::Fault);
+    assert!(!rig.controller.resume_ready());
 }
 
 #[test]
@@ -983,6 +1030,51 @@ fn replay_approaches_then_waits_for_a_second_explicit_play_command() {
     );
     assert_eq!(rig.tick(Some(Action::Replay)).mode, Mode::Replay);
     rig.tick(Some(Action::Hold));
+}
+
+#[test]
+fn paused_replay_returns_with_approach_speed_and_waits_to_play() {
+    let mut rig = Rig::new();
+    let held = rig.tick(Some(Action::Engage));
+    rig.controller
+        .set_episode(rig.episode(held.position))
+        .unwrap();
+    rig.tick(None);
+    assert_eq!(rig.tick(Some(Action::Replay)).mode, Mode::Approach);
+    for _ in 0..40 {
+        if rig.tick(None).mode == Mode::ReadyReplay {
+            break;
+        }
+    }
+    assert_eq!(rig.tick(Some(Action::Replay)).mode, Mode::Replay);
+    rig.bus.state().motors.get_mut(&rig.id).unwrap().q += rig.gain * 0.08;
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(rig.controller.tick(None).unwrap().mode, Mode::Paused);
+    let began = Instant::now();
+    while !rig.controller.resume_ready() {
+        assert!(began.elapsed() < Duration::from_secs(2));
+        assert_eq!(rig.tick(None).mode, Mode::Paused);
+    }
+    let quantum = 2.0 * rig.bus.state().motors[&rig.id].limits[0] / 65535.0 / rig.gain.abs();
+    let mut previous = commanded_joint_position(&rig);
+    let mut previous_at = Instant::now();
+    assert_eq!(rig.tick(Some(Action::Replay)).mode, Mode::Approach);
+    for _ in 0..140 {
+        let now = Instant::now();
+        let actual = commanded_joint_position(&rig);
+        assert!(
+            (actual - previous).abs()
+                <= 0.2 * now.duration_since(previous_at).as_secs_f64() + 3.0 * quantum
+        );
+        if rig.controller.mode() == Mode::ReadyReplay {
+            break;
+        }
+        previous = actual;
+        previous_at = now;
+        rig.tick(None);
+    }
+    assert_eq!(rig.tick(None).mode, Mode::ReadyReplay);
+    assert_eq!(rig.tick(Some(Action::Replay)).mode, Mode::Replay);
 }
 
 #[test]
@@ -1060,21 +1152,18 @@ fn teaching_uses_full_platform_range_and_still_stops_outside_bounds() {
 }
 
 #[test]
-fn hand_motion_over_the_observed_speed_limit_stops_before_another_compliant_frame() {
+fn teach_does_not_latch_on_encoder_speed_alone_when_motor_feedback_is_healthy() {
     let mut rig = Rig::new();
     rig.tick(Some(Action::Engage));
     rig.tick(Some(Action::Teach));
     std::thread::sleep(Duration::from_millis(10));
-    // Change the encoder, not v_des: the default simulated motor reports zero planned
-    // velocity, so the independent measured-position derivative must catch this.
-    rig.bus.state().motors.get_mut(&rig.id).expect("motor").q += rig.gain * 0.6;
-    let reason = rig
+    rig.bus.state().motors.get_mut(&rig.id).expect("motor").q += rig.gain * 0.2;
+    let snapshot = rig
         .controller
         .tick(None)
-        .expect_err("too fast by measured encoder motion");
-    assert!(reason.contains("observed speed limit"), "{reason}");
-    assert_eq!(rig.controller.mode(), Mode::Fault);
-    assert!(kp(rig.frame()) > 0);
+        .expect("motor reports normal velocity");
+    assert_eq!(snapshot.mode, Mode::Teach);
+    assert!(snapshot.velocity[rig.selected].abs() > 5.0);
 }
 
 #[test]
@@ -1853,8 +1942,13 @@ fn pilot_refuses_velocity_and_start_stop_acceleration_without_moving_to_start() 
         take.samples[1].t_s = 0.01;
         take.samples[1].position[rig.selected] += delta;
         rig.controller.set_episode(take).unwrap();
-        assert_eq!(rig.tick(None).mode, Mode::Hold);
-        let refusal = rig.controller.take_replay_refusal().unwrap();
+        let refusal = (0..8)
+            .find_map(|_| {
+                assert_eq!(rig.tick(None).mode, Mode::Hold);
+                rig.controller.take_replay_refusal()
+            })
+            .expect("bounded preflight refuses the invalid take");
+
         assert!(
             refusal.contains(SELECTED) && refusal.contains(reason),
             "{refusal}"
@@ -1883,8 +1977,11 @@ fn pilot_tracks_the_selected_rate_and_captures_dispatched_positions() {
             })
             .collect();
         rig.controller.set_episode(take).unwrap();
-        rig.tick(None);
-        rig.tick(None);
+        for _ in 0..8 {
+            if rig.tick(None).mode == Mode::Hold && rig.controller.replay_ready() {
+                break;
+            }
+        }
         assert!(
             rig.controller.replay_ready(),
             "{:?}",
