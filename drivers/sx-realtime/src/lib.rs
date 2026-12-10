@@ -186,6 +186,53 @@ fn constraint(role: Role) -> (Duration, Duration, Duration) {
     }
 }
 
+/// A measured correspondence between Rust instants and Linux's host clock.
+/// Each process can use its own anchor on the same boot and time namespace.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug)]
+pub struct HostMonotonic {
+    instant: std::time::Instant,
+    nanos: u64,
+    bracket_ns: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl HostMonotonic {
+    /// Bracket a host clock reading with Rust instants.
+    ///
+    /// # Errors
+    /// Returns the clock error or refuses an unrepresentable reading.
+    pub fn sample() -> std::io::Result<Self> {
+        let before = std::time::Instant::now();
+        let nanos = linux::monotonic_ns()?;
+        let span = before.elapsed();
+        let bracket_ns = u64::try_from(span.as_nanos()).map_err(std::io::Error::other)?;
+        Ok(Self {
+            instant: before + span / 2,
+            nanos,
+            bracket_ns,
+        })
+    }
+
+    /// Width of the clock measurement bracket in nanoseconds.
+    #[must_use]
+    pub const fn bracket_ns(self) -> u64 {
+        self.bracket_ns
+    }
+
+    /// Convert an instant before or after the anchor without saturating.
+    #[must_use]
+    pub fn at(self, instant: std::time::Instant) -> Option<u64> {
+        if let Some(delta) = instant.checked_duration_since(self.instant) {
+            self.nanos
+                .checked_add(u64::try_from(delta.as_nanos()).ok()?)
+        } else {
+            self.nanos
+                .checked_sub(u64::try_from(self.instant.duration_since(instant).as_nanos()).ok()?)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
