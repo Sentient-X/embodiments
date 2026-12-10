@@ -186,11 +186,111 @@ fn constraint(role: Role) -> (Duration, Duration, Duration) {
     }
 }
 
+/// A measured correspondence between Rust instants and Linux's host clock.
+/// Each process can use its own anchor on the same boot and time namespace.
+/// Only [`HostMonotonic::sample`] reads the host clock, so it alone is Linux-only.
+#[derive(Clone, Copy, Debug)]
+pub struct HostMonotonic {
+    instant: std::time::Instant,
+    nanos: u64,
+    bracket_ns: u64,
+}
+
+impl HostMonotonic {
+    /// Bracket a host clock reading with Rust instants.
+    ///
+    /// # Errors
+    /// Returns the clock error or refuses an unrepresentable reading.
+    #[cfg(target_os = "linux")]
+    pub fn sample() -> std::io::Result<Self> {
+        let before = std::time::Instant::now();
+        let nanos = linux::monotonic_ns()?;
+        let span = before.elapsed();
+        let bracket_ns = u64::try_from(span.as_nanos()).map_err(std::io::Error::other)?;
+        Ok(Self {
+            instant: before + span / 2,
+            nanos,
+            bracket_ns,
+        })
+    }
+
+    /// Width of the clock measurement bracket in nanoseconds.
+    #[must_use]
+    pub const fn bracket_ns(self) -> u64 {
+        self.bracket_ns
+    }
+
+    /// Convert an instant before or after the anchor without saturating.
+    #[must_use]
+    pub fn at(self, instant: std::time::Instant) -> Option<u64> {
+        if let Some(delta) = instant.checked_duration_since(self.instant) {
+            self.nanos
+                .checked_add(u64::try_from(delta.as_nanos()).ok()?)
+        } else {
+            self.nanos
+                .checked_sub(u64::try_from(self.instant.duration_since(instant).as_nanos()).ok()?)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const _: () = assert!(ANSWER_PATH_PRIORITY > CONTROL_LOOP_PRIORITY);
+
+    fn anchor(instant: std::time::Instant, nanos: u64) -> HostMonotonic {
+        HostMonotonic {
+            instant,
+            nanos,
+            bracket_ns: 0,
+        }
+    }
+
+    #[test]
+    fn an_instant_after_the_anchor_maps_forward_and_round_trips() {
+        let now = std::time::Instant::now();
+        let clock = anchor(now, 5_000_000_000);
+        assert_eq!(clock.at(now), Some(5_000_000_000));
+        let later = now + Duration::from_nanos(1_234_567);
+        assert_eq!(clock.at(later), Some(5_001_234_567));
+        // Re-anchoring at a mapped instant gives the same host time for every other instant.
+        let again = anchor(later, clock.at(later).expect("mapped"));
+        let probe = now + Duration::from_millis(40);
+        assert_eq!(again.at(probe), clock.at(probe));
+    }
+
+    #[test]
+    fn an_instant_before_the_anchor_maps_backward_without_saturating() {
+        let earlier = std::time::Instant::now();
+        let now = earlier + Duration::from_millis(250);
+        let clock = anchor(now, 5_000_000_000);
+        assert_eq!(clock.at(earlier), Some(4_750_000_000));
+        // Before the host clock's zero the mapping is refused, not clamped to zero.
+        assert_eq!(anchor(now, 100).at(earlier), None);
+        assert_eq!(
+            anchor(now, u64::MAX).at(now + Duration::from_nanos(1)),
+            None
+        );
+    }
+
+    /// Rust's `Instant` reads `CLOCK_MONOTONIC` on Linux, so a fresh host read lands
+    /// between the mapped instants taken around it, within the anchor's bracket.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sampled_anchor_agrees_with_a_later_host_read() {
+        let clock = HostMonotonic::sample().expect("clock");
+        let before = std::time::Instant::now();
+        let host = linux::monotonic_ns().expect("clock");
+        let after = std::time::Instant::now();
+        let low = clock.at(before).expect("mapped");
+        let high = clock.at(after).expect("mapped");
+        let slack = clock.bracket_ns() + 1_000;
+        assert!(
+            low.saturating_sub(slack) <= host && host <= high + slack,
+            "{low} {host} {high}"
+        );
+    }
 
     #[test]
     fn a_loop_asks_for_a_quarter_of_its_period_within_half() {
