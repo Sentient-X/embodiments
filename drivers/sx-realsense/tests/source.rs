@@ -254,6 +254,31 @@ fn transient_clock_lead_discards_only_the_bad_frame() {
 }
 
 #[test]
+fn a_clock_lead_after_the_first_exposure_is_refused_not_discarded() {
+    let request = CaptureRequest::for_track(
+        &track(&document(PLANS, "humanoid-head-color")),
+        Emitter::Off,
+    )
+    .unwrap();
+    let raster = (1280, 720);
+    let mut source = RealSenseSource::with_clock(
+        RecordedDevice::new([
+            vec![frame(Stream::Color, 1, EPOCH_MS + 40.0, raster)],
+            // 50 ms past the next host sample: past the regression's uncertainty.
+            vec![frame(Stream::Color, 2, EPOCH_MS + 160.0, raster)],
+            vec![frame(Stream::Color, 3, EPOCH_MS + 120.0, raster)],
+        ]),
+        request,
+        clock(Instant::now()),
+    );
+    source.next().expect("the settled first exposure");
+    let Err(CaptureError::Device(reason)) = source.next() else {
+        panic!("a lead mid-capture must stop the track");
+    };
+    assert!(reason.contains("leads the host clock"), "{reason}");
+}
+
+#[test]
 fn a_track_that_is_not_one_realsense_exposure_is_refused() {
     // The nominal plan places no unit, so no device can be chosen.
     let nominal = track(&document(NOMINAL, "sentient-humanoid-upper-body"));

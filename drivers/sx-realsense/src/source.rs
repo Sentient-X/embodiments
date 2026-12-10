@@ -197,13 +197,19 @@ pub trait Device: Send {
 
 type Clock = Box<dyn FnMut() -> HostSample + Send>;
 
+/// How long a starting track may discard frames whose global time leads the host before
+/// the device clock is refused as unsettled.
+pub const CLOCK_SETTLE: Duration = Duration::from_secs(5);
+
 /// One track's [`FrameSource`] over a device.
 pub struct RealSenseSource<D: Device> {
     device: D,
     request: CaptureRequest,
     clock: Clock,
     last: Option<(u64, f64)>,
-    clock_unsettled_since: Option<Instant>,
+    /// When the first leading frame arrived, and how many were discarded since, while no
+    /// exposure has been published yet.
+    settling: Option<(Instant, u64)>,
 }
 
 impl<D: Device> RealSenseSource<D> {
@@ -221,7 +227,7 @@ impl<D: Device> RealSenseSource<D> {
             request,
             clock,
             last: None,
-            clock_unsettled_since: None,
+            settling: None,
         }
     }
 
@@ -282,17 +288,21 @@ impl<D: Device> RealSenseSource<D> {
         }
         let captured = match clock::captured_at(first.timestamp_ms, host) {
             Ok(captured) => captured,
-            Err(error @ clock::ClockError::Leads { .. }) => {
-                // Keep this pipeline open while the SDK's global-time regression settles.
-                let since = self.clock_unsettled_since.get_or_insert(host.monotonic);
-                if host.monotonic.duration_since(*since) < Duration::from_secs(5) {
+            Err(error @ clock::ClockError::Leads { .. }) if self.last.is_none() => {
+                // Before the first exposure the SDK's global-time regression is still
+                // settling: discard leading frames for at most CLOCK_SETTLE, then refuse.
+                let (since, discarded) = self.settling.get_or_insert((host.monotonic, 0));
+                *discarded += 1;
+                if host.monotonic.duration_since(*since) < CLOCK_SETTLE {
                     return Ok(None);
                 }
-                return Err(device(error.to_string()));
+                return Err(device(format!(
+                    "{error}; {discarded} leading frames discarded over {CLOCK_SETTLE:?} at start"
+                )));
             }
+            // Once an exposure is published a lead is a clock fault, never a dropped frame.
             Err(error) => return Err(device(error.to_string())),
         };
-        self.clock_unsettled_since = None;
         let views = taken
             .iter()
             .map(convert)
