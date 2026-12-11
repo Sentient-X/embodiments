@@ -67,7 +67,9 @@ use std::time::Duration;
 use serde::Deserialize;
 use sx_damiao_can::b601;
 use sx_damiao_can::body::DamiaoBody;
-use sx_damiao_can::chain::{DAMIAO_CAN, DamiaoAxis, DamiaoChain, DamiaoChainError, MotorFeedback};
+use sx_damiao_can::chain::{
+    DAMIAO_CAN, DamiaoAxis, DamiaoChain, DamiaoChainError, MotorFeedback, MotorState,
+};
 use sx_damiao_can::observe::DamiaoObserver;
 use sx_dynamixel_serial::DYNAMIXEL_SERIAL;
 use sx_dynamixel_serial::body::{DynamixelBody, ServoSetup as DynamixelSetup};
@@ -81,7 +83,7 @@ use sx_embodiment_drivers::{
     ActuatorBus, ActuatorChain, ApproachLimit, Axes, AxisReading, BodyBindings, BodyError,
     BoundAxis, ChainError, ChainFailure, Chains, ChainsError, CommandRange, CompliantCommand,
     CompliantError, Feedforward, FeedforwardLimit, InstanceDrive, Masked, Observe, Receipt,
-    StopReport,
+    ServoAnswer, StopReport,
 };
 use sx_feetech_serial::FEETECH_SERIAL;
 use sx_feetech_serial::body::{FeetechBody, ServoSetup as FeetechSetup};
@@ -2367,6 +2369,147 @@ impl Answer for () {
         axes.iter()
             .map(|axis| MotorFeedback::unavailable(axis.binding.bus_id))
             .collect()
+    }
+}
+
+/// A serial servo's hold read in the body's one answer type: an answered servo as enabled when
+/// its last stop left it held (else disabled), its velocity, its drive share and its one
+/// temperature for both of a motor's. Its torque and position stay `NaN` (the axis reading
+/// carries the position), so the body's answer reports no motion for it: a drive share is not
+/// a torque, and nothing weighs or releases a held servo on it ([`ServoAnswer`]). A servo that
+/// did not answer, or a command (whose SYNC WRITE has no answer, so its feedback is empty), is
+/// `Unavailable`, reporting nothing.
+impl Answer for ServoAnswer {
+    fn into_feedback(answers: Axes<Self>, axes: &[BoundAxis]) -> Axes<MotorFeedback> {
+        if answers.len() != axes.len() {
+            return <() as Answer>::into_feedback(Axes::new(), axes);
+        }
+        answers
+            .iter()
+            .map(|answer| match answer.reading {
+                None => MotorFeedback::unavailable(answer.bus_id),
+                // The body's answer carries f32, as a Damiao frame measures it.
+                #[allow(clippy::cast_possible_truncation)]
+                Some(reading) => MotorFeedback {
+                    bus_id: answer.bus_id,
+                    state: if answer.held {
+                        MotorState::Enabled
+                    } else {
+                        MotorState::Disabled
+                    },
+                    position: f32::NAN,
+                    velocity: reading.velocity as f32,
+                    torque: f32::NAN,
+                    mos_celsius: reading.celsius,
+                    rotor_celsius: reading.celsius,
+                    drive_share: Some(reading.drive_share as f32),
+                },
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod servo_answers {
+    use super::*;
+    use sx_embodiment_drivers::{Reports, ServoReading};
+
+    fn axes() -> Vec<BoundAxis> {
+        BodyBindings::parse(sx_feetech_serial::static_upper_body::BINDINGS)
+            .expect("bindings")
+            .axes
+            .into_iter()
+            .take(2)
+            .collect()
+    }
+
+    #[test]
+    fn a_servos_hold_read_reaches_the_body_as_its_drive_share_and_a_silent_one_as_unavailable() {
+        let answers: Axes<ServoAnswer> = [
+            ServoAnswer {
+                bus_id: 1,
+                held: true,
+                reading: Some(ServoReading {
+                    velocity: -0.5,
+                    drive_share: -0.25,
+                    celsius: 41,
+                }),
+            },
+            ServoAnswer {
+                bus_id: 2,
+                held: true,
+                reading: None,
+            },
+        ]
+        .into_iter()
+        .collect();
+        let released: Axes<ServoAnswer> = answers
+            .iter()
+            .map(|answer| ServoAnswer {
+                held: false,
+                ..*answer
+            })
+            .collect();
+        let released = <ServoAnswer as Answer>::into_feedback(released, &axes());
+        assert_eq!(released[0].state, MotorState::Disabled, "a released servo");
+        assert_eq!(released[1].state, MotorState::Unavailable, "a silent one");
+        let body = <ServoAnswer as Answer>::into_feedback(answers, &axes());
+        assert_eq!(body[0].drive_share(), Some(-0.25));
+        assert_eq!(body[0].state, MotorState::Enabled);
+        assert_eq!(
+            body[0].temperature().map(|(id, t)| (id, t.hottest())),
+            Some((1, 41))
+        );
+        assert_eq!(
+            (
+                body[1].motion(),
+                body[1].temperature(),
+                body[1].drive_share()
+            ),
+            (None, None, None)
+        );
+        assert_eq!(body[1].bus_id, 2);
+        // A command's empty feedback is one unavailable answer per axis.
+        let command = <ServoAnswer as Answer>::into_feedback(Axes::new(), &axes());
+        assert_eq!(command.len(), 2);
+        assert!(command.iter().all(|answer| answer.motion().is_none()));
+    }
+
+    /// A held servo is weighed and released on its answer's torque (`Reports::motion`), and a
+    /// servo's answer has none: a full-scale drive (one saturated reading) cannot read as peak
+    /// torque, and a low one (gravity less gear friction) cannot read as resting, so the joint
+    /// stays held and unweighed until a bench measurement maps its drive to torque.
+    #[test]
+    fn no_servo_drive_share_reaches_the_torque_a_hold_is_weighed_or_released_on() {
+        for share in [-1.0, -0.5, 0.0, 0.015_625, 1.0] {
+            let answers: Axes<ServoAnswer> = axes()
+                .iter()
+                .map(|axis| ServoAnswer {
+                    bus_id: axis.binding.bus_id,
+                    held: true,
+                    reading: Some(ServoReading {
+                        velocity: 0.0,
+                        drive_share: share,
+                        celsius: 60,
+                    }),
+                })
+                .collect();
+            assert!(answers.iter().all(|answer| answer.motion().is_none()));
+            let body = <ServoAnswer as Answer>::into_feedback(answers, &axes());
+            for (answer, axis) in body.iter().zip(axes()) {
+                assert_eq!(answer.motion(), None, "share {share}");
+                assert_eq!(answer.drive_share(), Some(share));
+                let (_, celsius) = answer.temperature().expect("temperature");
+                assert_eq!(
+                    sx_embodiment_drivers::heat(
+                        &axis.binding.model.rating(),
+                        f64::from(celsius.hottest())
+                    ),
+                    sx_embodiment_drivers::Heat::Within,
+                    "no thermal limit is recorded for a serial servo, so heat releases nothing"
+                );
+            }
+        }
     }
 }
 

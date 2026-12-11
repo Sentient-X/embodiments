@@ -400,7 +400,10 @@ impl<P: SerialPort> ProtocolPacketHandler<P> {
         if let (CommResult::Success, Some(rxpacket)) = (result, rxpacket) {
             error = rxpacket[PKT_ERROR];
 
-            let end = rxpacket.len().min(PKT_PARAMETER0 + usize::from(length));
+            // The data stop before the checksum: a well-formed answer shorter than asked
+            // carries only the registers it sent, never its checksum read as one.
+            let params = rxpacket.len().saturating_sub(1);
+            let end = params.min(PKT_PARAMETER0 + usize::from(length));
             data.extend_from_slice(&rxpacket[PKT_PARAMETER0.min(end)..end]);
         }
 
