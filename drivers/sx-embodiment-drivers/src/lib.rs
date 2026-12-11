@@ -47,6 +47,7 @@ pub mod governor;
 pub mod guidance;
 pub mod holder;
 pub mod host_needs;
+pub mod host_packages;
 pub mod inertial;
 pub mod jerk;
 pub mod kinematics;
@@ -93,6 +94,7 @@ pub use guidance::{
 };
 pub use holder::{Holder, Process, holder_of};
 pub use host_needs::{HOST_NEEDS_SCHEMA, HostNeed, HostNeeds};
+pub use host_packages::{HostPackages, PackagePin, PackageSource, PackageUse, VendorSource};
 pub use inertial::{
     InertialQuantity, InertialSample, InertialSensor, InertialSource, MAX_INERTIAL_HZ, Stillness,
     Tilt,
