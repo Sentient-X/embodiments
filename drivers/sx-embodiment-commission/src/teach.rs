@@ -7,16 +7,17 @@ use std::time::{Duration, Instant};
 use sx_embodiment_drivers::dynamics::Scratch;
 use sx_embodiment_drivers::guidance::{GuidanceProfile, GuidanceScratch};
 use sx_embodiment_drivers::{
-    ActuatorChain, AxisLimits, AxisReading, CompliantCommand, Dynamics, Feedforward,
-    FeedforwardLimit, Governor, Receipt, Reports, Rest,
+    ActuatorChain, AxisLimits, AxisReading, CompliantCommand, Dynamics, Evidence, Feedforward,
+    FeedforwardLimit, Governor, Motor, Receipt, Reports, Rest,
 };
 
-use crate::teach_episode::Episode;
+use crate::teach_episode::{Episode, MAX_AXES, MAX_REPLAY_RATE};
 
 /// Replay follows the recorded timestamps. The governor retains hardware limits.
 pub const PLAYBACK_RATE: f64 = 1.0;
 
 const FRESH: Duration = Duration::from_millis(50);
+const RECOVERABLE_STALL_MAX: Duration = Duration::from_millis(100);
 const HOLD_ERROR: f64 = 0.2;
 const REPLAY_POSITION_TOLERANCE: f64 = 0.05;
 const REPLAY_STATIONARY_SPEED: f64 = 0.05;
@@ -40,6 +41,8 @@ pub struct Config {
     pub damping: f64,
     pub period: Duration,
     pub max_seconds: f64,
+    /// Local pilot rate with preflight and trace. Legacy Teach follows original time.
+    pub replay_rate: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +53,7 @@ pub enum Mode {
     Approach,
     ReadyReplay,
     Replay,
+    Paused,
     Fault,
     Released,
 }
@@ -76,6 +80,18 @@ pub struct Snapshot {
     pub velocity: Vec<f64>,
 }
 
+/// One replay dispatch in active-joint order. The observation is the reply to
+/// the dispatch on this host tick. A missing observation is NaN.
+pub struct ReplayFrame {
+    pub started_at: Instant,
+    pub elapsed_s: f64,
+    pub feedback_elapsed_s: f64,
+    pub final_target: bool,
+    pub target: [f64; MAX_AXES],
+    pub commanded: [f64; MAX_AXES],
+    pub measured: [f64; MAX_AXES],
+}
+
 /// Read-only diagnostics in the same active-joint order as [`Controller::joints`].
 /// Times are host receipt/model-observation instants; motors supply no native clock here.
 #[derive(Clone, Copy, Debug, Default)]
@@ -99,6 +115,12 @@ struct MeasuredMotion {
     velocity: Option<f64>,
     torque: Option<f64>,
     received_at: Option<Instant>,
+}
+
+#[derive(Clone, Copy)]
+enum ReplayCheck {
+    Rows(usize),
+    Ticks(u32),
 }
 
 impl MeasuredMotion {
@@ -209,14 +231,21 @@ pub struct Controller<C: ActuatorChain> {
     model_observed_at: Option<Instant>,
     gravity_command_completed_at: Option<Instant>,
     hold_problem: Option<String>,
+    pause_since_still: Option<Instant>,
+    pause_reason: Option<String>,
     released_axes: Vec<bool>,
     silent_since: Vec<Option<Instant>>,
     began: Instant,
     mode: Mode,
     episode: Option<Episode>,
-    pending_episode: Option<(Episode, usize)>,
+    pending_episode: Option<(Episode, ReplayCheck)>,
+    replay_limits: Vec<AxisLimits>,
+    replay_refusal: Option<String>,
+    replay_dispatched: Vec<f64>,
+    replay_frame: Option<ReplayFrame>,
     playback_at: Option<Instant>,
     approach_at: Option<(Instant, Duration)>,
+    approach_elapsed_s: Option<f64>,
     reached: Option<Instant>,
 }
 
@@ -228,6 +257,12 @@ impl<C: ActuatorChain> Controller<C> {
     // Keep the complete pre-enable refusal pass together; none of it sends a goal.
     #[allow(clippy::too_many_lines)]
     pub fn new(chain: C, model: Dynamics, config: Config) -> Result<Self, String> {
+        if config
+            .replay_rate
+            .is_some_and(|rate| !(rate.is_finite() && rate > 0.0 && rate <= MAX_REPLAY_RATE))
+        {
+            return Err(format!("replay rate must be in (0, {MAX_REPLAY_RATE}]"));
+        }
         if !(config.speed.is_finite()
             && config.speed > 0.0
             && config.speed <= 1.0
@@ -407,6 +442,8 @@ impl<C: ActuatorChain> Controller<C> {
         let model_width = model_axes.len();
         let scratch = model.scratch();
         let mut governor = Governor::new(chain, limits).map_err(|e| e.to_string())?;
+        let replay_limits = governor.limits().to_vec();
+        let replay_dispatched = vec![0.0; replay_limits.len()];
         governor
             .set_speed_cap(Some(config.speed))
             .map_err(|e| e.to_string())?;
@@ -456,14 +493,21 @@ impl<C: ActuatorChain> Controller<C> {
             model_observed_at: None,
             gravity_command_completed_at: None,
             hold_problem: None,
+            pause_since_still: None,
+            pause_reason: None,
             released_axes: vec![false; width],
             silent_since: vec![None; width],
             began: now,
             mode: Mode::Disarmed,
             episode: None,
             pending_episode: None,
+            replay_limits,
+            replay_refusal: None,
+            replay_dispatched,
+            replay_frame: None,
             playback_at: None,
             approach_at: None,
+            approach_elapsed_s: None,
             reached: None,
         };
         this.observe(false)?;
@@ -581,7 +625,7 @@ impl<C: ActuatorChain> Controller<C> {
     #[must_use]
     pub fn engagement_ready(&self) -> bool {
         self.engaged
-            && !matches!(self.mode, Mode::Fault | Mode::Released)
+            && !matches!(self.mode, Mode::Paused | Mode::Fault | Mode::Released)
             && self.engagement_complete
     }
 
@@ -599,10 +643,34 @@ impl<C: ActuatorChain> Controller<C> {
         self.episode.is_some() && self.pending_episode.is_none()
     }
 
-    /// Replay follows the validated recording's original timestamps.
     #[must_use]
     pub const fn playback_rate(&self) -> f64 {
-        PLAYBACK_RATE
+        match self.config.replay_rate {
+            Some(rate) => rate,
+            None => PLAYBACK_RATE,
+        }
+    }
+
+    pub fn take_replay_frame(&mut self) -> Option<ReplayFrame> {
+        self.replay_frame.take()
+    }
+
+    #[must_use]
+    pub const fn approach_elapsed_s(&self) -> Option<f64> {
+        self.approach_elapsed_s
+    }
+
+    pub fn take_replay_refusal(&mut self) -> Option<String> {
+        self.replay_refusal.take()
+    }
+
+    #[must_use]
+    pub fn replay_duration(&self) -> Option<f64> {
+        self.episode
+            .as_ref()?
+            .samples
+            .last()
+            .map(|end| end.t_s / self.playback_rate())
     }
 
     #[must_use]
@@ -650,17 +718,24 @@ impl<C: ActuatorChain> Controller<C> {
         if !matches!(self.mode, Mode::Disarmed | Mode::Hold) {
             return Err("load a replay only while disarmed or held".into());
         }
-        if episode.header.joints != self.joints() {
+        if episode.header.joints.len() > MAX_AXES || episode.header.joints != self.joints() {
             return Err("replay joint order differs from this body".into());
         }
         if episode.samples.len() < 2 {
             return Err("replay needs at least two samples".into());
         }
+        if episode
+            .samples
+            .last()
+            .is_some_and(|end| !(end.t_s / self.playback_rate()).is_finite())
+        {
+            return Err("required replay duration is nonfinite".into());
+        }
         if self.pending_episode.is_some() {
             return Err("a replay is already being validated".into());
         }
         // Bound validation work on each motor tick, even for an hour-long episode.
-        self.pending_episode = Some((episode, 0));
+        self.pending_episode = Some((episode, ReplayCheck::Rows(0)));
         Ok(())
     }
 
@@ -669,6 +744,8 @@ impl<C: ActuatorChain> Controller<C> {
         self.settled_support.reset();
         self.engagement_started = None;
         self.engagement_complete = false;
+        self.pause_since_still = None;
+        self.pause_reason = None;
         if matches!(self.mode, Mode::Disarmed | Mode::Released) {
             self.mode = Mode::Fault;
             return;
@@ -684,6 +761,7 @@ impl<C: ActuatorChain> Controller<C> {
     /// # Errors
     /// Bad/missing state, control deadline, unsafe command or motor response.
     pub fn tick(&mut self, action: Option<Action>) -> Result<Snapshot, String> {
+        self.replay_frame = None;
         let result = self.advance(action);
         if let Err(reason) = &result {
             self.fault(reason);
@@ -704,7 +782,10 @@ impl<C: ActuatorChain> Controller<C> {
             action
         };
         if action == Some(Action::Release) {
-            if !matches!(self.mode, Mode::Hold | Mode::Fault | Mode::Disarmed) {
+            if !matches!(
+                self.mode,
+                Mode::Hold | Mode::Paused | Mode::Fault | Mode::Disarmed
+            ) {
                 return Err("hold before releasing torque".into());
             }
             self.settled_support.reset();
@@ -741,18 +822,83 @@ impl<C: ActuatorChain> Controller<C> {
             self.last = Instant::now();
             return Ok(self.snapshot());
         }
+        if self.mode == Mode::Paused && action == Some(Action::Stop) {
+            return Err("operator Stop: teaching/replay ended".into());
+        }
+        let resumed = self.mode == Mode::Paused;
+        if resumed {
+            if self.began.elapsed().as_secs_f64() > self.config.max_seconds {
+                return Err("local session duration reached".into());
+            }
+            let was_ready = self.resume_ready();
+            self.refresh_pause()?;
+            if !was_ready
+                || !self.resume_ready()
+                || !matches!(action, Some(Action::Teach | Action::Replay))
+            {
+                return Ok(self.snapshot());
+            }
+            // Rebase onto freshly measured joints. Replay uses the ordinary approach
+            // branch again, and never uses the old playback timestamp.
+            self.governor.start_at(&self.q).map_err(|e| e.to_string())?;
+            self.governor
+                .set_speed_cap(Some(self.config.speed))
+                .map_err(|e| e.to_string())?;
+            self.target.copy_from_slice(&self.q);
+            self.pause_since_still = None;
+            self.pause_reason = None;
+            // The pause held the support it had, which may be the guidance profile's. Blend
+            // back to the model as an ordinary Teach-to-Hold does, never in one tick.
+            if let Some(guidance) = &mut self.guidance {
+                let now = Instant::now();
+                guidance.started = Some(now);
+                guidance.last = Some(now);
+                guidance.from.copy_from_slice(&self.applied_gravity);
+                guidance.returning = true;
+            }
+            self.mode = Mode::Hold;
+        }
         let elapsed = self.last.elapsed();
         if self.mode != Mode::Disarmed && elapsed > FRESH {
-            return Err(format!(
+            let reason = format!(
                 "{:?} control tick took {:.3} ms, exceeding 50 ms",
                 self.mode,
                 elapsed.as_secs_f64() * 1000.0
-            ));
+            );
+            if elapsed <= RECOVERABLE_STALL_MAX
+                && action != Some(Action::Stop)
+                && self.engagement_ready()
+                && !self.governor.is_latched()
+                && matches!(
+                    self.mode,
+                    Mode::Teach | Mode::Approach | Mode::ReadyReplay | Mode::Replay
+                )
+            {
+                if !self.establish_hold() {
+                    let problem = self
+                        .hold_problem
+                        .take()
+                        .unwrap_or_else(|| "required joint not held".into());
+                    return Err(format!("{reason}; {problem}"));
+                }
+                self.pause_since_still = None;
+                self.mode = Mode::Paused;
+                self.last = Instant::now();
+                // Surface the reason without routing a proven pause through terminal fault.
+                self.pause_reason = Some(reason);
+                self.refresh_pause()?;
+                return Ok(self.snapshot());
+            }
+            return Err(reason);
         }
-        self.last = Instant::now();
+        if !resumed {
+            self.last = Instant::now();
+        }
         let retries_before = self.governor.retried();
         let read_began = Instant::now();
-        self.observe(self.mode != Mode::Disarmed)?;
+        if !resumed {
+            self.observe(self.mode != Mode::Disarmed)?;
+        }
         let read_took = read_began.elapsed();
         let gravity_began = Instant::now();
         self.compute_gravity()?;
@@ -867,6 +1013,7 @@ impl<C: ActuatorChain> Controller<C> {
                     Duration::try_from_secs_f64(travel_s + APPROACH_SETTLE_ALLOWANCE.as_secs_f64())
                         .map_err(|_| "replay approach budget is not a finite duration")?;
                 self.approach_at = Some((Instant::now(), budget));
+                self.approach_elapsed_s = None;
                 self.reached = None;
                 self.mode = Mode::Approach;
             }
@@ -941,32 +1088,59 @@ impl<C: ActuatorChain> Controller<C> {
                 self.engagement_complete = true;
             }
             Mode::Hold | Mode::Approach | Mode::ReadyReplay | Mode::Replay => {
-                let done = if self.mode == Mode::Replay {
-                    let since = self
-                        .playback_at
-                        .ok_or("missing replay start")?
-                        .elapsed()
-                        .as_secs_f64();
-                    let mut output: Vec<_> = self.active.iter().map(|i| self.target[*i]).collect();
+                let replay = if self.mode == Mode::Replay {
+                    let started_at = self.playback_at.ok_or("missing replay start")?;
+                    let since = started_at.elapsed().as_secs_f64();
+                    let mut output = [0.0; MAX_AXES];
+                    let output = &mut output[..self.active.len()];
                     // Follow the recorded clock; ordinary governed command limits remain.
                     let done = self
                         .episode
                         .as_ref()
                         .ok_or("missing replay")?
-                        .interpolate(since, PLAYBACK_RATE, &mut output)
+                        .interpolate(since, self.playback_rate(), output)
                         .map_err(|e| e.to_string())?;
                     for (column, &index) in self.active.iter().enumerate() {
                         self.target[index] = output[column];
                     }
-                    done
+                    Some((started_at, since, done))
                 } else {
-                    false
+                    None
                 };
+                let done = replay.is_some_and(|(_, _, done)| done);
                 let support_scale = self.scale_engagement_support();
-                let receipt = self
-                    .governor
-                    .command_with(&self.target, &self.feedforward)
-                    .map_err(|e| e.to_string())?;
+                let receipt = if let Some((started_at, elapsed_s, final_target)) = replay
+                    && self.config.replay_rate.is_some()
+                {
+                    let receipt = self
+                        .governor
+                        .command_traced(
+                            &self.target,
+                            &self.feedforward,
+                            &mut self.replay_dispatched,
+                        )
+                        .map_err(|error| error.to_string())?;
+                    let mut frame = ReplayFrame {
+                        started_at,
+                        elapsed_s,
+                        feedback_elapsed_s: started_at.elapsed().as_secs_f64(),
+                        final_target,
+                        target: [0.0; MAX_AXES],
+                        commanded: [0.0; MAX_AXES],
+                        measured: [f64::NAN; MAX_AXES],
+                    };
+                    for (column, &index) in self.active.iter().enumerate() {
+                        frame.target[column] = self.target[index];
+                        frame.commanded[column] = self.replay_dispatched[index];
+                        frame.measured[column] = receipt.observed[index];
+                    }
+                    self.replay_frame = Some(frame);
+                    receipt
+                } else {
+                    self.governor
+                        .command_with(&self.target, &self.feedforward)
+                        .map_err(|error| error.to_string())?
+                };
                 self.remember_support();
                 // Start after the first command returns: watchdog setup/enable time
                 // must not consume the zero-to-full support ramp.
@@ -991,6 +1165,7 @@ impl<C: ActuatorChain> Controller<C> {
                     if close {
                         let since = *self.reached.get_or_insert_with(Instant::now);
                         if since.elapsed() > Duration::from_millis(300) {
+                            self.approach_elapsed_s = Some(started.elapsed().as_secs_f64());
                             self.mode = Mode::ReadyReplay;
                         }
                     } else {
@@ -1016,7 +1191,7 @@ impl<C: ActuatorChain> Controller<C> {
                         .and_then(|e| e.samples.last())
                         .ok_or("missing replay end")?
                         .t_s
-                        / PLAYBACK_RATE;
+                        / self.playback_rate();
                     if self
                         .playback_at
                         .ok_or("missing replay start")?
@@ -1030,7 +1205,7 @@ impl<C: ActuatorChain> Controller<C> {
                     }
                 }
             }
-            Mode::Disarmed | Mode::Fault | Mode::Released => {}
+            Mode::Disarmed | Mode::Paused | Mode::Fault | Mode::Released => {}
         }
         let dispatch_took = dispatch_began.elapsed();
         let took = self.last.elapsed();
@@ -1129,44 +1304,69 @@ impl<C: ActuatorChain> Controller<C> {
                     ));
                 }
             };
+            let range = self.governor.commandable()[index];
             if (active
                 || self.gravity_required[index]
                 || self.config.held.contains_key(&axis.joint))
-                && !self.governor.commandable()[index].admits(value)
+                && !range.admits(value)
             {
-                return Err(format!("{} is outside its command range", axis.joint));
+                return Err(format!(
+                    "{} is outside its command range: measured={value:.9} rad ({:.3} deg), allowed=[{:.9}, {:.9}] rad ([{:.3}, {:.3}] deg)",
+                    axis.joint,
+                    value.to_degrees(),
+                    range.lower,
+                    range.upper,
+                    range.lower.to_degrees(),
+                    range.upper.to_degrees(),
+                ));
             }
             self.dq[index] = if check_speed && active {
                 (value - self.q[index]) / dt
             } else {
                 0.0
             };
-            let speed_limit = self.observed_speed_limit(index);
-            if check_speed && active && self.dq[index].abs() > speed_limit {
-                let receive_dt = received.zip(self.q_received[index]).map_or_else(
-                    || "unavailable".to_owned(),
-                    |(current, previous)| {
-                        format!(
-                            "{:.6}",
-                            current.saturating_duration_since(previous).as_secs_f64()
-                        )
-                    },
-                );
-                return Err(format!(
-                    "{} exceeds observed speed limit: {:.6} rad/s > {:.6} rad/s; previous={:.9}, current={:.9}, delta={:.9} rad, batch_dt={dt:.6} s, host_receive_dt={receive_dt} s",
-                    axis.joint,
-                    self.dq[index].abs(),
-                    speed_limit,
-                    self.q[index],
-                    value,
-                    value - self.q[index],
-                ));
+            // In every mode, guided Teach included: measured motion past the hardware's
+            // rated speed is a drop or a runaway, never a hand.
+            if check_speed && active {
+                self.check_observed_speed(index, value, dt, received)?;
             }
             self.q[index] = value;
             self.q_received[index] = received;
         }
         self.read_at = now;
         Ok(())
+    }
+
+    /// Refuse a measured joint speed past the axis's observed limit, naming the evidence.
+    fn check_observed_speed(
+        &self,
+        index: usize,
+        value: f64,
+        dt: f64,
+        received: Option<Instant>,
+    ) -> Result<(), String> {
+        let speed_limit = self.observed_speed_limit(index);
+        if self.dq[index].abs() <= speed_limit {
+            return Ok(());
+        }
+        let receive_dt = received.zip(self.q_received[index]).map_or_else(
+            || "unavailable".to_owned(),
+            |(current, previous)| {
+                format!(
+                    "{:.6}",
+                    current.saturating_duration_since(previous).as_secs_f64()
+                )
+            },
+        );
+        Err(format!(
+            "{} exceeds observed speed limit: {:.6} rad/s > {:.6} rad/s; previous={:.9}, current={:.9}, delta={:.9} rad, batch_dt={dt:.6} s, host_receive_dt={receive_dt} s",
+            self.governor.axes()[index].joint,
+            self.dq[index].abs(),
+            speed_limit,
+            self.q[index],
+            value,
+            value - self.q[index],
+        ))
     }
 
     fn compute_gravity(&mut self) -> Result<(), String> {
@@ -1322,16 +1522,116 @@ impl<C: ActuatorChain> Controller<C> {
     }
 
     fn validate_pending(&mut self) -> Result<(), String> {
-        let Some((episode, at)) = self.pending_episode.as_mut() else {
+        let Some((episode, stage)) = self.pending_episode.as_ref() else {
             return Ok(());
         };
-        let end = (*at + 64).min(episode.samples.len());
-        for row in *at..end {
+        let next = match *stage {
+            ReplayCheck::Rows(at) => {
+                let end = (at + 64).min(episode.samples.len());
+                self.validate_replay_rows(episode, at..end).map(|()| {
+                    if end < episode.samples.len() {
+                        Some(ReplayCheck::Rows(end))
+                    } else {
+                        self.config.replay_rate.map(|_| ReplayCheck::Ticks(1))
+                    }
+                })
+            }
+            ReplayCheck::Ticks(at) => self
+                .validate_replay_ticks(episode, at)
+                .map(|next| next.map(ReplayCheck::Ticks)),
+        };
+        match next {
+            Ok(Some(next)) => {
+                self.pending_episode
+                    .as_mut()
+                    .ok_or("missing pending replay")?
+                    .1 = next;
+            }
+            Ok(None) => {
+                let (episode, _) = self
+                    .pending_episode
+                    .take()
+                    .ok_or("missing pending replay")?;
+                if let Some(previous) = self.episode.replace(episode) {
+                    std::thread::Builder::new()
+                        .name("retire-episode".to_owned())
+                        .spawn(move || drop(previous))
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            Err(error) if self.config.replay_rate.is_some() => {
+                self.replay_refusal = Some(error);
+                let rejected = self.pending_episode.take();
+                let previous = self.episode.take();
+                std::thread::Builder::new()
+                    .name("retire-replay".to_owned())
+                    .spawn(move || drop((rejected, previous)))
+                    .map_err(|error| error.to_string())?;
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    // Evaluate the interpolated targets on the nominal command grid, including
+    // a stationary sample before playback and one after reaching the end.
+    fn validate_replay_ticks(&self, episode: &Episode, at: u32) -> Result<Option<u32>, String> {
+        let rate = self.playback_rate();
+        let period = self.config.period.as_secs_f64();
+        let recorded_end = episode.samples.last().ok_or("missing replay end")?.t_s;
+        if recorded_end / rate > self.config.max_seconds {
+            return Err("playback duration exceeds the local session limit".into());
+        }
+        let mut before = [0.0; MAX_AXES];
+        let mut previous = [0.0; MAX_AXES];
+        let mut current = [0.0; MAX_AXES];
+        let width = self.active.len();
+        let sample = |tick, out: &mut [f64]| {
+            episode
+                .interpolate(f64::from(tick) * period, rate, out)
+                .map_err(|error| error.to_string())
+        };
+        sample(at.saturating_sub(2), &mut before[..width])?;
+        let mut settled = sample(at - 1, &mut previous[..width])?;
+        for tick in at..at + 64 {
+            let done = sample(tick, &mut current[..width])?;
+            for (column, &index) in self.active.iter().enumerate() {
+                if let Some(limit) = self.replay_limits[index].max_acceleration {
+                    let acceleration = (current[column] - 2.0 * previous[column] + before[column])
+                        .abs()
+                        / (period * period);
+                    if acceleration > limit {
+                        let joint = &self.governor.axes()[index].joint;
+                        let at_s = (f64::from(tick) * period * rate).min(recorded_end);
+                        return Err(format!(
+                            "{joint} acceleration {acceleration:.3} rad/s² exceeds {limit:.3} rad/s² at {at_s:.3} s into the take"
+                        ));
+                    }
+                }
+            }
+            if done && settled {
+                return Ok(None);
+            }
+            settled = done;
+            std::mem::swap(&mut before, &mut previous);
+            std::mem::swap(&mut previous, &mut current);
+        }
+        Ok(Some(at + 64))
+    }
+
+    fn validate_replay_rows(
+        &self,
+        episode: &Episode,
+        rows: std::ops::Range<usize>,
+    ) -> Result<(), String> {
+        let rate = self.playback_rate();
+        for row in rows {
             let sample = &episode.samples[row];
             if sample.position.len() != self.active.len()
                 || sample.velocity.len() != self.active.len()
                 || !sample.t_s.is_finite()
                 || sample.t_s < 0.0
+                || (row == 0 && sample.t_s != 0.0)
             {
                 return Err("replay sample has invalid width/timestamp".into());
             }
@@ -1340,38 +1640,34 @@ impl<C: ActuatorChain> Controller<C> {
                     || !sample.velocity[column].is_finite()
                 {
                     return Err(format!(
-                        "recorded {} is invalid/out of range",
-                        self.governor.axes()[index].joint
+                        "recorded {} is out of range or has invalid velocity at {:.3} s into the take",
+                        self.governor.axes()[index].joint,
+                        sample.t_s,
                     ));
                 }
                 if row > 0 {
                     let previous = &episode.samples[row - 1];
-                    let dt = sample.t_s - previous.t_s;
+                    let dt = (sample.t_s - previous.t_s) / rate;
                     if !dt.is_finite() || dt <= 0.0 {
                         return Err("replay timestamps are not increasing".into());
                     }
-                    let speed = ((sample.position[column] - previous.position[column]) / dt).abs();
-                    if !speed.is_finite() {
+                    let velocity = (sample.position[column] - previous.position[column]) / dt;
+                    if !velocity.is_finite() {
                         return Err("recorded segment speed is nonfinite".into());
                     }
+                    if self.config.replay_rate.is_some() {
+                        let joint = &self.governor.axes()[index].joint;
+                        let limits = self.replay_limits[index];
+                        if velocity.abs() > limits.max_speed {
+                            return Err(format!(
+                                "{joint} speed {:.3} rad/s exceeds {:.3} rad/s at {:.3} s into the take",
+                                velocity.abs(),
+                                limits.max_speed,
+                                sample.t_s,
+                            ));
+                        }
+                    }
                 }
-            }
-        }
-        *at = end;
-        if end == episode.samples.len() {
-            let (episode, _) = self
-                .pending_episode
-                .take()
-                .ok_or("missing pending replay")?;
-            let duration = episode.samples.last().ok_or("missing replay duration")?.t_s;
-            if !duration.is_finite() {
-                return Err("required replay duration is nonfinite".into());
-            }
-            if let Some(previous) = self.episode.replace(episode) {
-                std::thread::Builder::new()
-                    .name("retire-episode".into())
-                    .spawn(move || drop(previous))
-                    .map_err(|e| e.to_string())?;
             }
         }
         Ok(())
@@ -1558,6 +1854,68 @@ impl<C: ActuatorChain> Controller<C> {
         }
     }
 
+    #[must_use]
+    pub fn resume_ready(&self) -> bool {
+        self.mode == Mode::Paused
+            && self
+                .pause_since_still
+                .is_some_and(|at| at.elapsed() >= SUPPORT_WINDOW)
+            && self.read_at.elapsed() <= FRESH
+    }
+
+    #[must_use]
+    pub fn pause_reason(&self) -> Option<&str> {
+        self.pause_reason.as_deref()
+    }
+
+    fn refresh_pause(&mut self) -> Result<(), String> {
+        if self.last.elapsed() > FRESH {
+            return Err("control timing exceeded 50 ms while monitoring a paused hold".into());
+        }
+        self.last = Instant::now();
+        // The proof that every motor still answers is this fresh read plus check_feedback's
+        // complete, finite reply below. A chain's `held` set and its evidence are not that
+        // proof on their own: Damiao counts a motor sent its hold as held and reports bus
+        // evidence even for a silent one.
+        self.observe(true)?;
+        let receipt = self.governor.keep_holding().map_err(|e| e.to_string())?;
+        self.monitor_hold(&receipt);
+        if let Some(problem) = self.hold_problem.take() {
+            return Err(problem);
+        }
+        self.check_feedback(&receipt, true)?;
+        if receipt.evidence != Evidence::BusObservedComplete {
+            return Err("paused hold has no confirming bus response".into());
+        }
+        if self.last.elapsed() > FRESH {
+            return Err("paused hold feedback took more than 50 ms".into());
+        }
+        if !self.support_stationary() {
+            self.pause_since_still = None;
+            return Ok(());
+        }
+        let window = &mut self.settled_support;
+        if self.pause_since_still.is_some() {
+            for &i in &self.active {
+                window.q_min[i] = window.q_min[i].min(self.q[i]);
+                window.q_max[i] = window.q_max[i].max(self.q[i]);
+            }
+            if self
+                .active
+                .iter()
+                .any(|&i| window.q_max[i] - window.q_min[i] > SUPPORT_SPREAD)
+            {
+                self.pause_since_still = None;
+            }
+        }
+        if self.pause_since_still.is_none() {
+            window.q_min.copy_from_slice(&self.q);
+            window.q_max.copy_from_slice(&self.q);
+            self.pause_since_still = Some(Instant::now());
+        }
+        Ok(())
+    }
+
     fn support_stationary(&self) -> bool {
         self.active
             .iter()
@@ -1729,7 +2087,7 @@ impl<C: ActuatorChain> Controller<C> {
         }
     }
 
-    fn establish_hold(&mut self) {
+    fn establish_hold(&mut self) -> bool {
         let rests: Vec<_> = self
             .applied_gravity
             .iter()
@@ -1749,6 +2107,11 @@ impl<C: ActuatorChain> Controller<C> {
         self.playback_at = None;
         self.approach_at = None;
         self.reached = None;
+        self.hold_problem.is_none()
+            && self.active.iter().all(|index| {
+                stop.held
+                    .contains(&Motor::of(&self.governor.axes()[*index]))
+            })
     }
 
     fn snapshot(&self) -> Snapshot {

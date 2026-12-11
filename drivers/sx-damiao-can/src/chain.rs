@@ -342,6 +342,7 @@ impl MotorFeedback {
             torque: f32::NAN,
             mos_celsius: 0,
             rotor_celsius: 0,
+            drive_share: None,
         }
     }
 }
@@ -367,6 +368,9 @@ pub struct MotorFeedback {
     pub torque: f32,
     pub mos_celsius: u8,
     pub rotor_celsius: u8,
+    /// A serial servo's drive share ([`sx_embodiment_drivers::Reports::drive_share`]) when a
+    /// body's answer carries one; `None` for a Damiao motor, which measures its torque.
+    pub drive_share: Option<f32>,
 }
 
 /// A Damiao motor's MIT answer measures its velocity and torque and carries both temperatures,
@@ -388,6 +392,12 @@ impl sx_embodiment_drivers::Reports for MotorFeedback {
                 rotor_celsius: self.rotor_celsius,
             },
         ))
+    }
+
+    fn drive_share(&self) -> Option<f64> {
+        self.drive_share
+            .filter(|share| self.state != MotorState::Unavailable && share.is_finite())
+            .map(f64::from)
     }
 }
 
@@ -1820,6 +1830,7 @@ impl<P: CanPort> DamiaoChain<P> {
                     torque: cached.get_torque(),
                     mos_celsius: cached.state_t_mos,
                     rotor_celsius: cached.state_t_rotor,
+                    drive_share: None,
                 })
             })
             .collect()

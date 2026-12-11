@@ -376,14 +376,16 @@ def test_yubi_hands_urdf_matches_upstream_hand_model() -> None:
         assert (package_root / relative).is_file(), f"unresolved mesh {filename}"
 
 
-def test_yubi_composed_urdf_is_regenerated_from_the_vendored_sources() -> None:
+def test_yubi_composed_urdfs_are_regenerated_from_the_vendored_sources() -> None:
     import runpy
 
     from sx_embodiments.known.yubi import YUBI_HANDS_URDF
+    from sx_embodiments.known.yubi_parallel import YUBI_PARALLEL_HANDS_URDF
 
-    tool = Path(__file__).parents[1] / "tools/compose_yubi_urdf.py"
-    render = runpy.run_path(str(tool))["render"]
-    assert render() == YUBI_HANDS_URDF.path().read_bytes()
+    tool = runpy.run_path(str(Path(__file__).parents[1] / "tools/compose_yubi_urdf.py"))
+    render = tool["render"]
+    assert render(tool["FOUR_BAR"]) == YUBI_HANDS_URDF.path().read_bytes()
+    assert render(tool["PARALLEL"]) == YUBI_PARALLEL_HANDS_URDF.path().read_bytes()
 
 
 def test_yubi_camera_housings_are_not_promoted_as_calibrated_optics() -> None:

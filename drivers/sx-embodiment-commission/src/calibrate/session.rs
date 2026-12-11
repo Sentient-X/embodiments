@@ -574,9 +574,11 @@ impl<P: SerialPort> Session<P> {
                 continue;
             }
             let (data, result, _) = self.ph.read_tx_rx(saved.id, saved.address, saved.width);
-            let value = match data.as_slice() {
-                [low] => Some(u16::from(*low)),
-                [low, high] => Some(u16::from_le_bytes([*low, *high])),
+            // Only an answer of the register's own width proves it: a one-byte answer to a
+            // two-byte register is no read-back of the whole value.
+            let value = match (saved.width, data.as_slice()) {
+                (1, [low]) => Some(u16::from(*low)),
+                (2, [low, high]) => Some(u16::from_le_bytes([*low, *high])),
                 _ => None,
             };
             match (result, value) {

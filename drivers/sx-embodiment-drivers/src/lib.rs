@@ -70,8 +70,8 @@ pub use bus_timing::BusTiming;
 pub use chain::{
     ActuatorChain, AxisReading, ChainError, ChainFailure, CommandRange, CompliantCommand,
     CompliantError, Evidence, Feedforward, FeedforwardLimit, MissingReason, Motor,
-    MotorTemperature, Observe, ProvenStop, Receipt, Reports, StopReport, TargetError,
-    TrackingCeiling, check_compliant, check_reach, check_targets, fresh_positions,
+    MotorTemperature, Observe, ProvenStop, Receipt, Reports, ServoAnswer, ServoReading, StopReport,
+    TargetError, TrackingCeiling, check_compliant, check_reach, check_targets, fresh_positions,
 };
 pub use chains::{Chains, ChainsError};
 pub use composite::{Composite, CompositeError};

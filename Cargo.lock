@@ -1249,6 +1249,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serialport",
+ "sha2",
  "signal-hook",
  "sx-damiao-can",
  "sx-embodiment-bodies",
