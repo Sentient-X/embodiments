@@ -859,10 +859,12 @@ fn notice(sender: &SyncSender<String>, message: impl Into<String>) {
 /// Abandon an incomplete take; nothing of it is queued for upload. Its camera recorder still
 /// drains with the cameras held, so report when it lets them go and return whether it will.
 fn abandon(capture: Capture, sender: &SyncSender<DiskResult>) -> bool {
-    let Capture { camera, .. } = capture;
-    let Some(camera) = camera else {
-        return false;
-    };
+    capture
+        .camera
+        .is_some_and(|camera| abandon_camera(camera, sender))
+}
+
+fn abandon_camera(camera: camera::CameraTake, sender: &SyncSender<DiskResult>) -> bool {
     let sender = sender.clone();
     thread::Builder::new()
         .name("sx-teach-abandon".to_owned())
@@ -1001,10 +1003,13 @@ fn control(
                     });
                     notice(&notices, "Recording started. Press r to save and hold.");
                 }
-                DiskResult::Created(_, Ok(_)) => notice(
-                    &notices,
-                    "Recording cancelled before first sample; incomplete file retained.",
-                ),
+                DiskResult::Created(_, Ok((_, camera))) => {
+                    draining |= camera.is_some_and(|camera| abandon_camera(camera, &disk_tx));
+                    notice(
+                        &notices,
+                        "Recording cancelled before first sample; incomplete file retained.",
+                    );
+                }
                 DiskResult::CameraUnavailable(error) => {
                     notice(
                         &notices,
