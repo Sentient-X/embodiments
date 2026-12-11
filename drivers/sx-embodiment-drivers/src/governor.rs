@@ -1134,12 +1134,22 @@ impl<C: ActuatorChain, K: Clock> Governor<C, K> {
         &mut self,
         joints: &[f64],
         feedforward: Option<&[Feedforward]>,
+        dispatched: Option<&mut [f64]>,
     ) -> Result<Receipt<C::Feedback>, GovernorError<C::Error>> {
         self.pulled_back = None;
         if self.latched {
             return Err(GovernorError::Latched);
         }
         self.check_finite(joints)?;
+        if let Some(trace) = dispatched.as_ref()
+            && trace.len() != joints.len()
+        {
+            return Err(TargetError::Width {
+                expected: joints.len(),
+                actual: trace.len(),
+            }
+            .into());
+        }
         if let Some(wanted) = feedforward
             && wanted.len() != joints.len()
         {
@@ -1183,6 +1193,9 @@ impl<C: ActuatorChain, K: Clock> Governor<C, K> {
                 }));
             }
         };
+        if let Some(trace) = dispatched {
+            trace.copy_from_slice(&next);
+        }
         let width = next.len();
         if receipt.observed.len() < width {
             let found = receipt.observed.len();
@@ -1274,6 +1287,19 @@ impl<C: ActuatorChain, K: Clock> Governor<C, K> {
 }
 
 impl<C: ActuatorChain, K: Clock> Governor<C, K> {
+    /// Command as usual and copy the exact joint positions sent, before reconciling feedback.
+    ///
+    /// # Errors
+    /// As for a normal command, or a trace buffer of the wrong width.
+    pub fn command_traced(
+        &mut self,
+        joints: &[f64],
+        feedforward: &[Feedforward],
+        dispatched: &mut [f64],
+    ) -> Result<Receipt<C::Feedback>, GovernorError<C::Error>> {
+        self.drive(joints, Some(feedforward), Some(dispatched))
+    }
+
     /// Stop holding every joint under torque where it stands, each with the gravity torque
     /// its last command carried: the one stop a bench tool ends with, so no tool drops a joint
     /// that would fall (a joint nothing drove is released, as every stop releases it). The
@@ -1355,7 +1381,7 @@ impl<C: ActuatorChain, K: Clock> ActuatorChain for Governor<C, K> {
     }
 
     fn command(&mut self, joints: &[f64]) -> Result<Receipt<Self::Feedback>, Self::Error> {
-        self.drive(joints, None)
+        self.drive(joints, None, None)
     }
 
     /// The slewed positions with each axis' feed-forward, its planned velocity held to the
@@ -1365,7 +1391,7 @@ impl<C: ActuatorChain, K: Clock> ActuatorChain for Governor<C, K> {
         joints: &[f64],
         feedforward: &[Feedforward],
     ) -> Result<Receipt<Self::Feedback>, Self::Error> {
-        self.drive(joints, Some(feedforward))
+        self.drive(joints, Some(feedforward), None)
     }
 
     /// The torque bounds given, each derated axis's no more than its derate's cap; the planned

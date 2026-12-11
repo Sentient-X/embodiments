@@ -520,6 +520,15 @@ pub trait Reports {
     fn motion(&self) -> Option<(f64, f64)>;
     /// The motor's bus id and temperatures, when its answer reports them and it answered.
     fn temperature(&self) -> Option<(u16, MotorTemperature)>;
+    /// The signed share of its stall drive the motor gave (about -1 to 1, positive toward
+    /// increasing ticks; a Feetech `Present_Load` reads up to 1.023), when its answer measures drive rather than torque: a serial servo's
+    /// `Present_Load` duty or `Present Current`. A drive share is reported, never weighed: it
+    /// is not a torque (a duty scales with supply and reads gravity less gear friction), so
+    /// nothing releases, weighs or rests a joint on it until a bench measurement says how it
+    /// maps to torque on that model.
+    fn drive_share(&self) -> Option<f64> {
+        None
+    }
 }
 
 /// An answer that reports nothing beyond position: the serial servos', whose command
@@ -531,6 +540,64 @@ impl Reports for () {
 
     fn temperature(&self) -> Option<(u16, MotorTemperature)> {
         None
+    }
+}
+
+/// What one serial servo (Feetech, Dynamixel) measured beyond its position in a hold read
+/// ([`ActuatorChain::keep_holding`]): one register read per servo. Its command answers report
+/// nothing (the SYNC WRITE has no answer, as the registry declares), so a command's feedback
+/// stays empty.
+///
+/// A servo reports its velocity, its [`Reports::drive_share`] and its temperature, and never a
+/// torque ([`Reports::motion`] is `None`): its load register is a share of drive, which reads a
+/// held joint's gravity less its gear's static friction and scales with supply, so a single
+/// full-scale reading or a low one says nothing certain about what the joint carries. A caller
+/// that would release a joint at peak torque, or count it as resting on a support, therefore
+/// still sees it unweighed, as before this read existed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ServoAnswer {
+    pub bus_id: u16,
+    /// Whether the chain's last proven stop left this servo holding under torque.
+    pub held: bool,
+    /// What the servo answered, or `None` when it was silent, answered corrupt or with error
+    /// flags: an unanswered servo is never read as zero load.
+    pub reading: Option<ServoReading>,
+}
+
+/// One servo's answered hold read, in its shaft's coordinates (the actuator's, positive toward
+/// increasing encoder ticks).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ServoReading {
+    /// rad/s at the shaft.
+    pub velocity: f64,
+    /// The signed share of its stall drive, about -1 to 1 ([`Reports::drive_share`]).
+    pub drive_share: f64,
+    /// The servo's one temperature sensor, °C.
+    pub celsius: u8,
+}
+
+impl Reports for ServoAnswer {
+    /// Never measured: a servo's load register is a drive share, not a torque.
+    fn motion(&self) -> Option<(f64, f64)> {
+        None
+    }
+
+    fn temperature(&self) -> Option<(u16, MotorTemperature)> {
+        self.reading.map(|reading| {
+            (
+                self.bus_id,
+                MotorTemperature {
+                    mos_celsius: reading.celsius,
+                    rotor_celsius: reading.celsius,
+                },
+            )
+        })
+    }
+
+    fn drive_share(&self) -> Option<f64> {
+        self.reading
+            .map(|reading| reading.drive_share)
+            .filter(|share| share.is_finite())
     }
 }
 

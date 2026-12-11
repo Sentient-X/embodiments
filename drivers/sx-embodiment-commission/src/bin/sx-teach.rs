@@ -17,7 +17,7 @@ use sx_embodiment_bodies::{
 };
 use sx_embodiment_commission::bench::BodyFlags;
 use sx_embodiment_commission::teach::{Action, Config, Controller, JointDiagnostic, Mode};
-use sx_embodiment_commission::teach_episode::{Episode, EpisodeWriter, Header};
+use sx_embodiment_commission::teach_episode::{Episode, EpisodeWriter, Header, MAX_REPLAY_RATE};
 use sx_embodiment_drivers::dynamics::{
     Dynamics, DynamicsCalibration, certified_together, sha256_hex,
 };
@@ -29,6 +29,8 @@ use sx_embodiment_ik::teleop::Gripper;
 mod camera;
 #[path = "sx-teach/capture_metadata.rs"]
 mod capture_metadata;
+#[path = "sx-teach/replay_report.rs"]
+mod replay_report;
 
 const PERIOD: Duration = Duration::from_millis(10);
 const INPUT_CAPACITY: usize = 16;
@@ -51,6 +53,7 @@ Teach releases active grippers for hand guidance; Hold/replay restore powered co
 --capture-context FILE queues completed video takes with task and operator metadata.\n\
 --review-before-upload saves completed video takes for an operator decision.\n\
 --review-take FILE, --accept-take FILE and --reject-take FILE are offline actions.\n\
+--replay-rate RATE checks the take against replay limits and saves a tracking report (0 < RATE <= 1.25).\n\
 Without these options, recordings contain joint/gripper trajectories only.";
 
 struct Args {
@@ -62,6 +65,7 @@ struct Args {
     held: BTreeMap<String, f64>,
     out_dir: PathBuf,
     replay: Option<PathBuf>,
+    replay_rate: Option<f64>,
     moving: bool,
     check_config: bool,
     status_file: Option<PathBuf>,
@@ -75,6 +79,47 @@ struct Args {
     max_seconds: f64,
 }
 
+impl Args {
+    fn validate(&self) -> Result<(), String> {
+        if self.camera_recorder.is_some() != self.camera_plan.is_some() {
+            return Err("--camera-recorder and --camera-plan are required together".into());
+        }
+        if self.capture_context.is_some() && self.camera_recorder.is_none() {
+            return Err("--capture-context requires video recording".into());
+        }
+        if self.review_before_upload && self.capture_context.is_none() {
+            return Err("--review-before-upload requires --capture-context".into());
+        }
+        if self.urdf.as_os_str().is_empty()
+            || self.dynamics.is_empty()
+            || self.joints.is_empty()
+            || self.out_dir.as_os_str().is_empty()
+        {
+            return Err("--urdf, --dynamics, --joints and --out-dir are required".into());
+        }
+        if !(self.speed.is_finite()
+            && 0.0 < self.speed
+            && self.speed <= 1.0
+            && self.share.is_finite()
+            && 0.0 < self.share
+            && self.share <= 1.0
+            && self.damping.is_finite()
+            && self.damping > 0.0
+            && self.max_seconds.is_finite()
+            && 0.0 < self.max_seconds
+            && self.max_seconds <= 3600.0
+            && self
+                .replay_rate
+                .is_none_or(|rate| rate > 0.0 && rate <= MAX_REPLAY_RATE))
+        {
+            return Err(format!(
+                "speed/share in (0,1]; damping positive; max-seconds in (0,3600]; replay-rate in (0,{MAX_REPLAY_RATE}]"
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
     let mut parsed = Args {
         body: BodyFlags::default(),
@@ -85,6 +130,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String>
         held: BTreeMap::new(),
         out_dir: PathBuf::new(),
         replay: None,
+        replay_rate: None,
         moving: false,
         check_config: false,
         status_file: None,
@@ -124,6 +170,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String>
             }
             "--out-dir" => parsed.out_dir = value()?.into(),
             "--replay" => parsed.replay = Some(value()?.into()),
+            "--replay-rate" => {
+                parsed.replay_rate = Some(value()?.parse().map_err(|_| "bad --replay-rate")?);
+            }
             "--move" => parsed.moving = true,
             "--check-config" => parsed.check_config = true,
             "--status-file" => parsed.status_file = Some(value()?.into()),
@@ -140,36 +189,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String>
             _ => return Err(format!("unknown argument {arg}")),
         }
     }
-    if parsed.camera_recorder.is_some() != parsed.camera_plan.is_some() {
-        return Err("--camera-recorder and --camera-plan are required together".into());
-    }
-    if parsed.capture_context.is_some() && parsed.camera_recorder.is_none() {
-        return Err("--capture-context requires video recording".into());
-    }
-    if parsed.review_before_upload && parsed.capture_context.is_none() {
-        return Err("--review-before-upload requires --capture-context".into());
-    }
-    if parsed.urdf.as_os_str().is_empty()
-        || parsed.dynamics.is_empty()
-        || parsed.joints.is_empty()
-        || parsed.out_dir.as_os_str().is_empty()
-    {
-        return Err("--urdf, --dynamics, --joints and --out-dir are required".into());
-    }
-    if !(parsed.speed.is_finite()
-        && 0.0 < parsed.speed
-        && parsed.speed <= 1.0
-        && parsed.share.is_finite()
-        && 0.0 < parsed.share
-        && parsed.share <= 1.0
-        && parsed.damping.is_finite()
-        && parsed.damping > 0.0
-        && parsed.max_seconds.is_finite()
-        && 0.0 < parsed.max_seconds
-        && parsed.max_seconds <= 3600.0)
-    {
-        return Err("speed/share in (0,1]; damping positive; max-seconds in (0,3600]".into());
-    }
+    parsed.validate()?;
     Ok(Some(parsed))
 }
 
@@ -620,6 +640,7 @@ fn status_json(
         Mode::Approach => "approach",
         Mode::ReadyReplay => "ready_replay",
         Mode::Replay => "replay",
+        Mode::Paused => "paused",
         Mode::Fault => "fault",
         Mode::Released => "released",
     };
@@ -835,6 +856,30 @@ fn notice(sender: &SyncSender<String>, message: impl Into<String>) {
     let _ = sender.try_send(message.into());
 }
 
+/// Abandon an incomplete take; nothing of it is queued for upload. Its camera recorder still
+/// drains with the cameras held, so report when it lets them go and return whether it will.
+fn abandon(capture: Capture, sender: &SyncSender<DiskResult>) -> bool {
+    capture
+        .camera
+        .is_some_and(|camera| abandon_camera(camera, sender))
+}
+
+fn abandon_camera(camera: camera::CameraTake, sender: &SyncSender<DiskResult>) -> bool {
+    let sender = sender.clone();
+    thread::Builder::new()
+        .name("sx-teach-abandon".to_owned())
+        .spawn(move || {
+            let video = camera.finish().and(Err(
+                "take interrupted; its camera recording is not kept".to_owned(),
+            ));
+            let _ = sender.send(DiskResult::CameraSaved {
+                video,
+                metadata: None,
+            });
+        })
+        .is_ok()
+}
+
 fn finalize(
     capture: Capture,
     header: Header,
@@ -903,6 +948,8 @@ fn control(
     mut telemetry: Option<StatusPublisher>,
     camera_config: Option<camera::Config>,
     collection: Option<Arc<capture_metadata::Collection>>,
+    mut replay_take: Option<PathBuf>,
+    mut reporter: Option<replay_report::Reporter>,
 ) -> Result<(), String> {
     if let Err(error) = sx_realtime::elevate(sx_realtime::Role::ControlLoop { period: PERIOD }) {
         notice(
@@ -921,6 +968,7 @@ fn control(
     let mut sequence = 0_u64;
     let mut last_mode = controller.mode();
     let mut last_replay_ready = controller.replay_ready();
+    let mut last_resume_ready = false;
     let mut next = Instant::now();
     loop {
         if interrupted.swap(false, Ordering::AcqRel)
@@ -955,28 +1003,41 @@ fn control(
                     });
                     notice(&notices, "Recording started. Press r to save and hold.");
                 }
-                DiskResult::Created(_, Ok(_)) => notice(
-                    &notices,
-                    "Recording cancelled before first sample; incomplete file retained.",
-                ),
+                DiskResult::Created(_, Ok((_, camera))) => {
+                    draining |= camera.is_some_and(|camera| abandon_camera(camera, &disk_tx));
+                    notice(
+                        &notices,
+                        "Recording cancelled before first sample; incomplete file retained.",
+                    );
+                }
                 DiskResult::CameraUnavailable(error) => {
-                    notice(&notices, format!("Recording not started: {error}"));
+                    notice(
+                        &notices,
+                        format!(
+                            "Recording not started: {error}. Check the cameras, then press r to retry."
+                        ),
+                    );
                 }
                 DiskResult::Created(_, Err(error))
                 | DiskResult::Finished {
                     episode: Err(error),
                     ..
                 } => {
-                    controller.fault(&error);
-                    last_error = Some(error.clone());
-                    notice(&notices, format!("Recording failed: {error}"));
+                    notice(
+                        &notices,
+                        format!(
+                            "Recording storage failed: {error}. Check storage, then press r in Teach."
+                        ),
+                    );
                 }
                 DiskResult::CameraSaved { video, metadata } => {
                     match video {
                         Ok(()) => notice(&notices, "Camera recording saved."),
                         Err(error) => notice(
                             &notices,
-                            format!("Camera recording incomplete: {error}. Joint recording saved."),
+                            format!(
+                                "Camera recording incomplete: {error}. Joint file retained. Re-enter Teach and press r to retry."
+                            ),
                         ),
                     }
                     match metadata {
@@ -1002,24 +1063,39 @@ fn control(
                     episode: Ok(episode),
                 } => {
                     if let Err(error) = controller.set_episode(episode) {
-                        controller.fault(&error);
-                        last_error = Some(error.clone());
-                        notice(&notices, error);
+                        notice(
+                            &notices,
+                            format!("Recording saved; replay unavailable: {error}"),
+                        );
                     } else {
                         notice(
                             &notices,
                             format!("Saved {}. Checking recording for replay...", path.display()),
                         );
+                        replay_take = Some(path);
                     }
                 }
             }
         }
-        if let Some(take) = capture.as_ref()
-            && let Err(error) = take.writer.check()
-        {
-            controller.fault(&error.to_string());
-            last_error = Some(error.to_string());
-            notice(&notices, error.to_string());
+        if let Some(take) = capture.as_ref() {
+            let failure = take
+                .writer
+                .check()
+                .map_err(|error| format!("Storage: {error}"))
+                .and_then(|()| {
+                    take.camera
+                        .as_ref()
+                        .map_or(Ok(()), camera::CameraTake::check)
+                });
+            if let Err(error) = failure {
+                draining |= capture.take().is_some_and(|take| abandon(take, &disk_tx));
+                notice(
+                    &notices,
+                    format!(
+                        "Recording interrupted: {error}. Partial take retained. Fix the issue, then press r in Teach."
+                    ),
+                );
+            }
         }
         let (mut action, mut recording_key) = controls(&input, &exit_requested);
         let mut finish_requested = false;
@@ -1084,9 +1160,10 @@ fn control(
                     Ok(_) => notice(&notices, "Preparing recording..."),
                     Err(error) => {
                         pending = false;
-                        controller.fault(&error.to_string());
-                        last_error = Some(error.to_string());
-                        notice(&notices, error.to_string());
+                        notice(
+                            &notices,
+                            format!("Could not start recording worker: {error}. Press r to retry."),
+                        );
                     }
                 }
             } else {
@@ -1120,11 +1197,32 @@ fn control(
                 "Keep supporting the arm during the gravity ramp, then press p again.",
             );
         }
+        if action == Some(Action::Replay)
+            && controller.mode() == Mode::ReadyReplay
+            && let Some(reporter) = reporter.as_mut()
+        {
+            if let (Some(take), Some(duration)) = (&replay_take, controller.replay_duration()) {
+                if !reporter.begin(
+                    take.clone(),
+                    controller.playback_rate(),
+                    duration,
+                    controller.approach_elapsed_s(),
+                ) {
+                    notice(&notices, "Replay report writer is busy. Try p again.");
+                    action = None;
+                }
+            } else {
+                notice(&notices, "Replay report has no validated take.");
+                action = None;
+            }
+        }
         let mut held_successfully = false;
         match controller.tick(action) {
             Ok(snapshot) => {
                 held_successfully = snapshot.mode == Mode::Hold;
-                if !matches!(snapshot.mode, Mode::Fault | Mode::Released) {
+                if snapshot.mode == Mode::Paused {
+                    last_error = controller.pause_reason().map(str::to_owned);
+                } else if !matches!(snapshot.mode, Mode::Fault | Mode::Released) {
                     last_error = None;
                     reported_faults.clear();
                 }
@@ -1143,9 +1241,13 @@ fn control(
                         take.writer
                             .record(elapsed, &snapshot.position, &snapshot.velocity)
                     {
-                        controller.fault(&error.to_string());
-                        last_error = Some(error.to_string());
-                        notice(&notices, error.to_string());
+                        notice(
+                            &notices,
+                            format!(
+                                "Recording write failed: {error}. Partial take retained. Check storage, then press r in Teach."
+                            ),
+                        );
+                        draining |= capture.take().is_some_and(|take| abandon(take, &disk_tx));
                     } else {
                         take.last = Some(now);
                         take.samples += 1;
@@ -1164,7 +1266,11 @@ fn control(
             }
             Err(error) => {
                 // Keep the initiating fault visible while secondary hold diagnostics evolve.
-                last_error.get_or_insert_with(|| error.clone());
+                if last_mode == Mode::Paused && controller.mode() == Mode::Fault {
+                    last_error = Some(error.clone());
+                } else {
+                    last_error.get_or_insert_with(|| error.clone());
+                }
                 if let Some(status) = telemetry.as_mut() {
                     // No new observation is vouched for on a failed control tick.
                     status.publish(
@@ -1191,7 +1297,7 @@ fn control(
             let take = capture.take().expect("capture exists");
             // A stop/fault is not a successfully completed demonstration.
             if !held_successfully || take.samples < 2 {
-                drop(take);
+                draining |= abandon(take, &disk_tx);
                 notice(&notices, "Recording interrupted; incomplete take retained.");
             } else {
                 pending = true;
@@ -1206,11 +1312,36 @@ fn control(
                 ) {
                     pending = false;
                     draining = false;
-                    controller.fault(&error);
-                    last_error = Some(error.clone());
-                    notice(&notices, error);
+                    notice(
+                        &notices,
+                        format!("Could not finish recording: {error}. Partial take retained."),
+                    );
                 }
             }
+        }
+        if let Some(reporter) = reporter.as_mut() {
+            if let Some(frame) = controller.take_replay_frame() {
+                reporter.sample(frame);
+            }
+            if controller.mode() != Mode::Replay {
+                reporter.finish(|| {
+                    last_error.clone().or_else(|| match action {
+                        Some(Action::Hold) => Some("operator Hold".to_owned()),
+                        Some(Action::Exit) => Some("operator Ctrl-C".to_owned()),
+                        _ => None,
+                    })
+                });
+            }
+        }
+        if let Some(error) = controller.take_replay_refusal() {
+            notice(
+                &notices,
+                format!(
+                    "Replay refused at {:.3}x. {error}",
+                    controller.playback_rate()
+                ),
+            );
+            replay_take = None;
         }
         let ready = controller.replay_ready();
         if ready && !last_replay_ready {
@@ -1223,8 +1354,29 @@ fn control(
             );
         }
         last_replay_ready = ready;
+        let resume_ready = controller.resume_ready();
+        if resume_ready && !last_resume_ready {
+            notice(
+                &notices,
+                if controller.replay_ready() {
+                    "Ready to resume. Press t for Teach, or p to approach the replay start."
+                } else {
+                    "Ready to resume. Press t for Teach."
+                },
+            );
+        }
+        last_resume_ready = resume_ready;
         let mode = controller.mode();
         if mode != last_mode {
+            if mode == Mode::Paused {
+                notice(
+                    &notices,
+                    format!(
+                        "Paused with confirmed hold: {}",
+                        controller.pause_reason().unwrap_or("control timing")
+                    ),
+                );
+            }
             notice(&notices, format!("Mode: {mode:?}"));
             last_mode = mode;
         }
@@ -1336,6 +1488,7 @@ fn run_args(args: Args) -> Result<(), String> {
         damping: args.damping,
         period: PERIOD,
         max_seconds: args.max_seconds,
+        replay_rate: args.replay_rate,
         grippers: snapshot.grippers.clone(),
     };
     let body = snapshot.open()?;
@@ -1397,6 +1550,17 @@ fn run_args(args: Args) -> Result<(), String> {
     let lost = Arc::new(AtomicBool::new(false));
     let (input_tx, input_rx) = sync_channel(INPUT_CAPACITY);
     let (notices_tx, notices_rx) = sync_channel(32);
+    let reporter = args
+        .replay_rate
+        .map(|_| {
+            replay_report::Reporter::spawn(
+                args.out_dir.clone(),
+                controller.joints(),
+                notices_tx.clone(),
+            )
+        })
+        .transpose()
+        .map_err(|error| format!("could not start replay report writer: {error}"))?;
     {
         let lost = Arc::clone(&lost);
         let exit_requested = Arc::clone(&exit_requested);
@@ -1441,6 +1605,8 @@ fn run_args(args: Args) -> Result<(), String> {
             telemetry,
             camera_config,
             collection,
+            args.replay,
+            reporter,
         )
     });
     let mut output = io::stdout().lock();
@@ -1635,6 +1801,7 @@ mod tests {
             held: BTreeMap::new(),
             out_dir: directory.join("episodes"),
             replay: None,
+            replay_rate: None,
             moving: false,
             check_config: false,
             status_file: None,
@@ -1739,6 +1906,68 @@ fi
         );
         assert!(media.join("aborted").is_file());
         assert!(!media.join("window").exists());
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_abandoned_take_releases_its_recorder_without_a_window() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = temp_directory();
+        std::fs::create_dir(&scratch).unwrap();
+        let helper = scratch.join("camera-helper");
+        std::fs::write(
+            &helper,
+            "#!/bin/sh\nset -eu\nmkdir \"$3\"\nprintf '\\002'\nif IFS= read -r window; then exit 3; fi\ntouch \"$3/aborted\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (session, _) = channel();
+        let config = camera::Config {
+            helper,
+            plan: scratch.join("media-plan.json"),
+            instance: "1".repeat(64),
+            session,
+        };
+        let take = scratch.join("abandoned.jsonl");
+        let camera = camera::CameraTake::start(config, &take, "2".repeat(64)).unwrap();
+        let (done, finished) = channel();
+        std::thread::spawn(move || done.send(camera.finish()).unwrap());
+        assert_eq!(
+            finished.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Ok(())
+        );
+        assert!(take.with_extension("media").join("aborted").is_file());
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn camera_exit_is_detected_before_operator_saves() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = temp_directory();
+        std::fs::create_dir(&scratch).unwrap();
+        let helper = scratch.join("camera-helper");
+        std::fs::write(&helper, "#!/bin/sh\nprintf '\\002'\nexit 7\n").unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (session, _) = channel();
+        let config = camera::Config {
+            helper,
+            plan: scratch.join("media-plan.json"),
+            instance: "1".repeat(64),
+            session,
+        };
+        let camera =
+            camera::CameraTake::start(config, &scratch.join("take.jsonl"), "2".repeat(64)).unwrap();
+        let began = Instant::now();
+        loop {
+            if let Err(error) = camera.check() {
+                assert!(error.contains("exit status: 7"), "{error}");
+                break;
+            }
+            assert!(began.elapsed() < Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(10));
+        }
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 
