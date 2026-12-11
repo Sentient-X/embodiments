@@ -41,6 +41,7 @@ from .stations import PIPERX_STATION_SPEC
 from .universal_robots import UR5E_SPEC, UR10E_SPEC
 from .yor import YOR_SPEC
 from .yubi import YUBI_SPEC
+from .yubi_parallel import YUBI_PARALLEL_SPEC
 
 _ALL_SPECS: Final[tuple[EmbodimentDefinition, ...]] = (
     PIPER_SPEC,
@@ -101,6 +102,10 @@ DEVELOPMENT_EMBODIMENTS: Final[Mapping[EmbodimentName, DevelopmentEmbodiment]] =
     ),
     YUBI_SPEC.name: DevelopmentEmbodiment(
         spec=YUBI_SPEC,
+        reason=DevelopmentReason.MISSING_CAMERA_CALIBRATION,
+    ),
+    YUBI_PARALLEL_SPEC.name: DevelopmentEmbodiment(
+        spec=YUBI_PARALLEL_SPEC,
         reason=DevelopmentReason.MISSING_CAMERA_CALIBRATION,
     ),
     PIPERX_STATION_SPEC.name: DevelopmentEmbodiment(
