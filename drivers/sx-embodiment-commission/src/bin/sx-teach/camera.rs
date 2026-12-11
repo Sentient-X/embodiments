@@ -1,7 +1,7 @@
 //! Offline camera helper lifecycle. Camera work runs outside the control loop.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError, sync_channel};
 use std::time::Instant;
 
 #[derive(Clone)]
@@ -41,14 +41,28 @@ impl CameraTake {
         }
     }
 
+    pub fn check(&self) -> Result<(), String> {
+        match self.done.try_recv() {
+            Err(TryRecvError::Empty) => Ok(()),
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(())) | Err(TryRecvError::Disconnected) => {
+                Err("camera recorder ended before the take was saved".into())
+            }
+        }
+    }
+
     pub fn request_save(&self, first: Instant, last: Instant) -> Result<(), String> {
         self.finish
             .try_send((first, last))
             .map_err(|error| error.to_string())
     }
 
+    /// Wait for the recorder to exit. Without a saved window first, closing the window
+    /// channel here tells it the take was abandoned, so it never waits for one.
     pub fn finish(self) -> Result<(), String> {
-        self.done.recv().map_err(|error| error.to_string())?
+        let Self { finish, done } = self;
+        drop(finish);
+        done.recv().map_err(|error| error.to_string())?
     }
 }
 
@@ -97,11 +111,24 @@ fn run(
         }
         ready.send(()).map_err(|error| error.to_string())?;
         let mut stdin = child.stdin.take().ok_or("missing camera stdin")?;
-        if let Ok((first, last)) = window.recv() {
-            let first = clock.at(first).ok_or("first joint time overflow")?;
-            let last = clock.at(last).ok_or("last joint time overflow")?;
-            writeln!(stdin, "{first} {last} {}", clock.bracket_ns())
-                .map_err(|error| error.to_string())?;
+        loop {
+            match window.recv_timeout(Duration::from_millis(20)) {
+                Ok((first, last)) => {
+                    let first = clock.at(first).ok_or("first joint time overflow")?;
+                    let last = clock.at(last).ok_or("last joint time overflow")?;
+                    writeln!(stdin, "{first} {last} {}", clock.bracket_ns())
+                        .map_err(|error| error.to_string())?;
+                    break;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+                        return Err(format!(
+                            "camera recorder exited during recording with {status}"
+                        ));
+                    }
+                }
+            }
         }
         drop(stdin);
         // The station recorder gives each view 20 seconds to drain. Leave
