@@ -13,7 +13,8 @@ use sx_embodiment_drivers::CapturedAt;
 use thiserror::Error;
 
 /// How far past the host sample a global timestamp may fall and still be the regression's own
-/// uncertainty (`sx_drivers.realsense` holds the same bound).
+/// uncertainty (`sx_drivers.realsense` holds the same bound, and so does the C++ native 60 fps
+/// recorder's `MAX_GLOBAL_TIME_LEAD_NS`, held equal by `tests/native60_clock.rs`).
 pub const MAX_GLOBAL_TIME_LEAD: Duration = Duration::from_millis(10);
 
 /// The host's two clocks read together.
