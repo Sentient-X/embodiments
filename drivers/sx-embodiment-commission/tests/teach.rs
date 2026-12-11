@@ -238,6 +238,20 @@ impl Rig {
         Self::configured(false, false, Vec::new(), None)
     }
 
+    fn with_replay_rate(rate: f64) -> Self {
+        Self::configured_profile(
+            false,
+            false,
+            Vec::new(),
+            None,
+            [0.0, 1.0, 0.0],
+            false,
+            &[],
+            None,
+            Some(rate),
+        )
+    }
+
     fn configured(
         fixed_torso: bool,
         near_limit: bool,
@@ -291,6 +305,7 @@ impl Rig {
             silent_unavailable,
             extra_unavailable,
             None,
+            None,
         )
     }
 
@@ -308,6 +323,7 @@ impl Rig {
         silent_unavailable: bool,
         extra_unavailable: &[&str],
         guidance: Option<GuidanceCase>,
+        replay_rate: Option<f64>,
     ) -> Self {
         let drives: Value = serde_json::from_str(DRIVES).expect("drives");
         let nominal = &drives["sentient-static-upper-body"]["nominal"];
@@ -426,6 +442,7 @@ impl Rig {
                 damping: 0.5,
                 period: Duration::from_millis(10),
                 max_seconds: 60.0,
+                replay_rate,
             },
             profile,
         )
@@ -588,6 +605,7 @@ fn guidance_profile_uses_joint_damping_and_slews_separate_gravity_without_changi
         false,
         &[],
         Some(GuidanceCase::Distinct),
+        None,
     );
     rig.tick(Some(Action::Engage));
     rig.wait_engagement();
@@ -659,6 +677,7 @@ fn guiding_elbow_refreshes_held_shoulder_gravity_at_each_measured_pose() {
         false,
         &[],
         Some(GuidanceCase::Coupled),
+        None,
     );
     rig.tick(Some(Action::Engage));
     rig.wait_engagement();
@@ -710,6 +729,7 @@ fn guidance_hard_cap_bounds_entry_support_before_slew_and_does_not_limit_hold() 
         false,
         &[],
         Some(GuidanceCase::TightCap),
+        None,
     );
     rig.tick(Some(Action::Engage));
     rig.wait_engagement();
@@ -1014,6 +1034,27 @@ fn teaching_uses_full_platform_range_and_still_stops_outside_bounds() {
             .tick(None)
             .expect_err("outside platform range");
         assert!(reason.contains("outside its command range"), "{reason}");
+        assert!(
+            reason.contains(&format!(
+                "allowed=[{:.9}, {:.9}] rad",
+                axis.lower, axis.upper
+            )),
+            "{reason}"
+        );
+        let measured: f64 = reason
+            .split_once("measured=")
+            .expect("report the rejected measurement")
+            .1
+            .split_once(" rad")
+            .expect("report radians")
+            .0
+            .parse()
+            .expect("numeric rejected measurement");
+        assert!(if upper {
+            measured > bound
+        } else {
+            measured < bound
+        });
         assert_eq!(rig.controller.mode(), Mode::Fault);
     }
 }
@@ -1800,6 +1841,90 @@ fn commanded_joint_position(rig: &Rig) -> f64 {
     let code = u16::from_be_bytes([bytes[0], bytes[1]]);
     let qmax = rig.bus.state().motors[&rig.id].limits[0];
     (f64::from(code) / 65535.0 * 2.0 * qmax - qmax) / rig.gain
+}
+
+#[test]
+fn pilot_refuses_velocity_and_start_stop_acceleration_without_moving_to_start() {
+    let mut rig = Rig::with_replay_rate(1.25);
+    let held = rig.tick(Some(Action::Engage));
+    rig.wait_engagement();
+    for (delta, reason) in [(0.2, "speed"), (0.003, "acceleration")] {
+        let mut take = rig.episode(held.position.clone());
+        take.samples[1].t_s = 0.01;
+        take.samples[1].position[rig.selected] += delta;
+        rig.controller.set_episode(take).unwrap();
+        let refusal = (0..8)
+            .find_map(|_| {
+                assert_eq!(rig.tick(None).mode, Mode::Hold);
+                rig.controller.take_replay_refusal()
+            })
+            .expect("bounded preflight refuses the invalid take");
+
+        assert!(
+            refusal.contains(SELECTED) && refusal.contains(reason),
+            "{refusal}"
+        );
+        assert!(!rig.controller.replay_ready());
+        assert!(rig.controller.take_replay_frame().is_none());
+    }
+}
+
+#[test]
+fn pilot_tracks_the_selected_rate_and_captures_dispatched_positions() {
+    for rate in [1.0, 1.25] {
+        let mut rig = Rig::with_replay_rate(rate);
+        let held = rig.tick(Some(Action::Engage));
+        let mut take = rig.episode(held.position.clone());
+        take.samples = (0..=80)
+            .map(|row| {
+                let t_s = f64::from(row) / 100.0;
+                let mut position = held.position.clone();
+                position[rig.selected] += 0.01 * (1.0 - (std::f64::consts::TAU * t_s / 0.8).cos());
+                Sample {
+                    t_s,
+                    velocity: vec![0.0; position.len()],
+                    position,
+                }
+            })
+            .collect();
+        rig.controller.set_episode(take).unwrap();
+        for _ in 0..8 {
+            if rig.tick(None).mode == Mode::Hold && rig.controller.replay_ready() {
+                break;
+            }
+        }
+        assert!(
+            rig.controller.replay_ready(),
+            "{:?}",
+            rig.controller.take_replay_refusal()
+        );
+        assert_eq!(rig.tick(Some(Action::Replay)).mode, Mode::Approach);
+        for _ in 0..60 {
+            if rig.tick(None).mode == Mode::ReadyReplay {
+                break;
+            }
+        }
+        assert_eq!(rig.controller.mode(), Mode::ReadyReplay);
+        assert_eq!(rig.tick(Some(Action::Replay)).mode, Mode::Replay);
+        let expected = 0.8 / rate;
+        loop {
+            rig.tick(None);
+            let frame = rig
+                .controller
+                .take_replay_frame()
+                .expect("replay tick dispatch trace");
+            let sent = commanded_joint_position(&rig);
+            assert!((frame.commanded[rig.selected] - sent).abs() < 0.002);
+            assert!(frame.measured[rig.selected].is_finite());
+            assert!(frame.elapsed_s <= expected + 0.04);
+            if frame.final_target {
+                assert!(frame.elapsed_s >= expected);
+                break;
+            }
+        }
+        assert_eq!(rig.tick(Some(Action::Hold)).mode, Mode::Hold);
+        assert!(rig.controller.take_replay_frame().is_none());
+    }
 }
 
 #[test]

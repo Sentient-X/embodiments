@@ -24,13 +24,14 @@ sx-socketcan = { path = "../sx-socketcan" }
 sx-embodiment-bodies = { path = "../sx-embodiment-bodies", features = ["usb-serial", "zlg"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 ctrlc = "3"
 thiserror.workspace = true
 serialport = { version = "4.7", default-features = false }
 nusb = "0.2"
 # Caught SIGINT/SIGTERM/SIGHUP/SIGQUIT set a flag `calibrate` checks; `unsafe_code` is forbidden here.
 signal-hook = { version = "0.3", default-features = false }
-nix = { version = "0.30", default-features = false, features = ["term", "signal", "process"] }
+nix = { version = "0.30", default-features = false, features = ["term", "signal", "process", "poll"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 sx-embodiment-bodies = { path = "../sx-embodiment-bodies", features = ["socketcan"] }

@@ -141,3 +141,56 @@ def test_an_explicit_or_unpublished_variant_is_not_legacy_managed_data() -> None
             current, lineage=replace(current.lineage, variant=variant, revision="unpublished")
         )
         assert managed_yubi_recording_variant(read_recorded(body.to_dict())) is None
+
+
+def test_the_parallel_jaw_body_leaves_the_published_yubi_untouched() -> None:
+    # Episode seals and per-unit mount calibrations (their urdf_sha256) are keyed to these.
+    yubi = development_embodiments[EmbodimentName("yubi")]
+    assert yubi.id == "26d1bc6e6da12fb995a675b3e032f76dcc66e65d5d6d9cca1a72e3a6adc226c0"
+    from sx_embodiments.known.yubi import YUBI_HANDS_URDF
+
+    assert YUBI_HANDS_URDF.sha256 == (
+        "dc12644756e03db1efc70cfcbd14a2adca53b5645ce79344d67c5b11250a62bb"
+    )
+    parallel = development_embodiments[EmbodimentName("yubi-parallel")]
+    assert parallel.id != yubi.id
+    assert parallel.lineage == replace(
+        yubi.lineage, variant="parallel", revision="description8-sx1"
+    )
+    from sx_embodiments.known import collection_definitions
+
+    listed = {definition.name for definition in collection_definitions()}
+    assert "yubi" in listed
+    assert "yubi-parallel" not in listed, "the Factory lists yubi until the switch-over"
+
+
+def test_the_parallel_jaw_body_keeps_every_frame_of_yubi() -> None:
+    import xml.etree.ElementTree as ET
+
+    from sx_embodiments.known.yubi import YUBI_HANDS_URDF
+    from sx_embodiments.known.yubi_parallel import YUBI_PARALLEL_HANDS_URDF
+
+    def joints(path: object) -> dict[str, str]:
+        robot = ET.parse(str(path)).getroot()
+        return {
+            joint.get("name", ""): ET.tostring(joint, encoding="unicode")
+            for joint in robot.findall("joint")
+        }
+
+    four_bar = joints(YUBI_HANDS_URDF.path())
+    parallel = joints(YUBI_PARALLEL_HANDS_URDF.path())
+    added = set(parallel) - set(four_bar)
+    assert added == {
+        f"{side}_{finger}_aruco_frame" for side in ("left", "right") for finger in ("left", "right")
+    }
+    # Every joint of yubi (origin, axis, limit, mimic, parent and child) is the same element.
+    assert {name: parallel[name] for name in four_bar} == four_bar
+
+
+def test_a_parallel_jaw_recording_resolves_to_parallel_hardware() -> None:
+    body = development_embodiments[EmbodimentName("yubi-parallel")]
+    assert managed_yubi_recording_variant(read_recorded(body.to_dict())) is YubiVariant.PARALLEL
+    unpublished = replace(body, lineage=replace(body.lineage, revision="unpublished"))
+    assert managed_yubi_recording_variant(read_recorded(unpublished.to_dict())) is None
+    standard = replace(body, lineage=replace(body.lineage, variant="standard"))
+    assert managed_yubi_recording_variant(read_recorded(standard.to_dict())) is None

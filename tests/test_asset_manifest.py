@@ -51,6 +51,7 @@ def test_every_row_keeps_its_directory_audience() -> None:
         "sentient_humanoid",
         "sentient_static_upper_body",
         "yubi_description",
+        "yubi_parallel_description",
         "piper_umi_description",
     }
 

@@ -17,6 +17,8 @@ use thiserror::Error;
 
 pub const SCHEMA: &str = "sx.local-teach-episode/v1";
 pub const MAX_AXES: usize = 32;
+/// Fastest target rate offered by the local pilot.
+pub const MAX_REPLAY_RATE: f64 = 1.25;
 /// One hour at the supported maximum recording rate, with a bounded file and line size.
 pub const MAX_SAMPLES: usize = 360_000;
 pub const MAX_DURATION_S: f64 = 3600.0;
@@ -418,7 +420,7 @@ impl Episode {
         })
     }
 
-    /// Interpolate recorded positions at local elapsed time, slowed by `speed` (0 < speed <= 1).
+    /// Interpolate recorded positions at local elapsed time multiplied by the replay rate.
     /// Returns true at/after the last sample, filling the last position for the final hold.
     ///
     /// # Errors
@@ -433,7 +435,8 @@ impl Episode {
             && elapsed_s >= 0.0
             && speed.is_finite()
             && 0.0 < speed
-            && speed <= 1.0)
+            && speed <= MAX_REPLAY_RATE
+            && (elapsed_s * speed).is_finite())
             || out.len() != self.header.joints.len()
         {
             return invalid("replay elapsed time, speed or output width");
@@ -525,7 +528,8 @@ mod tests {
         assert!(out.iter().all(|value| (*value - 0.5).abs() < 1e-12));
         assert!(episode.interpolate(4.0, 0.5, &mut out).unwrap());
         assert!((out[0] - 1.0).abs() < 1e-12 && (out[1] - 0.8).abs() < 1e-12);
-        assert!(episode.interpolate(1.0, 1.01, &mut out).is_err());
+        assert!(episode.interpolate(1.6, 1.25, &mut out).unwrap());
+        assert!(episode.interpolate(1.0, 1.26, &mut out).is_err());
         std::fs::remove_file(path).unwrap();
     }
 
