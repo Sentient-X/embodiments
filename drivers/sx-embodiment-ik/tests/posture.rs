@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 
+use sx_embodiment_ik::ToolSpeed;
 use sx_embodiment_ik::teleop::{TELEOP_SCHEMA, Targets, Teleop, TeleopConfig};
 use sx_frames::{Pose, QuaternionLayout};
 
@@ -356,4 +357,97 @@ fn a_free_roll_on_a_limb_with_no_approach_axis_is_refused() {
             .step(&q, &measured, &vec![true; q.len()], &targets, DT)
             .is_err()
     );
+}
+
+/// A free roll the solve turned (its posture weight, as a program's settle does) and then held
+/// where the solve has it: the wrist stays there, never pulled back to the roll the hand started
+/// with first (sx#4969: the held roll was shaped from the start, and the wrist swung back).
+#[test]
+fn a_free_roll_held_where_the_solve_turned_it_stays_there() {
+    let mut teleop = teleop(ready());
+    let names: Vec<String> = teleop
+        .model()
+        .axes()
+        .iter()
+        .map(|a| a.name.clone())
+        .collect();
+    let roll = names
+        .iter()
+        .position(|n| n == "left_wrist_roll_joint")
+        .expect("a wrist roll");
+    let pose = ready();
+    let mut q: Vec<f64> = names
+        .iter()
+        .zip(teleop.ik().rest())
+        .map(|(name, rest)| pose.get(name).copied().unwrap_or(*rest))
+        .collect();
+    // Off its posture's roll, so the free phase turns it.
+    q[roll] += 0.8;
+    let body = teleop.ik().body().clone();
+    let left = body
+        .limbs()
+        .iter()
+        .position(|l| *l == "left")
+        .expect("left");
+    let tool = |q: &[f64]| {
+        let frame = body.frame(&body.model().poses(q), left);
+        Pose {
+            translation_m: frame.t,
+            rotation: QuaternionLayout::Xyzw.read(to_quaternion(&frame.r)),
+        }
+    };
+    let start = tool(&q);
+    let available = vec![true; q.len()];
+    let measured: Vec<Option<f64>> = q.iter().copied().map(Some).collect();
+    let free = vec![None; q.len()];
+    teleop.reset();
+    let mut targets = Targets::default();
+    targets.free_roll[0] = true;
+    targets.tcp[0] = Some(start);
+    // A program's goal: its tool speed bounded, as the station sends it.
+    targets.tool_speed[0] = Some(ToolSpeed {
+        m_s: TOOL_SPEED,
+        rad_s: f64::INFINITY,
+    });
+    for step in 0..150 {
+        let given = if step == 0 { &measured } else { &free };
+        let answer = teleop
+            .step(&q, given, &available, &targets, DT)
+            .expect("step");
+        q.copy_from_slice(&answer.q);
+    }
+    let turned = q[roll] - (pose["left_wrist_roll_joint"] + 0.8);
+    // Held where the solve now has it.
+    let held = tool(&q);
+    targets.free_roll[0] = false;
+    targets.tcp[0] = Some(held);
+    let (mut swung, mut off) = (0.0_f64, 0.0_f64);
+    for _ in 0..150 {
+        let answer = teleop
+            .step(&q, &free, &available, &targets, DT)
+            .expect("step");
+        q.copy_from_slice(&answer.q);
+        let now = tool(&q);
+        let dot = QuaternionLayout::Xyzw
+            .write(now.rotation)
+            .iter()
+            .zip(QuaternionLayout::Xyzw.write(held.rotation))
+            .map(|(a, b)| a * b)
+            .sum::<f64>();
+        swung = swung.max(2.0 * dot.abs().min(1.0).acos());
+        let now = now.translation_m;
+        off = off.max(
+            (0..3)
+                .map(|k| (now[k] - start.translation_m[k]).powi(2))
+                .sum::<f64>()
+                .sqrt(),
+        );
+    }
+    eprintln!(
+        "free: the wrist rolled {turned:.3} rad; held: the tool turned {swung:.4} rad, the tool point {:.2} mm off",
+        off * 1e3
+    );
+    assert!(turned.abs() > 0.1, "the free phase turned the roll");
+    assert!(swung < 0.02, "{swung:.4} rad");
+    assert!(off < 0.002, "{:.2} mm", off * 1e3);
 }

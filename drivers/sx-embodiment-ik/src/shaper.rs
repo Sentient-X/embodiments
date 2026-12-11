@@ -216,7 +216,8 @@ pub struct Aim {
     /// `None`: read from how the target moved since the last tick.
     pub motion: Option<(Vec3, Vec3)>,
     /// A unit axis (root frame) whose turn about it is not asked (a free roll): left as the
-    /// shaped orientation has it.
+    /// shaped orientation has it. The first tick it is held again, the shaped roll is taken
+    /// from where the solve turned the tool ([`ToolShaper::step`]).
     pub free_axis: Option<Vec3>,
 }
 
@@ -258,6 +259,8 @@ struct State {
     rho: f64,
     /// Whether it rides a moving target it has caught ([`ToolShaper::step`]).
     riding: bool,
+    /// While the roll is free: the approach axis in the target's own frame.
+    free: Option<Vec3>,
 }
 
 /// One hand's target shaper; see the module docs.
@@ -289,8 +292,12 @@ impl ToolShaper {
     }
 
     /// One tick of `dt` toward `aim`. `tool` is where the tool stands (the pose the solve would
-    /// reach with no target), read only when the shaper starts. The shaped target; `None` only
-    /// when its state stopped being a number (it is then reset).
+    /// reach with no target), read only when the shaper starts and when a free roll is held
+    /// again: while the roll was free the solve turned the tool about the axis as it liked (its
+    /// posture weight, 0.4 to 1.4 rad over a program's settle on the static upper body), so the
+    /// held roll is shaped from that roll, never from the one the shaper started with, which
+    /// pulled a held wrist back first (sx#4969). The shaped target; `None` only when its state
+    /// stopped being a number (it is then reset).
     #[allow(clippy::too_many_lines)] // one tick: the target's motion, riding, catching, landing
     pub fn step(
         &mut self,
@@ -303,15 +310,30 @@ impl ToolShaper {
             return self.shaped();
         }
         let rho = map.rho;
+        let mut tool = Some(tool);
         let state = self.state.get_or_insert_with(|| State {
-            pose: tool(),
+            pose: tool.take().map_or(aim.pose, |tool| tool()),
             velocity: [0.0; 6],
             acceleration: [0.0; 6],
             last: None,
             moved: None,
             rho,
             riding: false,
+            free: None,
         });
+        if aim.free_axis.is_none()
+            && let Some(axis) = state.free
+            && let Some(tool) = tool.take()
+        {
+            state.pose.rotation = rolled_as(state.pose.rotation, tool().rotation, axis);
+            // Nor is the target's own roll, free until now, a turn to ride: only its axis moved.
+            if let Some(last) = state.last.as_mut() {
+                last.rotation = rolled_as(last.rotation, aim.pose.rotation, axis);
+            }
+        }
+        state.free = aim
+            .free_axis
+            .map(|axis| aim.pose.rotation.conjugate().rotate(axis));
         // The metric is the map's; a state carried over a change of weight keeps its motion.
         if (state.rho - rho).abs() > 0.0 {
             for k in 3..6 {
@@ -448,6 +470,25 @@ impl ToolShaper {
         }
         self.shaped()
     }
+}
+
+/// `shaped` with `tool`'s roll about `axis` (in the tool's frame): `tool` turned the least that
+/// lays its axis where `shaped` has it.
+fn rolled_as(shaped: Quaternion, tool: Quaternion, axis: Vec3) -> Quaternion {
+    let (to, from) = (shaped.rotate(axis), tool.rotate(axis));
+    let cross = [
+        from[1] * to[2] - from[2] * to[1],
+        from[2] * to[0] - from[0] * to[2],
+        from[0] * to[1] - from[1] * to[0],
+    ];
+    let sine = cross.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let cosine: f64 = (0..3).map(|k| from[k] * to[k]).sum();
+    if sine <= 1e-12 {
+        return if cosine > 0.0 { tool } else { shaped };
+    }
+    let angle = sine.atan2(cosine);
+    let swing = cross.map(|x| x / sine * angle);
+    (Quaternion::from_matrix(&rotation_vector_matrix(swing)) * tool).normalized()
 }
 
 /// `rotation` turned by the angular part of `six` (the solve's metric, `rho` metres a radian).
