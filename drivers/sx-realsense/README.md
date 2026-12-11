@@ -47,3 +47,25 @@ cargo test -p sx-realsense
 cargo test -p sx-realsense --features sdk
 SX_REALSENSE_SERIAL="$SERIAL" cargo test -p sx-realsense --features sdk --test hardware -- --ignored
 ```
+
+## Which librealsense2
+
+`host-packages.txt` is the one place the librealsense2 version is chosen: an exact apt version
+per Ubuntu release and architecture, from RealSense's repository, whose signing key is
+`realsense.asc`. It pins 2.59.2 for Ubuntu 24.04 on arm64 and amd64, the release native60's
+container check passed on. Everything that installs librealsense2 reads it:
+`host_packages()` for the sx station, which installs and holds the pins on a robot whose plan
+places a RealSense (built with `realsense`) and reports the version every host runs to Fleet,
+and `install-host-packages.sh` for a build or a container. librealsense2's SONAME is
+major.minor, so a binary built against one release does not load another.
+
+```bash
+# In a throwaway Ubuntu 24.04 container (arm64 or amd64), as root: the pinned runtime, udev
+# rules and headers, held. Prints librealsense2=2.59.2-0~realsense.9377 (arm64) and the rest.
+bash drivers/sx-embodiment-drivers/install-host-packages.sh drivers/sx-realsense/host-packages.txt build
+```
+
+To move the pin, change every line of `host-packages.txt` to the new release (the build number
+differs per architecture: `curl -s https://librealsense.realsenseai.com/Debian/apt-repo/dists/noble/main/binary-arm64/Packages`),
+run native60's check against it on each architecture, then move sx's submodule pin; the next
+start of each station installs it.

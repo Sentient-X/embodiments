@@ -54,6 +54,24 @@ pub mod source;
 pub mod unit;
 
 pub use factory::{Distortion, FACTORY_SCHEMA, FactoryIntrinsics};
+
+/// The librealsense2 a host runs and a build links, per Ubuntu release and architecture
+/// (`host-packages.txt`, in the format of [`sx_embodiment_drivers::host_packages`]): what the
+/// station's host apply installs and holds for a robot whose plan places a RealSense, and what
+/// the station reports each host runs.
+///
+/// # Panics
+///
+/// Never at runtime: the declaration is compiled in, and `tests/host_packages.rs` parses it.
+#[must_use]
+pub fn host_packages() -> sx_embodiment_drivers::HostPackages {
+    sx_embodiment_drivers::HostPackages::parse(
+        "sx-realsense",
+        include_str!("../host-packages.txt"),
+        &[("realsense", include_str!("../realsense.asc"))],
+    )
+    .expect("sx-realsense host-packages.txt parses")
+}
 pub use source::{
     CaptureRequest, Device, Emitter, Pixels, RawFrame, RealSenseSource, RequestError,
     TimestampDomain, ViewStream,

@@ -1,0 +1,24 @@
+# librealsense2 for a host that captures RealSense cameras: the `sdk` feature, and the native60
+# recorder in examples/native60. Read by `sx_realsense::host_packages()`, by
+# `install-host-packages.sh` and by sx's `tools/check_apt_pins.py`; the format is
+# `sx_embodiment_drivers::host_packages`.
+#
+# Ubuntu's archive has no librealsense2. It comes from RealSense's apt repository, signed by the
+# key in realsense.asc (security@realsenseai.com; the repository's own librealsense.pgp is an
+# older Intel key and fails). The repository keeps every release, so a pin stays installable.
+#
+# 2.59.2 is the newest release the repository carries, and the one native60's check-linux.sh
+# passed with -Werror on noble arm64, noble amd64 and jammy arm64 (2026-12-11). Its build number
+# differs per architecture. librealsense2's SONAME is major.minor (librealsense2.so.2.59), so a
+# binary linked against one minor does not load another: build and run with the same pin.
+# librealsense2 only recommends librealsense2-udev-rules, and without them a camera opens only as
+# root. Every node is Ubuntu 24.04 (noble); another release has no pin, and a host there reports
+# its librealsense2 as undeclared rather than getting an untested one.
+source realsense https://librealsense.realsenseai.com/Debian/apt-repo main 5381411D24E659FB18195FA5FB0B24895113F120
+
+noble arm64 run   realsense librealsense2=2.59.2-0~realsense.9377
+noble arm64 run   realsense librealsense2-udev-rules=2.59.2-0~realsense.9377
+noble arm64 build realsense librealsense2-dev=2.59.2-0~realsense.9377
+noble amd64 run   realsense librealsense2=2.59.2-0~realsense.20561
+noble amd64 run   realsense librealsense2-udev-rules=2.59.2-0~realsense.20561
+noble amd64 build realsense librealsense2-dev=2.59.2-0~realsense.20561

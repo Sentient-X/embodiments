@@ -14,10 +14,11 @@ g++ -O2 -std=c++17 -Wall -Wextra test_capture_clock.cpp -o test_capture_clock
 ./test_capture_clock
 ```
 
-`check-linux.sh` runs the same build and test on Linux in a throwaway container, with librealsense2 from the RealSense apt repository. It opens no device.
+`check-linux.sh` runs the same build and test on Linux in a throwaway container. It uses the librealsense2 that `sx-realsense/host-packages.txt` pins, the version every robot host runs, installed with `install-host-packages.sh`. It opens no device. Run it from `drivers/`:
 
 ```bash
-docker run --rm --platform linux/arm64 -v "$PWD":/src:ro ubuntu:24.04 bash /src/check-linux.sh
+docker run --rm --platform linux/arm64 -v "$PWD":/drivers:ro ubuntu:24.04 \
+  bash /drivers/sx-realsense/examples/native60/check-linux.sh
 ```
 
 On 2026-12-11 it passed with `-Werror` on these combinations:
@@ -29,7 +30,7 @@ On 2026-12-11 it passed with `-Werror` on these combinations:
 | Ubuntu 24.04 | amd64 | 13.3 | 2.59.2 |
 | Ubuntu 22.04 | arm64 | 11.4 | 2.59.2 |
 
-Ubuntu's own archive has no librealsense2, so a node installs it from that repository or from source. Nothing in sx pins the version the nodes run: check it on the node with `pkg-config --modversion realsense2`.
+On 2026-12-11 it passed again on the pinned 2.59.2 (`2.59.2-0~realsense.9377` arm64, `.20561` amd64), noble, both architectures. A release the declaration has no pin for (22.04) is refused. Ubuntu's own archive has no librealsense2. The station installs the pin on a robot host and reports which version each host runs (`Station.lifecycle.host`); see sx-realsense's README, "Which librealsense2".
 
 On Linux:
 
