@@ -174,6 +174,7 @@ impl Rig {
                 damping: 0.5,
                 period: PERIOD,
                 max_seconds: 20.0,
+                replay_rate: None,
             },
         )
         .unwrap();

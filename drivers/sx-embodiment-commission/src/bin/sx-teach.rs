@@ -17,7 +17,7 @@ use sx_embodiment_bodies::{
 };
 use sx_embodiment_commission::bench::BodyFlags;
 use sx_embodiment_commission::teach::{Action, Config, Controller, JointDiagnostic, Mode};
-use sx_embodiment_commission::teach_episode::{Episode, EpisodeWriter, Header};
+use sx_embodiment_commission::teach_episode::{Episode, EpisodeWriter, Header, MAX_REPLAY_RATE};
 use sx_embodiment_drivers::dynamics::{
     Dynamics, DynamicsCalibration, certified_together, sha256_hex,
 };
@@ -29,6 +29,8 @@ use sx_embodiment_ik::teleop::Gripper;
 mod camera;
 #[path = "sx-teach/capture_metadata.rs"]
 mod capture_metadata;
+#[path = "sx-teach/replay_report.rs"]
+mod replay_report;
 
 const PERIOD: Duration = Duration::from_millis(10);
 const INPUT_CAPACITY: usize = 16;
@@ -51,6 +53,7 @@ Teach releases active grippers for hand guidance; Hold/replay restore powered co
 --capture-context FILE queues completed video takes with task and operator metadata.\n\
 --review-before-upload saves completed video takes for an operator decision.\n\
 --review-take FILE, --accept-take FILE and --reject-take FILE are offline actions.\n\
+--replay-rate RATE checks the take against replay limits and saves a tracking report (0 < RATE <= 1.25).\n\
 Without these options, recordings contain joint/gripper trajectories only.";
 
 struct Args {
@@ -62,6 +65,7 @@ struct Args {
     held: BTreeMap<String, f64>,
     out_dir: PathBuf,
     replay: Option<PathBuf>,
+    replay_rate: Option<f64>,
     moving: bool,
     check_config: bool,
     status_file: Option<PathBuf>,
@@ -75,6 +79,47 @@ struct Args {
     max_seconds: f64,
 }
 
+impl Args {
+    fn validate(&self) -> Result<(), String> {
+        if self.camera_recorder.is_some() != self.camera_plan.is_some() {
+            return Err("--camera-recorder and --camera-plan are required together".into());
+        }
+        if self.capture_context.is_some() && self.camera_recorder.is_none() {
+            return Err("--capture-context requires video recording".into());
+        }
+        if self.review_before_upload && self.capture_context.is_none() {
+            return Err("--review-before-upload requires --capture-context".into());
+        }
+        if self.urdf.as_os_str().is_empty()
+            || self.dynamics.is_empty()
+            || self.joints.is_empty()
+            || self.out_dir.as_os_str().is_empty()
+        {
+            return Err("--urdf, --dynamics, --joints and --out-dir are required".into());
+        }
+        if !(self.speed.is_finite()
+            && 0.0 < self.speed
+            && self.speed <= 1.0
+            && self.share.is_finite()
+            && 0.0 < self.share
+            && self.share <= 1.0
+            && self.damping.is_finite()
+            && self.damping > 0.0
+            && self.max_seconds.is_finite()
+            && 0.0 < self.max_seconds
+            && self.max_seconds <= 3600.0
+            && self
+                .replay_rate
+                .is_none_or(|rate| rate > 0.0 && rate <= MAX_REPLAY_RATE))
+        {
+            return Err(format!(
+                "speed/share in (0,1]; damping positive; max-seconds in (0,3600]; replay-rate in (0,{MAX_REPLAY_RATE}]"
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
     let mut parsed = Args {
         body: BodyFlags::default(),
@@ -85,6 +130,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String>
         held: BTreeMap::new(),
         out_dir: PathBuf::new(),
         replay: None,
+        replay_rate: None,
         moving: false,
         check_config: false,
         status_file: None,
@@ -124,6 +170,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String>
             }
             "--out-dir" => parsed.out_dir = value()?.into(),
             "--replay" => parsed.replay = Some(value()?.into()),
+            "--replay-rate" => {
+                parsed.replay_rate = Some(value()?.parse().map_err(|_| "bad --replay-rate")?);
+            }
             "--move" => parsed.moving = true,
             "--check-config" => parsed.check_config = true,
             "--status-file" => parsed.status_file = Some(value()?.into()),
@@ -140,36 +189,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String>
             _ => return Err(format!("unknown argument {arg}")),
         }
     }
-    if parsed.camera_recorder.is_some() != parsed.camera_plan.is_some() {
-        return Err("--camera-recorder and --camera-plan are required together".into());
-    }
-    if parsed.capture_context.is_some() && parsed.camera_recorder.is_none() {
-        return Err("--capture-context requires video recording".into());
-    }
-    if parsed.review_before_upload && parsed.capture_context.is_none() {
-        return Err("--review-before-upload requires --capture-context".into());
-    }
-    if parsed.urdf.as_os_str().is_empty()
-        || parsed.dynamics.is_empty()
-        || parsed.joints.is_empty()
-        || parsed.out_dir.as_os_str().is_empty()
-    {
-        return Err("--urdf, --dynamics, --joints and --out-dir are required".into());
-    }
-    if !(parsed.speed.is_finite()
-        && 0.0 < parsed.speed
-        && parsed.speed <= 1.0
-        && parsed.share.is_finite()
-        && 0.0 < parsed.share
-        && parsed.share <= 1.0
-        && parsed.damping.is_finite()
-        && parsed.damping > 0.0
-        && parsed.max_seconds.is_finite()
-        && 0.0 < parsed.max_seconds
-        && parsed.max_seconds <= 3600.0)
-    {
-        return Err("speed/share in (0,1]; damping positive; max-seconds in (0,3600]".into());
-    }
+    parsed.validate()?;
     Ok(Some(parsed))
 }
 
@@ -903,6 +923,8 @@ fn control(
     mut telemetry: Option<StatusPublisher>,
     camera_config: Option<camera::Config>,
     collection: Option<Arc<capture_metadata::Collection>>,
+    mut replay_take: Option<PathBuf>,
+    mut reporter: Option<replay_report::Reporter>,
 ) -> Result<(), String> {
     if let Err(error) = sx_realtime::elevate(sx_realtime::Role::ControlLoop { period: PERIOD }) {
         notice(
@@ -1010,6 +1032,7 @@ fn control(
                             &notices,
                             format!("Saved {}. Checking recording for replay...", path.display()),
                         );
+                        replay_take = Some(path);
                     }
                 }
             }
@@ -1120,6 +1143,25 @@ fn control(
                 "Keep supporting the arm during the gravity ramp, then press p again.",
             );
         }
+        if action == Some(Action::Replay)
+            && controller.mode() == Mode::ReadyReplay
+            && let Some(reporter) = reporter.as_mut()
+        {
+            if let (Some(take), Some(duration)) = (&replay_take, controller.replay_duration()) {
+                if !reporter.begin(
+                    take.clone(),
+                    controller.playback_rate(),
+                    duration,
+                    controller.approach_elapsed_s(),
+                ) {
+                    notice(&notices, "Replay report writer is busy. Try p again.");
+                    action = None;
+                }
+            } else {
+                notice(&notices, "Replay report has no validated take.");
+                action = None;
+            }
+        }
         let mut held_successfully = false;
         match controller.tick(action) {
             Ok(snapshot) => {
@@ -1211,6 +1253,30 @@ fn control(
                     notice(&notices, error);
                 }
             }
+        }
+        if let Some(reporter) = reporter.as_mut() {
+            if let Some(frame) = controller.take_replay_frame() {
+                reporter.sample(frame);
+            }
+            if controller.mode() != Mode::Replay {
+                reporter.finish(|| {
+                    last_error.clone().or_else(|| match action {
+                        Some(Action::Hold) => Some("operator Hold".to_owned()),
+                        Some(Action::Exit) => Some("operator Ctrl-C".to_owned()),
+                        _ => None,
+                    })
+                });
+            }
+        }
+        if let Some(error) = controller.take_replay_refusal() {
+            notice(
+                &notices,
+                format!(
+                    "Replay refused at {:.3}x. {error}",
+                    controller.playback_rate()
+                ),
+            );
+            replay_take = None;
         }
         let ready = controller.replay_ready();
         if ready && !last_replay_ready {
@@ -1336,6 +1402,7 @@ fn run_args(args: Args) -> Result<(), String> {
         damping: args.damping,
         period: PERIOD,
         max_seconds: args.max_seconds,
+        replay_rate: args.replay_rate,
         grippers: snapshot.grippers.clone(),
     };
     let body = snapshot.open()?;
@@ -1397,6 +1464,17 @@ fn run_args(args: Args) -> Result<(), String> {
     let lost = Arc::new(AtomicBool::new(false));
     let (input_tx, input_rx) = sync_channel(INPUT_CAPACITY);
     let (notices_tx, notices_rx) = sync_channel(32);
+    let reporter = args
+        .replay_rate
+        .map(|_| {
+            replay_report::Reporter::spawn(
+                args.out_dir.clone(),
+                controller.joints(),
+                notices_tx.clone(),
+            )
+        })
+        .transpose()
+        .map_err(|error| format!("could not start replay report writer: {error}"))?;
     {
         let lost = Arc::clone(&lost);
         let exit_requested = Arc::clone(&exit_requested);
@@ -1441,6 +1519,8 @@ fn run_args(args: Args) -> Result<(), String> {
             telemetry,
             camera_config,
             collection,
+            args.replay,
+            reporter,
         )
     });
     let mut output = io::stdout().lock();
@@ -1635,6 +1715,7 @@ mod tests {
             held: BTreeMap::new(),
             out_dir: directory.join("episodes"),
             replay: None,
+            replay_rate: None,
             moving: false,
             check_config: false,
             status_file: None,
