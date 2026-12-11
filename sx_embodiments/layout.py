@@ -255,8 +255,10 @@ DAMIAO_THERMAL_LIMIT_CELSIUS: Final = 100.0
 ACTUATOR_RATINGS: Final[dict[ActuatorModel, ActuatorRating]] = {
     # No product here carries a holding brake (``holding_brake`` False): the STS3215, the
     # DM-J4310/4340/8009(P)-2EC and the XL330/XM430 datasheets list none, and Damiao sells its
-    # braked joints as other products. Feetech and Dynamixel publish no thermal limit our
-    # command answers could be watched against (their answers carry no temperature).
+    # braked joints as other products. Feetech and Dynamixel publish no rated thermal limit a
+    # held servo could be watched against (their hold reads carry its temperature, their
+    # command answers none); each servo's own firmware temperature limit still shuts it down,
+    # which a held joint meets as a fault or silence.
     # 30 kg·cm stall at 12 V; 0.222 s per 60 deg unloaded (Feetech STS3215 datasheet), 4.72
     # rad/s. Feetech publishes no speed at rated load, so this is the unloaded figure: every
     # STS3215 port's servo approach (ServoApproach, 4 rad/s on the static upper body) is

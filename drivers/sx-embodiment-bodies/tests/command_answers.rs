@@ -38,6 +38,7 @@ fn answered_damiao() -> <DamiaoChain<Port> as ActuatorChain>::Feedback {
         torque: 1.5,
         mos_celsius: 41,
         rotor_celsius: 47,
+        drive_share: None,
     }
 }
 

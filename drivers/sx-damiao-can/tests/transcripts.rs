@@ -505,6 +505,7 @@ fn feedback(step: &Value) -> Vec<MotorFeedback> {
             torque: narrow(&answer["torque"]),
             mos_celsius: byte(&answer["mos_celsius"]),
             rotor_celsius: byte(&answer["rotor_celsius"]),
+            drive_share: None,
         })
         .collect()
 }
