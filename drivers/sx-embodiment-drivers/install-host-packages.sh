@@ -55,9 +55,17 @@ if [[ ${#vendors[@]} -gt 0 ]]; then
       echo "$key is $found, not ${fingerprint[$name]}" >&2
       exit 1
     fi
+    ours="/etc/apt/sources.list.d/sx-$name.list"
+    # A second entry for the same URI with another signed-by makes apt refuse every command:
+    # a source the host already names is used as it is.
+    named=$(grep -rlsF -- "${uri[$name]}" /etc/apt/sources.list /etc/apt/sources.list.d || true)
+    if [[ -n "$(grep -vxF "$ours" <<<"$named" || true)" ]]; then
+      rm -f "$ours"
+      continue
+    fi
     install -m 0644 "$key" "/etc/apt/keyrings/sx-$name.asc"
     echo "deb [signed-by=/etc/apt/keyrings/sx-$name.asc] ${uri[$name]} $series ${component[$name]}" \
-      > "/etc/apt/sources.list.d/sx-$name.list"
+      > "$ours"
   done
 fi
 apt-get update -qq >/dev/null
