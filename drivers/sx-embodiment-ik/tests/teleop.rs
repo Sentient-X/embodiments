@@ -2745,6 +2745,33 @@ fn idle_none_target_and_rest_limb_keep_expected_smoothing() {
     );
 }
 
+/// With only a head target, the E16 outward-elbow solver steps exactly as stock does and
+/// never moves the held torso.
+fn track_head_only_as_stock(
+    e16: &mut Teleop,
+    stock: &mut Teleop,
+    q: &mut [f64],
+    head: &Targets,
+    torso: usize,
+) {
+    let held_torso = q[torso];
+    let available = vec![true; q.len()];
+    for _ in 0..400 {
+        let measured: Vec<_> = q.iter().copied().map(Some).collect();
+        let old = stock
+            .step(q, &measured, &available, head, DT)
+            .expect("stock head");
+        let new = e16
+            .step(q, &measured, &available, head, DT)
+            .expect("E16 head");
+        assert_eq!(old.q, new.q);
+        assert_eq!(old.qdot, new.qdot);
+        assert_eq!(new.q[torso], held_torso);
+        assert_eq!(new.qdot[torso], 0.0);
+        q.copy_from_slice(&new.q);
+    }
+}
+
 #[test]
 fn e16_moves_both_arms_with_a_held_torso_and_keeps_head_only_tracking_stock() {
     let files = static_files();
@@ -2778,20 +2805,7 @@ fn e16_moves_both_arms_with_a_held_torso_and_keeps_head_only_tracking_stock() {
         }),
         ..Targets::default()
     };
-    for _ in 0..400 {
-        let measured: Vec<_> = q.iter().copied().map(Some).collect();
-        let old = stock
-            .step(&q, &measured, &available, &head, DT)
-            .expect("stock head");
-        let new = e16
-            .step(&q, &measured, &available, &head, DT)
-            .expect("E16 head");
-        assert_eq!(old.q, new.q);
-        assert_eq!(old.qdot, new.qdot);
-        assert_eq!(new.q[torso], initial[torso]);
-        assert_eq!(new.qdot[torso], 0.0);
-        q.copy_from_slice(&new.q);
-    }
+    track_head_only_as_stock(&mut e16, &mut stock, &mut q, &head, torso);
     let (look, _) = camera_forward(&e16, &q);
     assert!(
         look[0] * yaw.cos() + look[1] * yaw.sin() > 0.98,

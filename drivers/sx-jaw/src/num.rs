@@ -64,6 +64,9 @@ mod tests {
     /// The bits each function gives, written down once on an arm64 Mac; the Library's amd64
     /// image and the Quest must give the very same.
     #[test]
+    // 2.718_281_828 is a probe input near e whose output bits are pinned below, not e itself;
+    // changing it would discard the bits recorded across machines.
+    #[allow(clippy::approx_constant)]
     fn every_machine_reads_the_same_bits() {
         let cases: [(&str, f64, u64); 9] = [
             ("exp", -0.734_582_195_301, exp(-0.734_582_195_301).to_bits()),
