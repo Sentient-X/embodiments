@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError, channel, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -25,6 +25,11 @@ use sx_embodiment_drivers::guidance::GuidanceProfile;
 use sx_embodiment_drivers::{ActuatorChain, BoundAxis, InstanceDrive};
 use sx_embodiment_ik::teleop::Gripper;
 
+#[path = "sx-teach/camera.rs"]
+mod camera;
+#[path = "sx-teach/capture_metadata.rs"]
+mod capture_metadata;
+
 const PERIOD: Duration = Duration::from_millis(10);
 const INPUT_CAPACITY: usize = 16;
 const HELP: &str = "sx-teach --drive FILE --commissioning FILE --urdf FILE --dynamics FILE\n\
@@ -42,7 +47,11 @@ Space/q and terminal loss request hold; existing motor-fault safety handling rem
 --guidance selects independently calibrated Teach gravity/damping; Hold/replay retain their original model and gains.\n\
 --status-file publishes optional local read-only telemetry; keyboard controls remain authoritative.\n\
 Teach releases active grippers for hand guidance; Hold/replay restore powered control.\n\
-This version records joint/gripper trajectories only, without camera video.";
+--camera-recorder FILE --camera-plan FILE also record video on Linux.\n\
+--capture-context FILE queues completed video takes with task and operator metadata.\n\
+--review-before-upload saves completed video takes for an operator decision.\n\
+--review-take FILE, --accept-take FILE and --reject-take FILE are offline actions.\n\
+Without these options, recordings contain joint/gripper trajectories only.";
 
 struct Args {
     body: BodyFlags,
@@ -56,13 +65,17 @@ struct Args {
     moving: bool,
     check_config: bool,
     status_file: Option<PathBuf>,
+    camera_recorder: Option<PathBuf>,
+    camera_plan: Option<PathBuf>,
+    capture_context: Option<PathBuf>,
+    review_before_upload: bool,
     speed: f64,
     share: f64,
     damping: f64,
     max_seconds: f64,
 }
 
-fn parse() -> Result<Option<Args>, String> {
+fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
     let mut parsed = Args {
         body: BodyFlags::default(),
         urdf: PathBuf::new(),
@@ -75,12 +88,15 @@ fn parse() -> Result<Option<Args>, String> {
         moving: false,
         check_config: false,
         status_file: None,
+        camera_recorder: None,
+        camera_plan: None,
+        capture_context: None,
+        review_before_upload: false,
         speed: 0.2,
         share: 0.25,
         damping: 0.5,
         max_seconds: 3600.0,
     };
-    let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
         if parsed.body.take(&arg, &mut value)? {
@@ -111,6 +127,10 @@ fn parse() -> Result<Option<Args>, String> {
             "--move" => parsed.moving = true,
             "--check-config" => parsed.check_config = true,
             "--status-file" => parsed.status_file = Some(value()?.into()),
+            "--camera-recorder" => parsed.camera_recorder = Some(value()?.into()),
+            "--camera-plan" => parsed.camera_plan = Some(value()?.into()),
+            "--capture-context" => parsed.capture_context = Some(value()?.into()),
+            "--review-before-upload" => parsed.review_before_upload = true,
             "--speed" => parsed.speed = value()?.parse().map_err(|_| "bad --speed")?,
             "--share" => parsed.share = value()?.parse().map_err(|_| "bad --share")?,
             "--damping" => parsed.damping = value()?.parse().map_err(|_| "bad --damping")?,
@@ -119,6 +139,15 @@ fn parse() -> Result<Option<Args>, String> {
             }
             _ => return Err(format!("unknown argument {arg}")),
         }
+    }
+    if parsed.camera_recorder.is_some() != parsed.camera_plan.is_some() {
+        return Err("--camera-recorder and --camera-plan are required together".into());
+    }
+    if parsed.capture_context.is_some() && parsed.camera_recorder.is_none() {
+        return Err("--capture-context requires video recording".into());
+    }
+    if parsed.review_before_upload && parsed.capture_context.is_none() {
+        return Err("--review-before-upload requires --capture-context".into());
     }
     if parsed.urdf.as_os_str().is_empty()
         || parsed.dynamics.is_empty()
@@ -153,6 +182,7 @@ struct Inputs {
     model: Dynamics,
     guidance: Option<GuidanceProfile>,
     config_sha: String,
+    description_sha: String,
     drive: InstanceDrive,
     commissioning: Commissioning,
     calibrations: ServoCalibrations,
@@ -463,6 +493,7 @@ fn inputs(args: &Args) -> Result<Inputs, String> {
         model,
         guidance,
         config_sha: sha256_hex(&description.to_string()),
+        description_sha,
         drive,
         commissioning,
         calibrations,
@@ -773,13 +804,30 @@ fn request_signal(signal: Signal, exit_requested: &AtomicBool, interrupted: &Ato
 }
 
 enum DiskResult {
-    Created(PathBuf, Result<EpisodeWriter, String>),
-    Finished(PathBuf, Result<Episode, String>),
+    Created(
+        PathBuf,
+        Result<(EpisodeWriter, Option<camera::CameraTake>), String>,
+    ),
+    CameraUnavailable(String),
+    /// The joint file is closed and reloaded; Teach and replay need wait for nothing more.
+    Finished {
+        path: PathBuf,
+        episode: Result<Episode, String>,
+    },
+    /// The camera recorder drained after its take's joint file finished. Until then it holds
+    /// the cameras, so only a new recording waits for this.
+    CameraSaved {
+        video: Result<(), String>,
+        metadata: Option<Result<PathBuf, String>>,
+    },
 }
 struct Capture {
     path: PathBuf,
     writer: EpisodeWriter,
     began: Option<Instant>,
+    last: Option<Instant>,
+    started_at_unix_ns: Option<u64>,
+    camera: Option<camera::CameraTake>,
     samples: usize,
 }
 
@@ -791,10 +839,17 @@ fn finalize(
     capture: Capture,
     header: Header,
     sender: SyncSender<DiskResult>,
+    collection: Option<Arc<capture_metadata::Collection>>,
+    session: Option<Sender<()>>,
 ) -> Result<(), String> {
     thread::Builder::new()
         .name("sx-teach-finalize".to_owned())
         .spawn(move || {
+            let video_requested = capture.camera.as_ref().map(|camera| {
+                let first = capture.began.ok_or("first joint sample missing")?;
+                let last = capture.last.ok_or("last joint sample missing")?;
+                camera.request_save(first, last)
+            });
             let result = capture
                 .writer
                 .finish()
@@ -802,7 +857,29 @@ fn finalize(
                 .and_then(|_| {
                     Episode::load(&capture.path, &header).map_err(|error| error.to_string())
                 });
-            let _ = sender.send(DiskResult::Finished(capture.path, result));
+            let joint_saved = result.is_ok();
+            let _ = sender.send(DiskResult::Finished {
+                path: capture.path.clone(),
+                episode: result,
+            });
+            if let Some((camera, requested)) = capture.camera.zip(video_requested) {
+                let video = requested.and_then(|()| camera.finish());
+                let metadata = collection.as_ref().and_then(|collection| {
+                    (joint_saved && video.is_ok()).then(|| {
+                        let started = capture
+                            .started_at_unix_ns
+                            .ok_or("first sample has no wall time")?;
+                        capture_metadata::save(
+                            &capture.path,
+                            collection,
+                            &header.configuration_sha256,
+                            started,
+                        )
+                    })
+                });
+                let _ = sender.send(DiskResult::CameraSaved { video, metadata });
+            }
+            drop(session);
         })
         .map_err(|error| error.to_string())?;
     Ok(())
@@ -824,6 +901,8 @@ fn control(
     interrupted: Arc<AtomicBool>,
     exit_requested: Arc<AtomicBool>,
     mut telemetry: Option<StatusPublisher>,
+    camera_config: Option<camera::Config>,
+    collection: Option<Arc<capture_metadata::Collection>>,
 ) -> Result<(), String> {
     if let Err(error) = sx_realtime::elevate(sx_realtime::Role::ControlLoop { period: PERIOD }) {
         notice(
@@ -836,6 +915,8 @@ fn control(
     let mut last_error: Option<String> = None;
     let mut reported_faults = BTreeSet::new();
     let mut pending = false;
+    // A finished take's camera recorder still owns the cameras while it drains.
+    let mut draining = false;
     let mut lost_handled = false;
     let mut sequence = 0_u64;
     let mut last_mode = controller.mode();
@@ -854,13 +935,22 @@ fn control(
             );
         }
         while let Ok(result) = disk_rx.try_recv() {
-            pending = false;
+            if matches!(result, DiskResult::CameraSaved { .. }) {
+                draining = false;
+            } else {
+                pending = false;
+            }
             match result {
-                DiskResult::Created(path, Ok(writer)) if controller.mode() == Mode::Teach => {
+                DiskResult::Created(path, Ok((writer, camera)))
+                    if controller.mode() == Mode::Teach =>
+                {
                     capture = Some(Capture {
                         path,
                         writer,
                         began: None,
+                        last: None,
+                        started_at_unix_ns: None,
+                        camera,
                         samples: 0,
                     });
                     notice(&notices, "Recording started. Press r to save and hold.");
@@ -869,12 +959,48 @@ fn control(
                     &notices,
                     "Recording cancelled before first sample; incomplete file retained.",
                 ),
-                DiskResult::Created(_, Err(error)) | DiskResult::Finished(_, Err(error)) => {
+                DiskResult::CameraUnavailable(error) => {
+                    notice(&notices, format!("Recording not started: {error}"));
+                }
+                DiskResult::Created(_, Err(error))
+                | DiskResult::Finished {
+                    episode: Err(error),
+                    ..
+                } => {
                     controller.fault(&error);
                     last_error = Some(error.clone());
                     notice(&notices, format!("Recording failed: {error}"));
                 }
-                DiskResult::Finished(path, Ok(episode)) => {
+                DiskResult::CameraSaved { video, metadata } => {
+                    match video {
+                        Ok(()) => notice(&notices, "Camera recording saved."),
+                        Err(error) => notice(
+                            &notices,
+                            format!("Camera recording incomplete: {error}. Joint recording saved."),
+                        ),
+                    }
+                    match metadata {
+                        Some(Ok(path))
+                            if collection.as_ref().is_some_and(|c| c.review_before_upload) =>
+                        {
+                            notice(&notices, format!("Awaiting review. {}", path.display()));
+                        }
+                        Some(Ok(path)) => {
+                            notice(&notices, format!("Queued for upload: {}", path.display()));
+                        }
+                        Some(Err(error)) => {
+                            notice(
+                                &notices,
+                                format!("Could not save capture metadata: {error}"),
+                            );
+                        }
+                        None => {}
+                    }
+                }
+                DiskResult::Finished {
+                    path,
+                    episode: Ok(episode),
+                } => {
                     if let Err(error) = controller.set_episode(episode) {
                         controller.fault(&error);
                         last_error = Some(error.clone());
@@ -917,6 +1043,11 @@ fn control(
                 // Finish only after this tick has established a successful hold.
                 action = Some(Action::Hold);
                 finish_requested = true;
+            } else if draining {
+                notice(
+                    &notices,
+                    "The camera recorder is still saving the previous take. Press r after it reports saved.",
+                );
             } else if controller.mode() == Mode::Teach {
                 sequence += 1;
                 let timestamp = SystemTime::now()
@@ -924,11 +1055,29 @@ fn control(
                     .map_or(0, |duration| duration.as_nanos());
                 let path = out_dir.join(format!("episode-{timestamp}-{sequence}.jsonl"));
                 let (sender, header) = (disk_tx.clone(), header.clone());
+                let camera_config = camera_config.clone();
                 pending = true;
                 match thread::Builder::new()
                     .name("sx-teach-create".to_owned())
                     .spawn(move || {
+                        let camera = match camera_config
+                            .map(|config| {
+                                camera::CameraTake::start(
+                                    config,
+                                    &path,
+                                    header.configuration_sha256.clone(),
+                                )
+                            })
+                            .transpose()
+                        {
+                            Ok(camera) => camera,
+                            Err(error) => {
+                                let _ = sender.send(DiskResult::CameraUnavailable(error));
+                                return;
+                            }
+                        };
                         let result = EpisodeWriter::create(&path, header, 1000)
+                            .map(|writer| (writer, camera))
                             .map_err(|error| error.to_string());
                         let _ = sender.send(DiskResult::Created(path, result));
                     }) {
@@ -944,6 +1093,7 @@ fn control(
                 notice(&notices, "Press t to enter teaching before recording.");
             }
         }
+        // The camera drain no longer holds `pending`, so release waits only for the joint file.
         if action.is_some_and(|action| matches!(action, Action::Release))
             && (capture.is_some() || pending)
         {
@@ -985,6 +1135,9 @@ fn control(
                     let elapsed = take
                         .began
                         .map_or(0.0, |began| now.duration_since(began).as_secs_f64());
+                    if take.began.is_none() && collection.is_some() {
+                        take.started_at_unix_ns = capture_metadata::started_at_ns(now);
+                    }
                     take.began.get_or_insert(now);
                     if let Err(error) =
                         take.writer
@@ -994,6 +1147,7 @@ fn control(
                         last_error = Some(error.to_string());
                         notice(&notices, error.to_string());
                     } else {
+                        take.last = Some(now);
                         take.samples += 1;
                     }
                 }
@@ -1041,8 +1195,17 @@ fn control(
                 notice(&notices, "Recording interrupted; incomplete take retained.");
             } else {
                 pending = true;
-                if let Err(error) = finalize(take, header.clone(), disk_tx.clone()) {
+                draining = take.camera.is_some();
+                let session = camera_config.as_ref().map(|config| config.session.clone());
+                if let Err(error) = finalize(
+                    take,
+                    header.clone(),
+                    disk_tx.clone(),
+                    collection.clone(),
+                    session,
+                ) {
                     pending = false;
+                    draining = false;
                     controller.fault(&error);
                     last_error = Some(error.clone());
                     notice(&notices, error);
@@ -1082,7 +1245,23 @@ fn control(
 }
 
 fn run() -> Result<(), String> {
-    let Some(args) = parse()? else {
+    let mut args = std::env::args().skip(1).peekable();
+    let review = match args.peek().map(String::as_str) {
+        Some("--review-take") => Some(capture_metadata::Review::Inspect),
+        Some("--accept-take") => Some(capture_metadata::Review::Accept),
+        Some("--reject-take") => Some(capture_metadata::Review::Reject),
+        _ => None,
+    };
+    if let Some(review) = review {
+        args.next();
+        let take = args.next().ok_or("supply the saved .jsonl take")?;
+        if args.next().is_some() {
+            return Err("supply exactly one saved .jsonl take".into());
+        }
+        println!("{}", capture_metadata::review(Path::new(&take), review)?);
+        return Ok(());
+    }
+    let Some(args) = parse(args)? else {
         return Ok(());
     };
     run_args(args)
@@ -1091,6 +1270,18 @@ fn run() -> Result<(), String> {
 #[allow(clippy::too_many_lines)] // Startup ordering keeps signal blocking before every hardware thread.
 fn run_args(args: Args) -> Result<(), String> {
     let snapshot = inputs(&args)?;
+    let collection = args
+        .capture_context
+        .as_deref()
+        .map(|path| {
+            capture_metadata::Context::load(path, &snapshot.description_sha).map(|context| {
+                Arc::new(capture_metadata::Collection {
+                    context,
+                    review_before_upload: args.review_before_upload,
+                })
+            })
+        })
+        .transpose()?;
     if args.check_config {
         println!(
             "Local configuration parsed. Configuration {}. No hardware opened; live control preflight has not run.",
@@ -1226,6 +1417,16 @@ fn run_args(args: Args) -> Result<(), String> {
             }
         });
     }
+    let (camera_session, cameras_closed) = channel();
+    let camera_config = args
+        .camera_recorder
+        .zip(args.camera_plan)
+        .map(|(helper, plan)| camera::Config {
+            helper,
+            plan,
+            instance: snapshot.drive.instance,
+            session: camera_session,
+        });
     let status_lost = Arc::clone(&lost);
     let worker = thread::spawn(move || {
         control(
@@ -1238,6 +1439,8 @@ fn run_args(args: Args) -> Result<(), String> {
             interrupted,
             exit_requested,
             telemetry,
+            camera_config,
+            collection,
         )
     });
     let mut output = io::stdout().lock();
@@ -1249,9 +1452,11 @@ fn run_args(args: Args) -> Result<(), String> {
             status_lost.store(true, Ordering::Release);
         }
     }
-    worker
-        .join()
-        .map_err(|_| "motor control thread panicked".to_owned())?
+    let motor_result = worker.join();
+    // The control worker is gone and torque handling has already finished.
+    // Retain the helper's timeout supervisor through startup and final drain.
+    let _ = cameras_closed.recv();
+    motor_result.map_err(|_| "motor control thread panicked".to_owned())?
 }
 
 fn main() -> ExitCode {
@@ -1433,6 +1638,10 @@ mod tests {
             moving: false,
             check_config: false,
             status_file: None,
+            camera_recorder: None,
+            camera_plan: None,
+            capture_context: None,
+            review_before_upload: false,
             speed: 0.2,
             share: 0.25,
             damping: 0.5,
@@ -1473,6 +1682,192 @@ mod tests {
             panic!("wrong companion accepted")
         };
         assert!(error.contains("certified"), "{error}");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn camera_helper_gets_the_joint_interval_only_on_save() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = temp_directory();
+        std::fs::create_dir(&scratch).unwrap();
+        let helper = scratch.join("camera-helper");
+        std::fs::write(
+            &helper,
+            r#"#!/bin/sh
+set -eu
+mkdir "$3"
+printf '\002'
+if IFS= read -r window; then
+    printf '%s\n' "$window" > "$3/window"
+else
+    touch "$3/aborted"
+fi
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (session, cameras_closed) = channel();
+        let config = camera::Config {
+            helper,
+            plan: scratch.join("media-plan.json"),
+            instance: "1".repeat(64),
+            session,
+        };
+        let take = scratch.join("save.jsonl");
+        let camera = camera::CameraTake::start(config.clone(), &take, "2".repeat(64)).unwrap();
+        let first = Instant::now();
+        camera
+            .request_save(first, first + Duration::from_millis(30))
+            .unwrap();
+        camera.finish().unwrap();
+        let window = std::fs::read_to_string(take.with_extension("media").join("window")).unwrap();
+        let times: Vec<u64> = window
+            .split_whitespace()
+            .map(|time| time.parse().unwrap())
+            .collect();
+        assert_eq!(times.len(), 3);
+        assert!(times[0] > 0);
+        assert_eq!(times[1] - times[0], 30_000_000);
+
+        let take = scratch.join("abort.jsonl");
+        drop(camera::CameraTake::start(config, &take, "2".repeat(64)).unwrap());
+        let media = take.with_extension("media");
+        assert_eq!(
+            cameras_closed.recv_timeout(Duration::from_secs(2)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
+        );
+        assert!(media.join("aborted").is_file());
+        assert!(!media.join("window").exists());
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    fn capture_context(directory: &Path) -> (capture_metadata::Context, serde_json::Value) {
+        let load = directory.join("context.json");
+        let description = "3".repeat(64);
+        let document = serde_json::json!({
+            "schema": "sx.teach-capture-context/v1",
+            "project_id": "00000000-0000-4000-8000-000000000001",
+            "task_id": "00000000-0000-4000-8000-000000000002",
+            "instruction": "Open the gripper",
+            "operator_id": "operator-id",
+            "operator_name": "Operator",
+            "station_id": "dgx-spark",
+            "station_name": "DGX Spark",
+            "embodiment_id": "1".repeat(64),
+            "description_sha256": description,
+        });
+        std::fs::write(&load, document.to_string()).unwrap();
+        assert!(capture_metadata::Context::load(&load, &"2".repeat(64)).is_err());
+        (
+            capture_metadata::Context::load(&load, &description).unwrap(),
+            document,
+        )
+    }
+
+    #[test]
+    fn queue_marker_pins_context_sample_time_and_bytes() {
+        let directory = temp_directory();
+        std::fs::create_dir(&directory).unwrap();
+        let (context, document) = capture_context(&directory);
+        let collection = capture_metadata::Collection {
+            context,
+            review_before_upload: false,
+        };
+        let take = directory.join("episode.jsonl");
+        std::fs::write(&take, "completed").unwrap();
+        let configuration = "2".repeat(64);
+        let queued = capture_metadata::save(&take, &collection, &configuration, 123_456).unwrap();
+        let result: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&queued).unwrap()).unwrap();
+        assert_eq!(result["context"], document);
+        assert_eq!(result["configuration_sha256"], configuration);
+        assert_eq!(result["source_sha256"], sha256_hex("completed"));
+        assert_eq!(result["started_at_unix_ns"], 123_456);
+        assert!(capture_metadata::save(&take, &collection, &configuration, 999_999).is_err());
+        let prior: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&queued).unwrap()).unwrap();
+        assert_eq!(prior, result);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn review_only_queues_an_accepted_take_with_intact_journals() {
+        use capture_metadata::Review::{Accept, Inspect, Reject};
+
+        let directory = temp_directory();
+        std::fs::create_dir(&directory).unwrap();
+        let (context, _) = capture_context(&directory);
+        let collection = capture_metadata::Collection {
+            context,
+            review_before_upload: true,
+        };
+        let configuration = "2".repeat(64);
+        let take = directory.join("reviewed.jsonl");
+        std::fs::write(&take, "completed").unwrap();
+        let accepted = take.with_extension("capture.json");
+        assert!(capture_metadata::review(&take, Accept).is_err());
+        assert!(capture_metadata::save(&take, &collection, &configuration, 123_456).is_err());
+        let media = take.with_extension("media");
+        std::fs::create_dir(&media).unwrap();
+        std::fs::write(
+            media.join("teach-window.json"),
+            serde_json::json!({
+                "schema": "sx.teach-camera-window/v1",
+                "configuration_sha256": configuration,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            media.join("manifest.json"),
+            r#"{"schema":"sx.station-session-media/v1","closed":true,"cameras":[{"camera":"head_left","frames_encoded":2}]}"#,
+        )
+        .unwrap();
+        assert!(capture_metadata::save(&take, &collection, &configuration, 123_456).is_err());
+        std::fs::write(
+            media.join("head_left.camera_info.mcap"),
+            "camera calibration",
+        )
+        .unwrap();
+        let video = media.join("head_left.compressed.mcap");
+        std::fs::write(&video, "camera journal").unwrap();
+        let pending = capture_metadata::save(&take, &collection, &configuration, 123_456).unwrap();
+        assert_eq!(pending, take.with_extension("review.json"));
+        assert!(!accepted.exists());
+        assert!(
+            capture_metadata::review(&take, Inspect)
+                .unwrap()
+                .starts_with("Awaiting review.")
+        );
+        std::fs::remove_file(&video).unwrap();
+        assert!(capture_metadata::review(&take, Accept).is_err());
+        assert!(!accepted.exists());
+        std::fs::write(&video, "truncated").unwrap();
+        assert!(capture_metadata::review(&take, Accept).is_err());
+        std::fs::write(&video, "camera journal").unwrap();
+        std::fs::write(&take, "changed").unwrap();
+        assert!(capture_metadata::review(&take, Accept).is_err());
+        std::fs::write(&take, "completed").unwrap();
+        let bytes = std::fs::read(&pending).unwrap();
+        capture_metadata::review(&take, Accept).unwrap();
+        capture_metadata::review(&take, Accept).unwrap();
+        assert!(capture_metadata::review(&take, Reject).is_err());
+        assert!(!pending.exists());
+        assert_eq!(std::fs::read(&accepted).unwrap(), bytes);
+
+        let rejected = directory.join("rejected.jsonl");
+        std::fs::write(&rejected, "completed").unwrap();
+        std::fs::rename(&media, rejected.with_extension("media")).unwrap();
+        let pending =
+            capture_metadata::save(&rejected, &collection, &configuration, 123_456).unwrap();
+        capture_metadata::review(&rejected, Reject).unwrap();
+        capture_metadata::review(&rejected, Reject).unwrap();
+        assert!(capture_metadata::review(&rejected, Accept).is_err());
+        assert!(!pending.exists());
+        assert!(!rejected.with_extension("capture.json").exists());
+        assert!(rejected.with_extension("rejected.json").exists());
+        assert!(rejected.exists());
         std::fs::remove_dir_all(directory).unwrap();
     }
 
