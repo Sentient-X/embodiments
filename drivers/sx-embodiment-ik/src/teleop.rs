@@ -1754,8 +1754,16 @@ impl Teleop {
             if let Some(speed) = asked.tool_speed[hand] {
                 self.map.at_most(speed.m_s, speed.rad_s);
             }
-            let frames = &self.frames;
-            let next = shaper.step(|| body.frame(frames, limb).pose(), &aim, &self.map, dt);
+            let (frames, jw, qdot) = (&self.frames, &self.jw, &self.step.qdot);
+            // Where the tool stands and how its last step turned it.
+            let tool = || Shaped {
+                pose: body.frame(frames, limb).pose(),
+                velocity: [0.0; 3],
+                turning: jw.iter().zip(qdot).fold([0.0; 3], |sum, (w, rate)| {
+                    [0, 1, 2].map(|k| w[k].mul_add(*rate, sum[k]))
+                }),
+            };
+            let next = shaper.step(tool, &aim, &self.map, dt);
             // The solve carries its target over the tick by the target's velocity: it is given
             // where the shaped target stands at the tick's start and arrives where it ends, so
             // the tool moves exactly as the shaped target does. Given the end, the tool landed a
@@ -1867,7 +1875,7 @@ impl Teleop {
             })
         });
         let Some(aim) = aim else { return };
-        let shaped = self.gaze.step(|| start, &aim, &self.map, dt);
+        let shaped = self.gaze.step(|| Shaped::still(start), &aim, &self.map, dt);
         self.wanted[head] = shaped.map(|s| {
             let look = s.pose.rotation.rotate(local);
             Target::LookAt {

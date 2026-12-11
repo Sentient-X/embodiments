@@ -230,6 +230,16 @@ pub struct Shaped {
 }
 
 impl Shaped {
+    /// `pose`, standing still.
+    #[must_use]
+    pub const fn still(pose: Pose) -> Self {
+        Self {
+            pose,
+            velocity: [0.0; 3],
+            turning: [0.0; 3],
+        }
+    }
+
     /// Its pose `seconds` on along its motion (back for a negative time).
     #[must_use]
     pub fn at(&self, seconds: f64) -> Pose {
@@ -291,17 +301,19 @@ impl ToolShaper {
         })
     }
 
-    /// One tick of `dt` toward `aim`. `tool` is where the tool stands (the pose the solve would
-    /// reach with no target), read only when the shaper starts and when a free roll is held
-    /// again: while the roll was free the solve turned the tool about the axis as it liked (its
-    /// posture weight, 0.4 to 1.4 rad over a program's settle on the static upper body), so the
-    /// held roll is shaped from that roll, never from the one the shaper started with, which
-    /// pulled a held wrist back first (sx#4969). The shaped target; `None` only when its state
-    /// stopped being a number (it is then reset).
+    /// One tick of `dt` toward `aim`. `tool` is where the tool stands and how it moves (the
+    /// pose the solve would reach with no target, and the solve's last step's motion), read
+    /// only when the shaper starts (from rest, its motion unread) and when a free roll is held
+    /// again. While the roll was free the solve turned the tool about the axis as it liked (its
+    /// posture weight, up to 2 rad/s and 1.4 rad over a program's settle on the static upper
+    /// body), so the held roll is shaped from that roll, turning as fast as the solve turned
+    /// it: shaped from the roll it started with, a held wrist swung back first, and stopped
+    /// at once, it rang (sx#4969). The shaped target; `None` only when its state stopped being
+    /// a number (it is then reset).
     #[allow(clippy::too_many_lines)] // one tick: the target's motion, riding, catching, landing
     pub fn step(
         &mut self,
-        tool: impl FnOnce() -> Pose,
+        tool: impl FnOnce() -> Shaped,
         aim: &Aim,
         map: &ToolMap,
         dt: f64,
@@ -312,7 +324,7 @@ impl ToolShaper {
         let rho = map.rho;
         let mut tool = Some(tool);
         let state = self.state.get_or_insert_with(|| State {
-            pose: tool.take().map_or(aim.pose, |tool| tool()),
+            pose: tool.take().map_or(aim.pose, |tool| tool().pose),
             velocity: [0.0; 6],
             acceleration: [0.0; 6],
             last: None,
@@ -321,19 +333,6 @@ impl ToolShaper {
             riding: false,
             free: None,
         });
-        if aim.free_axis.is_none()
-            && let Some(axis) = state.free
-            && let Some(tool) = tool.take()
-        {
-            state.pose.rotation = rolled_as(state.pose.rotation, tool().rotation, axis);
-            // Nor is the target's own roll, free until now, a turn to ride: only its axis moved.
-            if let Some(last) = state.last.as_mut() {
-                last.rotation = rolled_as(last.rotation, aim.pose.rotation, axis);
-            }
-        }
-        state.free = aim
-            .free_axis
-            .map(|axis| aim.pose.rotation.conjugate().rotate(axis));
         // The metric is the map's; a state carried over a change of weight keeps its motion.
         if (state.rho - rho).abs() > 0.0 {
             for k in 3..6 {
@@ -342,6 +341,32 @@ impl ToolShaper {
             }
             state.rho = rho;
         }
+        if aim.free_axis.is_none()
+            && let Some(axis) = state.free
+            && let Some(tool) = tool.take()
+        {
+            let tool = tool();
+            state.pose.rotation = rolled_as(state.pose.rotation, tool.pose.rotation, axis);
+            // Its turn about the axis is the solve's, steady: the shaper brakes it from there.
+            let along = state.pose.rotation.rotate(axis);
+            let rate: f64 = (0..3).map(|k| tool.turning[k] * along[k]).sum();
+            for (six, to) in [
+                (&mut state.velocity, rho * rate),
+                (&mut state.acceleration, 0.0),
+            ] {
+                let now: f64 = (0..3).map(|k| six[k + 3] * along[k]).sum();
+                for k in 0..3 {
+                    six[k + 3] += (to - now) * along[k];
+                }
+            }
+            // Nor is the target's own roll, free until now, a turn to ride: only its axis moved.
+            if let Some(last) = state.last.as_mut() {
+                last.rotation = rolled_as(last.rotation, aim.pose.rotation, axis);
+            }
+        }
+        state.free = aim
+            .free_axis
+            .map(|axis| aim.pose.rotation.conjugate().rotate(axis));
         let target = aim.pose;
         let mut error: Six = [0.0; 6];
         let turn = matrix_rotation_vector(&mat_mul(
@@ -785,7 +810,8 @@ mod tests {
         let m = map();
         let mut out = Vec::new();
         for tick in 0..ticks {
-            let stepped = aim(tick).and_then(|aim| shaper.step(|| at(0.0), &aim, &m, DT));
+            let stepped =
+                aim(tick).and_then(|aim| shaper.step(|| Shaped::still(at(0.0)), &aim, &m, DT));
             let s = shaper.state.map_or([0.0; 3], |s| {
                 [s.pose.translation_m[0], s.velocity[0], s.acceleration[0]]
             });
@@ -854,7 +880,7 @@ mod tests {
         for _ in 0..300 {
             let s = shaper
                 .step(
-                    || at(0.0),
+                    || Shaped::still(at(0.0)),
                     &Aim {
                         pose: goal,
                         motion: None,
@@ -929,7 +955,7 @@ mod tests {
         let mut before = 0.0;
         for _ in 0..400 {
             shaper.step(
-                || at(0.0),
+                || Shaped::still(at(0.0)),
                 &Aim {
                     pose: Pose {
                         translation_m: [0.0; 3],

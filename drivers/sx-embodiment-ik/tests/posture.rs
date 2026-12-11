@@ -359,11 +359,22 @@ fn a_free_roll_on_a_limb_with_no_approach_axis_is_refused() {
     );
 }
 
-/// A free roll the solve turned (its posture weight, as a program's settle does) and then held
-/// where the solve has it: the wrist stays there, never pulled back to the roll the hand started
-/// with first (sx#4969: the held roll was shaped from the start, and the wrist swung back).
-#[test]
-fn a_free_roll_held_where_the_solve_turned_it_stays_there() {
+/// What holding a free roll did: how far the solve turned the wrist while free and how fast it
+/// turned at the hold, then the most the tool turned from where it was held, where it ended,
+/// how far its point went, and the wrist roll's peak jerk before and after the hold.
+struct Held {
+    turned: f64,
+    rate: f64,
+    swung: f64,
+    ended: f64,
+    off: f64,
+    jerk_free: f64,
+    jerk_held: f64,
+}
+
+/// The left hand's target held still with its roll free for `free_ticks`, the wrist off its
+/// posture's roll so the solve turns it, then held where the solve has the tool.
+fn hold_after(free_ticks: usize) -> Held {
     let mut teleop = teleop(ready());
     let names: Vec<String> = teleop
         .model()
@@ -381,7 +392,6 @@ fn a_free_roll_held_where_the_solve_turned_it_stays_there() {
         .zip(teleop.ik().rest())
         .map(|(name, rest)| pose.get(name).copied().unwrap_or(*rest))
         .collect();
-    // Off its posture's roll, so the free phase turns it.
     q[roll] += 0.8;
     let body = teleop.ik().body().clone();
     let left = body
@@ -409,45 +419,94 @@ fn a_free_roll_held_where_the_solve_turned_it_stays_there() {
         m_s: TOOL_SPEED,
         rad_s: f64::INFINITY,
     });
-    for step in 0..150 {
+    let mut rolls = vec![q[roll]];
+    for step in 0..free_ticks {
         let given = if step == 0 { &measured } else { &free };
         let answer = teleop
             .step(&q, given, &available, &targets, DT)
             .expect("step");
         q.copy_from_slice(&answer.q);
+        rolls.push(q[roll]);
     }
-    let turned = q[roll] - (pose["left_wrist_roll_joint"] + 0.8);
-    // Held where the solve now has it.
+    let turned = q[roll] - rolls[0];
+    let rate = (rolls[rolls.len() - 1] - rolls[rolls.len() - 2]) / DT;
     let held = tool(&q);
     targets.free_roll[0] = false;
     targets.tcp[0] = Some(held);
+    let angle = |a: Pose, b: Pose| {
+        let dot = QuaternionLayout::Xyzw
+            .write(a.rotation)
+            .iter()
+            .zip(QuaternionLayout::Xyzw.write(b.rotation))
+            .map(|(x, y)| x * y)
+            .sum::<f64>();
+        2.0 * dot.abs().min(1.0).acos()
+    };
     let (mut swung, mut off) = (0.0_f64, 0.0_f64);
     for _ in 0..150 {
         let answer = teleop
             .step(&q, &free, &available, &targets, DT)
             .expect("step");
         q.copy_from_slice(&answer.q);
+        rolls.push(q[roll]);
         let now = tool(&q);
-        let dot = QuaternionLayout::Xyzw
-            .write(now.rotation)
-            .iter()
-            .zip(QuaternionLayout::Xyzw.write(held.rotation))
-            .map(|(a, b)| a * b)
-            .sum::<f64>();
-        swung = swung.max(2.0 * dot.abs().min(1.0).acos());
-        let now = now.translation_m;
+        swung = swung.max(angle(now, held));
         off = off.max(
             (0..3)
-                .map(|k| (now[k] - start.translation_m[k]).powi(2))
+                .map(|k| (now.translation_m[k] - start.translation_m[k]).powi(2))
                 .sum::<f64>()
                 .sqrt(),
         );
     }
-    eprintln!(
-        "free: the wrist rolled {turned:.3} rad; held: the tool turned {swung:.4} rad, the tool point {:.2} mm off",
-        off * 1e3
-    );
-    assert!(turned.abs() > 0.1, "the free phase turned the roll");
-    assert!(swung < 0.02, "{swung:.4} rad");
-    assert!(off < 0.002, "{:.2} mm", off * 1e3);
+    let jerk: Vec<f64> = rolls
+        .windows(4)
+        .map(|w| ((w[3] - 3.0 * w[2] + 3.0 * w[1] - w[0]) / DT.powi(3)).abs())
+        .collect();
+    let split = free_ticks.saturating_sub(3);
+    Held {
+        turned,
+        rate,
+        swung,
+        ended: angle(tool(&q), held),
+        off,
+        jerk_free: jerk[..split].iter().copied().fold(0.0, f64::max),
+        jerk_held: jerk[split..].iter().copied().fold(0.0, f64::max),
+    }
+}
+
+/// A free roll the solve turned (its posture weight, as a program's settle does) and then held
+/// where the solve has it: the wrist stays there, never pulled back first to the roll the hand
+/// started with (sx#4969: the held roll was shaped from the start, and the wrist swung back
+/// about 1.5 rad). Held while it still turns, it is braked from the solve's own turn, within
+/// the wrist's jerk cap.
+#[test]
+fn a_free_roll_held_where_the_solve_turned_it_stays_there() {
+    for (ticks, swing) in [(150, 0.02), (12, 0.1)] {
+        let held = hold_after(ticks);
+        eprintln!(
+            "{ticks} ticks free: the wrist rolled {:.3} rad, {:.2} rad/s at the hold; held, the \
+             tool turned up to {:.4} rad and ended {:.4} rad from it, its point {:.2} mm off; \
+             wrist roll jerk {:.0} free, {:.0} held",
+            held.turned,
+            held.rate,
+            held.swung,
+            held.ended,
+            held.off * 1e3,
+            held.jerk_free,
+            held.jerk_held
+        );
+        // The solve turned the roll while it was free, and still turned it at the hold.
+        assert!(held.turned.abs() > 0.03, "{:.3} rad", held.turned);
+        assert!(
+            ticks > 100 || held.rate.abs() > 0.2,
+            "{:.2} rad/s",
+            held.rate
+        );
+        assert!(held.swung < swing, "{:.4} rad", held.swung);
+        assert!(held.ended < 0.01, "{:.4} rad", held.ended);
+        assert!(held.off < 0.002, "{:.2} mm", held.off * 1e3);
+        // Within the wrist's jerk cap (its speed cap over the ramp squared, 377 rad/s^3): braked
+        // from rest instead of from the solve's turn, 820 at 0.49 rad/s.
+        assert!(held.jerk_held <= 3.77 / 0.01, "{:.0}", held.jerk_held);
+    }
 }
