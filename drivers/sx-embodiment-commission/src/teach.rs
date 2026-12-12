@@ -1,6 +1,8 @@
 //! Local hand guidance and governed replay. All hardware access stays on the caller's
 //! control thread; terminal input and episode storage are separate consumers.
 
+pub mod policy;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
@@ -53,6 +55,7 @@ pub enum Mode {
     Approach,
     ReadyReplay,
     Replay,
+    Policy,
     Paused,
     Fault,
     Released,
@@ -756,13 +759,70 @@ impl<C: ActuatorChain> Controller<C> {
         self.mode = Mode::Fault;
     }
 
+    fn bind_policy(&mut self) {
+        self.replay_frame = None;
+    }
+
+    fn policy_observed(&self, index: usize) -> Option<Instant> {
+        self.q_received[index]
+    }
+
+    fn policy_width(&self) -> usize {
+        self.selected.iter().filter(|selected| **selected).count()
+    }
+
+    fn policy_axis(&self, axis: &policy::Axis) -> Result<usize, String> {
+        let i = self
+            .governor
+            .axes()
+            .iter()
+            .position(|a| a.joint == axis.joint)
+            .ok_or_else(|| format!("unknown policy joint {}", axis.joint))?;
+        let range = self.governor.commandable()[i];
+        if !self.selected[i]
+            || self
+                .guidance
+                .as_ref()
+                .and_then(|g| g.profile.joint_settings(&axis.joint))
+                .is_none()
+            || !self.active.contains(&i)
+            || axis.range.lower >= axis.range.upper
+            || !range.admits(axis.range.lower)
+            || !range.admits(axis.range.upper)
+        {
+            return Err(format!(
+                "{} is outside configured hand guidance",
+                axis.joint
+            ));
+        }
+
+        Ok(i)
+    }
+
+    fn policy_ready(&self) -> bool {
+        self.teaching_ready() && !self.guidance.as_ref().is_some_and(|g| g.returning)
+    }
+
+    fn policy_stationary(&self) -> bool {
+        self.support_stationary()
+    }
+
+    fn policy_tick(&mut self, demand: &policy::Demand) -> Result<Snapshot, String> {
+        if !matches!(self.mode(), Mode::Hold | Mode::Policy)
+            || (self.mode() == Mode::Hold && !self.policy_ready())
+        {
+            return Err("policy requires settled, supported Hold".into());
+        }
+        self.advance(None, Some(demand))
+    }
+
     /// Execute one local tick. Any error latches a hold before returning.
     ///
     /// # Errors
     /// Bad/missing state, control deadline, unsafe command or motor response.
     pub fn tick(&mut self, action: Option<Action>) -> Result<Snapshot, String> {
         self.replay_frame = None;
-        let result = self.advance(action);
+        let result = self.advance(action, None);
         if let Err(reason) = &result {
             self.fault(reason);
         }
@@ -771,7 +831,11 @@ impl<C: ActuatorChain> Controller<C> {
 
     // Explicit transitions and their dispatch stay in one state-machine match.
     #[allow(clippy::too_many_lines)]
-    fn advance(&mut self, action: Option<Action>) -> Result<Snapshot, String> {
+    fn advance(
+        &mut self,
+        action: Option<Action>,
+        demand: Option<&policy::Demand>,
+    ) -> Result<Snapshot, String> {
         if self.mode == Mode::Released {
             return Ok(self.snapshot());
         }
@@ -907,6 +971,12 @@ impl<C: ActuatorChain> Controller<C> {
             self.settled_support.reset();
         }
         self.validate_pending()?;
+        if demand.is_some() && self.mode == Mode::Hold {
+            if !self.teaching_ready() || self.guidance.as_ref().is_some_and(|g| g.returning) {
+                return Err("lost settled support before first policy dispatch".into());
+            }
+            self.mode = Mode::Policy;
+        }
         if action == Some(Action::Stop) {
             return Err("operator Stop: teaching/replay ended".into());
         }
@@ -1087,7 +1157,7 @@ impl<C: ActuatorChain> Controller<C> {
                 // restart an earlier engagement ramp or block replay/gripper keys.
                 self.engagement_complete = true;
             }
-            Mode::Hold | Mode::Approach | Mode::ReadyReplay | Mode::Replay => {
+            Mode::Hold | Mode::Approach | Mode::ReadyReplay | Mode::Replay | Mode::Policy => {
                 let replay = if self.mode == Mode::Replay {
                     let started_at = self.playback_at.ok_or("missing replay start")?;
                     let since = started_at.elapsed().as_secs_f64();
@@ -1108,6 +1178,11 @@ impl<C: ActuatorChain> Controller<C> {
                     None
                 };
                 let done = replay.is_some_and(|(_, _, done)| done);
+                if self.mode == Mode::Policy {
+                    demand
+                        .ok_or("missing local policy target")?
+                        .apply(&self.q, &mut self.target)?;
+                }
                 let support_scale = self.scale_engagement_support();
                 let receipt = if let Some((started_at, elapsed_s, final_target)) = replay
                     && self.config.replay_rate.is_some()
@@ -1147,6 +1222,9 @@ impl<C: ActuatorChain> Controller<C> {
                 self.engagement_started.get_or_insert_with(Instant::now);
                 self.engagement_complete |= support_scale >= 1.0;
                 self.check_feedback(&receipt, false)?;
+                if let Some(policy) = demand {
+                    policy.check(&receipt.observed)?;
+                }
                 if self.mode == Mode::Hold && support_scale >= 1.0 {
                     self.accumulate_settled_support(&receipt);
                 } else {
