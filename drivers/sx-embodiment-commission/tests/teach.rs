@@ -2394,3 +2394,158 @@ fn guided_hand_motion_over_the_observed_speed_limit_faults() {
     assert!(reason.contains("observed speed limit"), "{reason}");
     assert_eq!(rig.controller.mode(), Mode::Fault);
 }
+
+mod policy {
+    use super::{Body, Duration, GuidanceCase, Instant, Mode, Rig, SELECTED};
+    use sx_embodiment_commission::teach::policy::{Axis, Operator, Phase, Sample, Session, Target};
+    use sx_embodiment_drivers::CommandRange;
+
+    fn rig() -> Rig {
+        Rig::configured_profile(
+            false,
+            false,
+            Vec::new(),
+            None,
+            [0., 1., 0.],
+            false,
+            &[],
+            Some(GuidanceCase::Distinct),
+            None,
+        )
+    }
+    fn axes() -> Vec<Axis> {
+        [SELECTED, "left_upper_arm_yaw_joint"]
+            .map(|joint| Axis {
+                joint: joint.into(),
+                range: CommandRange {
+                    lower: -0.15,
+                    upper: 0.35,
+                },
+                tracking: 0.05,
+            })
+            .into_iter()
+            .collect()
+    }
+    fn tick(
+        session: &mut Session<Body>,
+        operator: Option<Operator>,
+        target: Option<Target<'_>>,
+    ) -> Sample {
+        std::thread::sleep(Duration::from_millis(10));
+        session.tick(operator, target).expect("local policy tick")
+    }
+    fn start() -> (Session<Body>, Sample, [f64; 2]) {
+        let mut controller = rig().controller;
+        let initial = controller.tick(None).unwrap();
+        let mut bindings = axes();
+        let names = controller.joints();
+        for axis in &mut bindings {
+            let q = initial.position[names.iter().position(|n| *n == axis.joint).unwrap()];
+            axis.range = CommandRange {
+                lower: q - 0.02,
+                upper: q + 0.02,
+            };
+        }
+        let mut session = Session::new(controller, bindings).expect("bind");
+        let order = session.joints();
+        tick(&mut session, Some(Operator::Engage), None);
+        let begin = Instant::now();
+        loop {
+            assert!(begin.elapsed() < Duration::from_secs(4));
+            let s = tick(&mut session, Some(Operator::Start), None);
+            if s.phase == Phase::Waiting {
+                let q = [SELECTED, "left_upper_arm_yaw_joint"]
+                    .map(|name| s.snapshot.position[order.iter().position(|n| n == name).unwrap()]);
+                return (session, s, q);
+            }
+        }
+    }
+    #[test]
+    fn refuses_ambiguous_and_partial_bindings() {
+        let mut duplicate = axes();
+        duplicate[1].joint = SELECTED.to_owned();
+        assert!(Session::new(rig().controller, duplicate).is_err());
+        let mut missing = axes();
+        missing.pop();
+        assert!(Session::new(rig().controller, missing).is_err());
+    }
+
+    #[test]
+    fn takeover_preempts_a_bad_reply_and_invalidates_it_through_handback() {
+        let (mut session, first, q) = start();
+        let valid = Target {
+            ticket: first.ticket.unwrap(),
+            positions: &q,
+        };
+        let running = tick(&mut session, None, Some(valid));
+        assert_eq!(running.snapshot.mode, Mode::Policy);
+        let invalid = Target {
+            ticket: running.ticket.unwrap(),
+            positions: &[f64::NAN],
+        };
+        let handoff = tick(&mut session, Some(Operator::Toggle), Some(invalid));
+        assert_eq!(handoff.snapshot.mode, Mode::Hold);
+        assert!(handoff.ticket.is_none());
+        let start = Instant::now();
+        while tick(&mut session, None, Some(invalid)).phase != Phase::Teaching {
+            assert!(start.elapsed() < Duration::from_secs(3));
+        }
+        tick(&mut session, None, None);
+        assert_eq!(
+            tick(&mut session, Some(Operator::Toggle), None).phase,
+            Phase::Returning
+        );
+        while tick(&mut session, None, Some(invalid)).phase != Phase::Waiting {
+            assert!(start.elapsed() < Duration::from_secs(6));
+        }
+        let handback = tick(&mut session, None, Some(invalid));
+        assert_eq!(handback.phase, Phase::Waiting);
+        let fresh = Target {
+            ticket: handback.ticket.unwrap(),
+            positions: &q,
+        };
+        assert_eq!(tick(&mut session, None, Some(fresh)).phase, Phase::Running);
+        assert_eq!(
+            tick(&mut session, Some(Operator::Stop), Some(fresh)).phase,
+            Phase::Stopped
+        );
+        assert_eq!(
+            tick(&mut session, Some(Operator::Start), Some(fresh))
+                .snapshot
+                .mode,
+            Mode::Fault
+        );
+    }
+
+    #[test]
+    fn repeated_ticket_latches_hold() {
+        let (mut session, s, q) = start();
+        let goal = Target {
+            ticket: s.ticket.unwrap(),
+            positions: &q,
+        };
+        tick(&mut session, None, Some(goal));
+        assert!(session.tick(None, Some(goal)).is_err());
+        assert_eq!(tick(&mut session, None, None).snapshot.mode, Mode::Fault);
+    }
+
+    #[test]
+    fn expiry_precedes_renewal_even_when_a_new_reply_is_available() {
+        let (mut session, s, q) = start();
+        let first = Target {
+            ticket: s.ticket.unwrap(),
+            positions: &q,
+        };
+        let active = tick(&mut session, None, Some(first));
+        std::thread::sleep(Duration::from_millis(51));
+        let fresh = Target {
+            ticket: active.ticket.unwrap(),
+            positions: &q,
+        };
+        match session.tick(None, Some(fresh)) {
+            Err(error) => assert!(error.contains("expired before renewal")),
+            Ok(_) => panic!("expired target replaced"),
+        }
+        assert_eq!(tick(&mut session, None, None).snapshot.mode, Mode::Fault);
+    }
+}

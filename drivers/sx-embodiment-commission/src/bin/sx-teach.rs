@@ -640,6 +640,7 @@ fn status_json(
         Mode::Approach => "approach",
         Mode::ReadyReplay => "ready_replay",
         Mode::Replay => "replay",
+        Mode::Policy => "policy",
         Mode::Paused => "paused",
         Mode::Fault => "fault",
         Mode::Released => "released",
