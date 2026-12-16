@@ -568,3 +568,30 @@ fn an_absolute_encoder_is_read_as_is_and_noise_is_refused() {
     assert_eq!(refused.law, EncoderLaw::Refused);
     assert!(refused.reads.is_none());
 }
+
+/// The complete solved spool is part of the version contract. Compare every byte,
+/// including frame stamps, sensor labels, confidence and the chosen zero.
+#[test]
+fn replay_is_stable_at_the_declared_solver_version() {
+    use sx_jaw::solve::{Reference, SOLVER_VERSION, solve};
+
+    let (times, frames) = camera();
+    let stop = closed_stop_reference(&layout(), frames, 0.0).expect("the rendered sweep closes");
+    let solved = solve(
+        times,
+        frames,
+        None,
+        Reference::Markers(&stop),
+        (0.0, 0.7),
+        &model(),
+    )
+    .expect("the rendered jaw solves");
+    // FNV-1a is a stable test fingerprint, independent of platform hashers.
+    let fingerprint = solved
+        .rows
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+        });
+    assert_eq!((SOLVER_VERSION, fingerprint), (4, 2_511_840_967_927_313_310));
+}
