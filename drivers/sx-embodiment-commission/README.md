@@ -435,6 +435,24 @@ Guidance bytes are part of the recording configuration identity. Recordings made
 before this profile was enabled require the old invocation without `--guidance`;
 do not rewrite episode headers to force them through a changed configuration.
 
+### Local allisa-b601-d405 shoulder replacement
+
+Run the renderer from the `sx` workspace with its pinned Python dependencies.
+Supply the parent collector assignment, its local opener registry and the
+captured left-arm calibration. Choose a fresh output directory.
+
+```bash
+uv run --no-sync python /path/to/embodiments/tools/render_allisa_b601_d405_j2.py \
+  "$assignment" "$registry" "$capture" "$output"
+```
+
+The generated body and opener use `allisa-b601-d405`. The renderer accepts the
+legacy `allisa-b601` name and recomputes the assignment's content identity and
+references. Register the new opener alongside its parent and check the new
+assignment with offline Teach configuration parsing. The replacement uses CAN
+TX `0x03`, RX `0x23`, and a straight-down raw reference of −1.318188754 rad.
+Verify the physical datum, direction and scaling before powered use.
+
 ### Local policy targets in Teach
 
 The library's `teach::policy::Session` owns a disarmed `Controller`. Bind all
