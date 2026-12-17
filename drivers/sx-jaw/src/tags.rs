@@ -737,6 +737,18 @@ pub struct JawReading {
 
 /// The joint angle one frame shows, or `None` when no marker (or no agreeing pair) is seen.
 pub fn read_frame(reference: &JawReference, frame: &Frame) -> Option<JawReading> {
+    measure_frame(reference, frame).filter(JawReading::usable)
+}
+
+impl JawReading {
+    pub(crate) fn usable(&self) -> bool {
+        self.tags == 1 || self.mirror_disagreement_rad <= MAX_MIRROR_DISAGREEMENT_RAD
+    }
+}
+
+// Capture both measurements before deciding whether their average is usable.
+// Disagreeing fingers still contribute to the take's mirror check.
+pub(crate) fn measure_frame(reference: &JawReference, frame: &Frame) -> Option<JawReading> {
     let angles: Vec<f64> = reference
         .markers()
         .iter()
@@ -751,7 +763,7 @@ pub fn read_frame(reference: &JawReference, frame: &Frame) -> Option<JawReading>
         }),
         [a, b, ..] => {
             let disagreement = (a - b).abs();
-            (disagreement <= MAX_MIRROR_DISAGREEMENT_RAD).then_some(JawReading {
+            Some(JawReading {
                 angle_rad: (a + b) / 2.0,
                 tags: 2,
                 mirror_disagreement_rad: disagreement,

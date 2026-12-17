@@ -568,3 +568,41 @@ fn an_absolute_encoder_is_read_as_is_and_noise_is_refused() {
     assert_eq!(refused.law, EncoderLaw::Refused);
     assert!(refused.reads.is_none());
 }
+
+#[test]
+fn rejected_pairs_still_count_towards_the_mirror_check() {
+    use sx_jaw::solve::{Reference, Refusal, solve};
+    use sx_jaw::tags::{MAX_MIRROR_DISAGREEMENT_RAD, read_frame};
+
+    let good = sighted(0.2, None);
+    let mut apart = sighted(0.2, Some(0));
+    apart.extend(sighted(0.5, Some(1)));
+    assert_eq!(apart.len(), 2);
+    assert!(read_frame(reference(), &apart).is_none());
+    let times: Vec<_> = (0..100).map(|i| i * FRAME_NS).collect();
+    let evaluate = |frames: &[Frame]| {
+        solve(
+            &times,
+            frames,
+            None,
+            Reference::Markers(reference()),
+            (0.0, 0.6),
+            &model(),
+        )
+    };
+    let mut frames = vec![good; times.len()];
+    frames[0] = Frame::new();
+    frames[1] = sighted(0.2, Some(0));
+    frames[2] = apart.clone();
+    let tags = tag_reads(reference(), &times, &frames, &model()).unwrap();
+    assert!(tags.mirror_rad[0].is_nan() && tags.mirror_rad[1].is_nan());
+    assert!(tags.seen(1));
+    assert!(!tags.seen(2));
+    assert!(tags.mirror_rad[2] > MAX_MIRROR_DISAGREEMENT_RAD);
+    assert!(evaluate(&frames).is_ok());
+    frames[2..32].fill(apart);
+    assert!(matches!(
+        evaluate(&frames),
+        Err((Refusal::MirrorDisagreement, _))
+    ));
+}

@@ -16,7 +16,7 @@
 use crate::geometry::{
     Mat3, interp, interp_ns, least_squares_line, median, percentile, ptp, search_sorted,
 };
-use crate::tags::{Frame, JawReference, consistent_frames, pose_of, read_frame};
+use crate::tags::{Frame, JawReference, consistent_frames, measure_frame, pose_of};
 
 pub const STUDENT_NU: f64 = 1.0;
 pub const REWEIGHT_SCALES: [f64; 7] = [16.0, 8.0, 4.0, 2.0, 1.0, 1.0, 1.0];
@@ -207,9 +207,13 @@ pub fn tag_reads(
     let mut std = vec![f64::NAN; n];
     let mut mirror = vec![f64::NAN; n];
     for (i, frame) in frames.iter().enumerate() {
-        let Some(reading) = read_frame(reference, frame) else {
+        let Some(reading) = measure_frame(reference, frame) else {
             continue;
         };
+        mirror[i] = reading.mirror_disagreement_rad;
+        if !reading.usable() {
+            continue;
+        }
         let used: Vec<f64> = reference
             .layout
             .ids()
@@ -224,7 +228,6 @@ pub fn tag_reads(
         let mean = used.iter().sum::<f64>() / used.len() as f64;
         angle[i] = reading.angle_rad;
         std[i] = base * (mean / model.reprojection_px).max(1.0);
-        mirror[i] = reading.mirror_disagreement_rad;
     }
     TagReads::new(t_ns.to_vec(), angle, std, mirror)
 }
