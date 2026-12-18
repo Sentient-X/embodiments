@@ -434,3 +434,29 @@ Python controller, including motor signs, payload, gravity scales and caps.
 Guidance bytes are part of the recording configuration identity. Recordings made
 before this profile was enabled require the old invocation without `--guidance`;
 do not rewrite episode headers to force them through a changed configuration.
+
+### Local policy targets in Teach
+
+The library's `teach::policy::Session` owns a disarmed `Controller`. Bind all
+selected axes once in actor order. The caller supplies the intersection of
+verified assignment and guidance ranges plus a tracking bound in each joint's
+own units. The controller also checks selection, profile coverage and native
+commandability. The Spark assignment has a modified pair of jaws and additional
+hand-guidance constraints. The standard controller still rejects selected
+grippers. Keep its existing arm-only restriction.
+
+Run one native tick at a time. Keep inference, recording and display outside
+the motor thread. The local operator owns engagement, policy start, takeover,
+hand-back, stop and release. The model returns positions only. Retain each
+ticket with its observation and discard it on takeover. The oldest selected
+reading starts a 50 ms deadline. A reference cannot be kept alive by attaching
+a later ticket. A missed deadline is terminal, including when a new reply is
+already waiting. Test continuous timing separately before using any given
+actor rate.
+
+Takeover holds the measured pose before entering Teach at settled support.
+Return requires still feedback and completion of the support blend before a
+new policy observation is issued. After any error continue servicing the
+native fault hold. Never infer torque release from a closed application.
+The default terminal key bindings and standalone binary remain unchanged.
+No hardware launcher or automatic activation is included.
