@@ -593,5 +593,8 @@ fn replay_is_stable_at_the_declared_solver_version() {
         .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
         });
-    assert_eq!((SOLVER_VERSION, fingerprint), (4, 2_511_840_967_927_313_310));
+    assert_eq!(
+        (SOLVER_VERSION, fingerprint),
+        (4, 2_511_840_967_927_313_310)
+    );
 }
