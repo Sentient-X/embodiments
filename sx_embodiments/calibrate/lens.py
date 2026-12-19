@@ -9,6 +9,7 @@ thousands of corners per step.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import cv2
@@ -16,6 +17,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..calibration import DISTORTION_COEFFICIENTS, CameraUnitCalibration
+from ..fisheye import incidence_angle
 from ..parts import CameraOptics
 from . import _rigid
 from .targets import CalibrationSolveError, Detection, Target
@@ -83,14 +85,22 @@ class Lens:
     def normalized(self, pixels: NDArray[np.float64]) -> NDArray[np.float64]:
         """Pixels to ideal (undistorted, unit-focal) image coordinates."""
         observed = pixels.reshape(-1, 1, 2)
-        if self.model == "none":
+        if self.model == "none" or self.fisheye:
             homogeneous = np.column_stack((pixels.reshape(-1, 2), np.ones(observed.shape[0])))
             ideal = (np.linalg.inv(self.k) @ homogeneous.T).T
-            return ideal[:, :2] / ideal[:, 2:3]
-        if self.fisheye:
-            out = cv2.fisheye.undistortPoints(observed, self.k, self.coefficients.reshape(-1, 1))
-        else:
-            out = cv2.undistortPoints(observed, self.k, self.coefficients.reshape(-1, 1))
+            xy = ideal[:, :2] / ideal[:, 2:3]
+            if self.fisheye:
+                # PnP requires front-facing ideal coordinates. Reject rays
+                # with no such inverse instead of clipping at the horizon.
+                for point in xy:
+                    radius = math.hypot(float(point[0]), float(point[1]))
+                    theta = incidence_angle(self.coefficients, radius)
+                    if theta is None or theta >= math.pi / 2:
+                        raise CalibrationSolveError("target pixel has no front-facing inverse")
+                    if radius:
+                        point *= math.tan(theta) / radius
+            return np.asarray(xy, dtype=np.float64)
+        out = cv2.undistortPoints(observed, self.k, self.coefficients.reshape(-1, 1))
         return np.asarray(out, dtype=np.float64).reshape(-1, 2)
 
     def target_pose(self, detection: Detection, target: Target) -> _rigid.Matrix:

@@ -106,7 +106,8 @@ _MIMIC_URDF = b"""<robot name="mimic">
   <joint name="lead" type="revolute"><parent link="base"/><child link="a"/>
     <origin xyz="0 0 0.1"/><axis xyz="0 0 1"/></joint>
   <joint name="first" type="prismatic"><parent link="a"/><child link="b"/>
-    <origin xyz="0.2 0 0"/><axis xyz="1 0 0"/><mimic joint="lead" multiplier="2" offset="0.1"/></joint>
+    <origin xyz="0.2 0 0"/><axis xyz="1 0 0"/>
+    <mimic joint="lead" multiplier="2" offset="0.1"/></joint>
   <joint name="second" type="prismatic"><parent link="b"/><child link="c"/>
     <axis xyz="0 1 0"/><mimic joint="first" multiplier="-0.5" offset="0.3"/></joint>
 </robot>"""
@@ -138,11 +139,11 @@ def test_every_registered_camera_view_renders_its_chain() -> None:
 def test_an_inertial_sensor_is_listed_with_its_axes_unit_and_mount() -> None:
     from sx_embodiments import development_embodiments
     from sx_embodiments.calibration import UnitSerial
-    from sx_embodiments.instance import RobotInstance, Slot, SlotKind
+    from sx_embodiments.instance import RobotConfiguration, Slot, SlotKind
     from sx_embodiments.known.static_upper_body import STATIC_UPPER_BODY_RIG
 
     body = development_embodiments["sentient-static-upper-body"]
-    instance = RobotInstance.of(
+    instance = RobotConfiguration.of(
         body.id, {Slot(SlotKind.COMPONENT, "head_imu"): UnitSerial("30371653")}, ()
     )
     plan = media_document(body, resolve(body, instance, ()), STATIC_UPPER_BODY_RIG)

@@ -346,10 +346,30 @@ and never driven (`tests/test_tool_points.py`; the bench procedure is the `robot
 front its geometry agrees with (two tools part along its left; a camera not on a tool looks
 ahead, upright), every camera to be a `view` on an `RDF` frame and every tool a `tool` frame.
 
-A `RobotInstance` (`sx_embodiments.instance`, `sx.robot-instance/v1`) is one physical robot:
-a content-addressed body, the serial unit in each of its slots (each non-camera component,
-each directly driven joint, each encoder-read joint, each declared camera) and the
-calibrations selected for those units. `resolve(body, instance, calibrations)` binds them,
+A `RobotInstance` is one labelled physical asset. Commission its UUID once and read it back
+when its body, gripper, camera, compute host or measurements change. A `RobotConfiguration`
+places serials into an immutable body and selects exact calibration documents. Fleet keeps
+the binding and the configuration in every named directory. Two robots may share a
+configuration. Historical `sx.robot-instance/v1` bytes still identify the driver configuration.
+There is no way to infer a physical identity from them.
+
+```python
+from sx_embodiments.instance import RobotInstance, RobotConfiguration, resolve
+
+robot = RobotInstance.commission()
+configuration = RobotConfiguration.of(body.id, placements, measurements)
+resolved = resolve(body, configuration, measurements)
+binding = robot.binding(resolved.instance)
+assert RobotInstance.from_binding(binding, configuration) == robot
+```
+
+The registry owns placement, endpoint binding, camera resolution, rigid frames, dynamics
+checks and the hand-root pivot to TCP correction. A TCP point supplies translation alone.
+Only the caller with verified unit provenance can associate it with an encoder.
+`measurement_sources` compares input observations across serials. `measured_values`
+compares model values independently of the serial and time. Neither is a certificate.
+
+`resolve(body, configuration, measurements)` checks the selected records,
 refusing a unit in a slot the body lacks, a calibration of a unit the instance does not place,
 two calibrations of one slot, a frame that is not a link of the description, or a correction
 of another description; every slot left unmeasured resolves to the design, labelled nominal.
@@ -920,3 +940,17 @@ materialized visual meshes. The IK penalizes unallowed contacts near the boundar
 a larger tracking residual. Empty or incomplete collision geometry leaves the check
 unqualified. These endpoint checks do not measure swept volume, contact with the scene,
 force, balance or physical safety.
+
+### Fisheye calibration and tracking
+
+Install the calibrate extra for target detection and solving. The equidistant solver fits
+zero through four radial terms to the same detected views, with unused coefficients zero.
+It rejects folds before the farthest pixel and requires front-facing board observations.
+Among valid models the Bayesian information criterion penalizes extra radial terms.
+`sx_embodiments.fisheye.incidence_angle` returns no angle outside the connected branch.
+Full raster inversion does not imply every ray is front-facing or measured. Keep independent
+views out of the fit and validate the usable field on the installed unit.
+
+Install the render extra for `sx_embodiments.yubi_tracking`. Its surfaces and marker locations
+are design geometry. Use the sealed description of the recorded unit and retain provenance
+for the lens and controller correction. The package root does not load optional tracking code.

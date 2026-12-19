@@ -19,17 +19,22 @@ into these kinds, recording the sealed document as evidence.
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Final, Literal, NewType, cast
+from typing import TYPE_CHECKING, Final, Literal, NewType, cast
 
 from sx_contracts import Sha256Digest
 from sx_contracts.identity import JsonValue, content_digest
 
 from .errors import EmbodimentError
+from .fisheye import incidence_angle
+
+if TYPE_CHECKING:
+    from .parts import CameraOptics
 
 CALIBRATION_SCHEMA: Final = "sx.calibration/v1"
 
@@ -844,3 +849,84 @@ def _number_list(value: object, name: str) -> tuple[float, ...]:
 
 def _numbers(document: Mapping[str, object], name: str) -> tuple[float, ...]:
     return _number_list(document.get(name), name)
+
+
+def measurement_sources(calibration: Calibration) -> Sha256Digest | None:
+    """Group the same input observations across devices, ignoring wrapper file IDs."""
+    sources = sorted(
+        {
+            (item.kind.value, item.reference)
+            for item in calibration.measurement.evidence
+            if item.kind in (EvidenceKind.IMAGE, EvidenceKind.EPISODE)
+        }
+    )
+    if not sources:
+        return None
+    return content_digest(
+        {"sources": [{"kind": kind, "reference": value} for kind, value in sources]}
+    )
+
+
+def measured_values(calibration: Calibration) -> Sha256Digest:
+    """Fingerprint the numerical model and reference frames, independent of serial and time."""
+    values = calibration_to_dict(calibration)
+    for field in ("unit", "units", "measurement"):
+        values.pop(field, None)
+    return content_digest(values)
+
+
+def _optical_direction(
+    camera: CameraUnitCalibration | CameraOptics, x: float, y: float
+) -> tuple[float, float, float] | None:
+    d = camera.distortion_coefficients
+    if camera.distortion_model in ("equidistant", "kannala_brandt"):
+        # Invert only the connected central branch. Fisheyes can see behind z=0.
+        radius = math.hypot(x, y)
+        if radius == 0:
+            return 0.0, 0.0, 1.0
+        hi = incidence_angle(d, radius)
+        if hi is None:
+            return None
+        scale = math.sin(hi) / radius
+        return x * scale, y * scale, math.cos(hi)
+    u, v = x, y
+    if d:
+        k1, k2, p1, p2, k3, *rest = d
+        k4, k5, k6 = rest or (0.0, 0.0, 0.0)
+        for _ in range(64):
+            t = u * u + v * v
+            numerator = 1 + t * (k1 + t * (k2 + t * k3))
+            denominator = 1 + t * (k4 + t * (k5 + t * k6))
+            if min(numerator, denominator) <= 0 or not math.isfinite(numerator + denominator):
+                return None
+            radial = numerator / denominator
+            dx = 2 * p1 * u * v + p2 * (t + 2 * u * u)
+            dy = 2 * p2 * u * v + p1 * (t + 2 * v * v)
+            if math.hypot(u * radial + dx - x, v * radial + dy - y) < 1e-10:
+                break
+            u, v = (x - dx) / radial, (y - dy) / radial
+        else:
+            return None
+    length = math.hypot(u, v, 1)
+    return u / length, v / length, 1 / length
+
+
+def optical_rays(camera: CameraUnitCalibration | CameraOptics) -> tuple[float, ...]:
+    """Clockwise unit rays in optical RDF from the top-left pixel center.
+
+    Return no outline if any edge cannot be inverted. Never silently replace a
+    measured lens with an ideal pinhole.
+    """
+    fx, skew, cx, _, fy, cy, *_ = camera.image_from_camera
+    w, h = camera.width - 1, camera.height - 1
+    corners = ((0, 0), (w, 0), (w, h), (0, h), (0, 0))
+    result: list[float] = []
+    for (u, v), (end_u, end_v) in itertools.pairwise(corners):
+        for i in range(16):
+            y = (v + (end_v - v) * i / 16 - cy) / fy
+            x = (u + (end_u - u) * i / 16 - cx - skew * y) / fx
+            direction = _optical_direction(camera, x, y)
+            if direction is None or not all(math.isfinite(n) for n in direction):
+                return ()
+            result.extend(direction)
+    return tuple(result)

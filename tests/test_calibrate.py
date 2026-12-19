@@ -43,7 +43,7 @@ from sx_embodiments.calibration import (
     calibration_from_dict,
     calibration_to_dict,
 )
-from sx_embodiments.instance import InstanceError, RobotInstance, Slot, SlotKind, resolve
+from sx_embodiments.instance import InstanceError, RobotConfiguration, Slot, SlotKind, resolve
 from sx_embodiments.kinematics import Kinematics
 
 AT = datetime(2026, 10, 17, 9, 0, tzinfo=UTC)
@@ -315,8 +315,8 @@ HUMANOID = embodiments["sentient-humanoid-upper-body"]
 HEAD = Slot(SlotKind.CAMERA, "head")
 
 
-def _instance(*calibrations: Calibration) -> RobotInstance:
-    return RobotInstance.of(HUMANOID.id, {HEAD: UnitSerial("d435-0042")}, calibrations)
+def _instance(*calibrations: Calibration) -> RobotConfiguration:
+    return RobotConfiguration.of(HUMANOID.id, {HEAD: UnitSerial("d435-0042")}, calibrations)
 
 
 def test_the_humanoid_head_camera_rides_its_head() -> None:
@@ -389,7 +389,7 @@ def test_the_humanoid_head_cameras_intrinsics_are_its_units() -> None:
 
 def test_a_camera_slot_without_a_unit_or_a_body_without_the_camera_is_refused() -> None:
     views = _board_views(PINHOLE, CHECKERBOARD, 20, seed=8)
-    empty = RobotInstance.of(HUMANOID.id, {}, ())
+    empty = RobotConfiguration.of(HUMANOID.id, {}, ())
     with pytest.raises(InstanceError, match="no unit in camera slot"):
         measure_intrinsics(HUMANOID, empty, "head", CHECKERBOARD, views, measured_at=AT)
     with pytest.raises(InstanceError, match="declares no camera"):
@@ -433,3 +433,45 @@ def test_views_turning_about_one_axis_only_are_refused() -> None:
     assert len(views) == 4
     with pytest.raises(CalibrationSolveError, match="about one axis"):
         solve_mounts(CHARUCO, (CameraViews("wrist", CHARUCO_LENS, views),))
+
+
+def test_fisheye_inverse_never_steps_over_a_narrow_fold() -> None:
+    from sx_embodiments.fisheye import branch_end, distorted_radius, incidence_angle
+
+    # The two stationary points are closer than a 2048-step scan of [0, pi].
+    a, b = 1.0001**2, 1.0002**2
+    d = (-(1 / a + 1 / b) / 3, 1 / (a * b) / 5, 0.0, 0.0)
+    assert branch_end(d) == pytest.approx(math.sqrt(a))
+    assert incidence_angle(d, distorted_radius(d, math.sqrt(a)) + 1e-7) is None
+    assert incidence_angle(d, distorted_radius(d, 0.7)) == pytest.approx(0.7)
+    assert incidence_angle((0.0,) * 4, 2.0) == pytest.approx(2.0)
+    assert incidence_angle((0.0,) * 4, math.pi) is None
+
+
+def test_folded_outer_field_is_refit_from_the_same_target_views() -> None:
+    from sx_embodiments.calibration import optical_rays
+
+    # A compact set of observations can be explained by a folding polynomial.
+    # Refit the observations at lower order instead of editing coefficients.
+    truth = Lens(1280, 800, FISHEYE.k, "equidistant", np.array([0.0, 0.0, 0.0, -0.04]))
+    views = _board_views(truth, CHECKERBOARD, 24, seed=3, noise_px=0.0)
+    fit = solve_intrinsics(
+        CHECKERBOARD,
+        views,
+        width=1280,
+        height=800,
+        model=truth.model,
+        unit=UnitSerial("camera"),
+        measured_at=AT,
+    )
+    assert optical_rays(fit.calibration)
+    assert fit.calibration.distortion_coefficients[-1] == 0
+    assert len(fit.kept) == 24
+    assert len(fit.calibration.measurement.evidence) == 24
+
+
+def test_wide_lens_can_render_rear_rays_but_never_use_them_for_pnp() -> None:
+    p = np.array([[1.0, -0.3, 0.09], [0.0, 0.0, 1.0]])
+    assert FISHEYE.normalized(FISHEYE.project(p)) == pytest.approx(p[:, :2] / p[:, 2:])
+    with pytest.raises(CalibrationSolveError, match="front-facing"):
+        FISHEYE.normalized(np.array([[0.0, 0.0]]))

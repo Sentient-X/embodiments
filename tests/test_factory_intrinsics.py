@@ -16,7 +16,7 @@ from sx_embodiments.calibration import (
 )
 from sx_embodiments.composition import compose_build
 from sx_embodiments.factory_intrinsics import factory_calibration
-from sx_embodiments.instance import RobotInstance, resolve
+from sx_embodiments.instance import RobotConfiguration, resolve
 from sx_embodiments.known.humanoid import (
     HEAD_INFRARED_RIG,
     SENTIENT_HUMANOID_UPPER_BODY_INFRARED_BUILD,
@@ -97,7 +97,7 @@ def test_the_head_infrared_pair_is_one_track_of_two_infrared_imagers() -> None:
         "head_left": CameraModality.INFRARED,
         "head_right": CameraModality.INFRARED,
     }
-    instance = RobotInstance.of(body.id, {}, ())
+    instance = RobotConfiguration.of(body.id, {}, ())
     plan = media_document(body, resolve(body, instance, ()), HEAD_INFRARED_RIG)
     tracks = cast("list[dict[str, object]]", plan["tracks"])
     assert len(tracks) == 1
