@@ -171,7 +171,7 @@ named in the commissioning's `out_of_service`, never skipped in a tool.
 | Binary | For | Through the layer? |
 |---|---|---|
 | `sx-commission probe` / `commission` / `calibrate` | find bridges and ids read-only, write `commissioning.json` and calibrations, calibrate a Feetech bus | yes (vendor scan modules behind read-only ports; `calibrate` writes only under `--move`) |
-| `sx-jog` | supervised relative jog and sequences of any body, `--exclude` joints for one run, `--log` every tick (target, the governor's slewed command, observed, each motor's q/dq/tau/temperatures/state) | yes: `open_with` + `Governor`; the log is written on its own thread from fixed-size records |
+| `sx-jog` | supervised relative jog and sequences of any body, `--exclude` joints for one run, gravity feed-forward from the body's description under `--urdf`, `--log` every tick (target, the governor's slewed command, observed, each motor's q/dq/tau/temperatures/state) | yes: `open_with` + `Governor`; the log is written on its own thread from fixed-size records |
 | `sx-record` | record every joint, read-only, while a person moves the body by hand; the live twin tails it | yes: `observe`, each bus on its own thread, one JSON line per poll in joint coordinates |
 | `sx-can-bench` (`sx-zlg-usbcanfd`) | ZLG USBCANFD link throughput and latency | transport bench, below the layer by design |
 | `sx-imu-still` (`sx-stereolabs-sensors`) | ZED IMU stillness check | sensor bench, no actuators |
@@ -194,8 +194,25 @@ sx-jog --drive <drive.json> --commissioning <commissioning.json>
        [--calibration <port>=<lerobot.json>]... [--allow-provisional <port>]...
        [--exclude <joint,...>] [--speed 0.2] [--log <ticks.jsonl>]
        [--at-end home|start|release]
+       [--urdf <body.urdf> [--dynamics <dynamics.json> | --guidance <guidance.json>]
+        [--held <joint>=<rad>]... [--feedforward-ramp-s 2]]
        (--joint <joint> --delta-deg <deg> [--hold-seconds <s>] | --sequence <joint:deg|pause:s,...>)
 ```
+
+`--urdf` adds gravity feed-forward (`gravity::GravitySupport`): every command carries the torque
+the description says holds the commanded pose still, so a loaded joint reaches its target instead
+of resting short of it by its sag, and follows a sub-degree step. Give the body's `--dynamics`
+(`sx.calibration/v1`, kind `dynamics`, keyed to that description) with it: the description's own
+masses hold only part of the load. A body taught with a hand-guidance profile gives that instead
+as `--guidance` (`sx.guidance/v1`, bound to the description and the drive): the same gravity
+model `sx-teach` supports it with. A joint the run does not drive that the torques depend on (one in
+`--exclude` or out of service, a finger the chain does not carry) is refused by name until its
+measured, mechanically fixed angle is given as `--held`, which is then used for the whole run: the
+commanded vector carries only a placeholder for such a joint. A `--held` for a driven joint, an
+axis driven under torque that the model does not name and a ramp under 0.5 s are refused. The run prints the torque each joint is held with where the
+body rests beside its bound (0.8 of the actuator's rated continuous torque, less over-rail), ramps
+it in over `--feedforward-ramp-s` before the first move, carries it through the return, and the
+stop at the end keeps holding it. A torque past its bound is clamped: that joint sags as before.
 
 When the moves are done the body ends as `--at-end` says (`sx_embodiment_drivers::AtEnd`,
 `Governor::end`). `home`, the default, returns every joint to its registry home
