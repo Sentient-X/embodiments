@@ -116,8 +116,32 @@ fn flags<'a>(args: &[&'a str]) -> Result<Flags<'a>, String> {
 fn solve(flags: Flags) -> Result<(), String> {
     let board = flags.board.ok_or(USAGE)?;
     let mut named = flags.cameras;
+    let stated: Vec<String> = named.iter().map(|(name, _)| name.clone()).collect();
     if let Some(robot) = flags.robot {
-        named.extend(declared(robot)?);
+        // A frame given here stands in for the plan's; the plan may list a camera per track.
+        for (camera, frame) in declared(robot)? {
+            if !named.iter().any(|(name, _)| name == &camera) {
+                named.push((camera, frame));
+            }
+        }
+    }
+    for (at, (camera, frame)) in named.iter().enumerate() {
+        if let Some((_, other)) = named[..at].iter().find(|(name, _)| name == camera) {
+            return Err(format!(
+                "--camera {camera}: given as {other} and as {frame}"
+            ));
+        }
+    }
+    // The plan's frame is the link a camera is mounted on, which need not be its optical
+    // frame (z out of the lens): a mount is held only where the frame was stated.
+    if let Some(camera) = flags
+        .trusted
+        .iter()
+        .find(|camera| !stated.iter().any(|name| name == *camera))
+    {
+        return Err(format!(
+            "--trust {camera}: state its optical frame with --camera {camera}=<frame>"
+        ));
     }
     let urdf = flags
         .urdf
@@ -126,13 +150,6 @@ fn solve(flags: Flags) -> Result<(), String> {
         .ok_or(USAGE)?;
     if named.is_empty() || flags.captures.is_empty() {
         return Err(USAGE.into());
-    }
-    if let Some(unknown) = flags
-        .trusted
-        .iter()
-        .find(|camera| !named.iter().any(|(name, _)| name == *camera))
-    {
-        return Err(format!("--trust {unknown}: not a camera of this robot"));
     }
     let tree =
         Tree::parse(&read(&urdf)?).map_err(|error| format!("{}: {error}", urdf.display()))?;
@@ -147,14 +164,13 @@ fn solve(flags: Flags) -> Result<(), String> {
         let capture = Capture::open(Path::new(directory))?;
         for (camera, optical) in &named {
             // A capture holds the cameras that were recording; another may hold the rest.
-            let Some(lens) = capture.lenses.get(camera) else {
+            let Some(lens) = capture.lens(camera)? else {
                 continue;
             };
             if !cameras.iter().any(|known| &known.camera == camera) {
                 cameras.push(Camera {
                     camera: camera.clone(),
                     optical: optical.clone(),
-                    lens: lens.clone(),
                     trusted: flags.trusted.contains(&camera.as_str()),
                 });
             }
@@ -167,6 +183,7 @@ fn solve(flags: Flags) -> Result<(), String> {
                     sightings.push(Sighting {
                         source: format!("{directory}:{}", view.index),
                         camera: camera.clone(),
+                        lens: lens.clone(),
                         position: view.position.clone(),
                         corners,
                         camera_from_board: solved.camera_from_target,

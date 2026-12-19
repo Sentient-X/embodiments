@@ -49,6 +49,10 @@ pub struct Sighting {
     /// The capture and view it came from, for the report.
     pub source: String,
     pub camera: String,
+    /// The lens this view was taken through: captures may differ in raster or intrinsics.
+    pub lens: Lens,
+    /// Every joint between the camera and the board, by name; one the body does not report
+    /// (a finger elsewhere on the body) may be absent and holds its zero.
     pub position: BTreeMap<String, f64>,
     pub corners: Vec<Corner>,
     pub camera_from_board: Pose,
@@ -60,7 +64,6 @@ pub struct Camera {
     pub camera: String,
     /// The camera's optical frame in the description.
     pub optical: String,
-    pub lens: Lens,
     /// Hold the description's mount instead of estimating it.
     pub trusted: bool,
 }
@@ -310,7 +313,6 @@ fn across(
 fn errors(
     target: &Target,
     carried: Result<Pose, String>,
-    seen: &Seen,
     sighting: &Sighting,
     mount: &Pose,
     link_from_board: &Pose,
@@ -326,7 +328,7 @@ fn errors(
         .map(|corner| {
             let at = target.board.corner(corner.id);
             let p = camera_from_board * Point3::new(at[0], at[1], at[2]);
-            seen.camera
+            sighting
                 .lens
                 .project([p.x, p.y, p.z])
                 .map_or(LOST, |q| [q[0] - corner.pixel[0], q[1] - corner.pixel[1]])
@@ -409,7 +411,7 @@ fn middle(poses: &[Pose]) -> Option<Pose> {
 }
 
 /// Why a joint between a camera and the board is not estimated, if it is not.
-fn why_left(joint: &str, board: &Mounting, seen: &[Seen]) -> Option<&'static str> {
+fn why_left(joint: &str, slides: bool, board: &Mounting, seen: &[Seen]) -> Option<&'static str> {
     if board.chain.last().is_some_and(|last| last == joint) {
         return Some(
             "turns the board's own link: the views cannot tell it from where the board sits",
@@ -426,17 +428,17 @@ fn why_left(joint: &str, board: &Mounting, seen: &[Seen]) -> Option<&'static str
             "turns the camera's own link: a camera on that link cannot tell it from its mount",
         );
     }
+    if slides {
+        return Some("slides: only turning joints are fitted");
+    }
     let angles = || {
         through
             .iter()
             .flat_map(|seen| seen.fit.iter())
-            .map(move |sighting| sighting.position.get(joint).copied())
+            .filter_map(move |sighting| sighting.position.get(joint).copied())
     };
-    if angles().any(|angle| angle.is_none()) {
-        return Some("not reported in every view");
-    }
-    let travel = angles().flatten().fold(f64::NEG_INFINITY, f64::max)
-        - angles().flatten().fold(f64::INFINITY, f64::min);
+    let travel =
+        angles().fold(f64::NEG_INFINITY, f64::max) - angles().fold(f64::INFINITY, f64::min);
     (travel < MIN_TRAVEL_RAD).then_some("did not move in the views")
 }
 
@@ -479,6 +481,17 @@ pub fn fit(
             .filter(|sighting| sighting.camera == camera.camera)
             .enumerate()
         {
+            // A joint between the camera and the board that a view lacks would be placed
+            // at zero and bend every other answer.
+            if let Some(joint) = between
+                .iter()
+                .find(|joint| !sighting.position.contains_key(*joint))
+            {
+                return Err(format!(
+                    "{} reports no {joint}, which lies between {} and the board",
+                    sighting.source, camera.camera
+                ));
+            }
             if index % HELD_OUT_EVERY == HELD_OUT_EVERY - 1 {
                 held.push(sighting);
             } else {
@@ -514,7 +527,14 @@ pub fn fit(
                 joint: joint.clone(),
                 correction_rad: 0.0,
                 deviation_rad: None,
-                left: why_left(joint, &board, &seen),
+                left: why_left(
+                    joint,
+                    tree.joints()
+                        .iter()
+                        .any(|axis| &axis.name == joint && axis.kind == JointType::Prismatic),
+                    &board,
+                    &seen,
+                ),
             });
         }
     }
@@ -596,14 +616,9 @@ pub fn fit(
                 let seen = &seen[*index];
                 for sighting in &seen.fit {
                     let carried = across(tree, &board, seen, sighting, &corrections);
-                    for error in errors(
-                        target,
-                        carried,
-                        seen,
-                        sighting,
-                        &mounts[*index],
-                        &link_from_board,
-                    ) {
+                    for error in
+                        errors(target, carried, sighting, &mounts[*index], &link_from_board)
+                    {
                         out[at] = soft_l1(error[0] / CORNER_SIGMA_PX);
                         out[at + 1] = soft_l1(error[1] / CORNER_SIGMA_PX);
                         at += 2;
@@ -672,7 +687,7 @@ pub fn fit(
         for sighting in views {
             let carried = across(tree, &board, seen, sighting, &corrections)?;
             let through = carried * mount * sighting.camera_from_board;
-            for error in errors(target, Ok(carried), seen, sighting, mount, &link_from_board) {
+            for error in errors(target, Ok(carried), sighting, mount, &link_from_board) {
                 squared += error[0] * error[0] + error[1] * error[1];
                 count += 1;
             }

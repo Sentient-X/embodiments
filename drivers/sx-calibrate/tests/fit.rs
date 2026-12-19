@@ -93,6 +93,7 @@ fn views(
             Sighting {
                 source: format!("made-up:{view}"),
                 camera: camera.to_owned(),
+                lens: lens(),
                 position: JOINTS
                     .iter()
                     .zip(wrong)
@@ -141,7 +142,6 @@ fn a_camera_on_the_arm_sighting_a_table_board_recovers_the_inner_zeros_and_its_m
     let cameras = [Camera {
         camera: "eye".into(),
         optical: "eye".into(),
-        lens: lens(),
         trusted: false,
     }];
     let target = Target {
@@ -198,7 +198,6 @@ fn a_fixed_camera_watching_the_arm_carry_the_board_recovers_every_zero_but_the_b
     let cameras = [Camera {
         camera: "post".into(),
         optical: "post".into(),
-        lens: lens(),
         trusted: true,
     }];
     let target = Target {
@@ -225,6 +224,27 @@ fn a_fixed_camera_watching_the_arm_carry_the_board_recovers_every_zero_but_the_b
 }
 
 #[test]
+fn a_view_that_lacks_a_joint_between_the_camera_and_the_board_is_refused_by_name() {
+    let tree = Tree::parse(REACH).expect("the arm");
+    let rest = BTreeMap::from_iter(JOINTS.map(|j| (j.to_owned(), 0.0)));
+    let mount = between(&tree, &rest, "l4", "eye");
+    let table = pose_of(Vector3::new(0.0, -1.5, 0.2), Vector3::new(0.95, -0.05, 0.1));
+    let mut sightings = views(&tree, "eye", "l4", &mount, "base", &table, [0.0; 4]);
+    sightings[7].position.remove("j2");
+    let cameras = [Camera {
+        camera: "eye".into(),
+        optical: "eye".into(),
+        trusted: false,
+    }];
+    let target = Target {
+        board: BOARD,
+        on: "base".into(),
+    };
+    let refusal = fit(&tree, &target, &cameras, &sightings).expect_err("a view lacks j2");
+    assert!(refusal.contains("made-up:7 reports no j2"), "{refusal}");
+}
+
+#[test]
 fn a_fixed_camera_and_a_table_board_alone_say_nothing_about_joints() {
     let tree = Tree::parse(REACH).expect("the arm");
     let rest = BTreeMap::from_iter(JOINTS.map(|j| (j.to_owned(), 0.0)));
@@ -234,7 +254,6 @@ fn a_fixed_camera_and_a_table_board_alone_say_nothing_about_joints() {
     let cameras = [Camera {
         camera: "post".into(),
         optical: "post".into(),
-        lens: lens(),
         trusted: false,
     }];
     let target = Target {

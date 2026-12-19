@@ -2,7 +2,7 @@
 //! and one image per camera, beside the cameras' lenses.
 //!
 //! ```text
-//! <capture>/cameras.json                 {"<camera>": {width, height, fx, fy, cx, cy, coeffs}}
+//! <capture>/cameras.json                 {"<camera>": {width, height, fx, fy, cx, cy, coeffs, distortion_model?}}
 //! <capture>/<NNN>.json                   {"position": {"<joint>": rad, ...}, ...}
 //! <capture>/<NNN>.<camera>.png           8-bit grey or colour
 //! ```
@@ -25,6 +25,9 @@ struct CameraRecord {
     cx: f64,
     cy: f64,
     coeffs: Vec<f64>,
+    /// The wire distortion model's name; `plumb_bob` (a RealSense colour stream's five
+    /// coefficients, as OpenCV reads them) when the capture does not say.
+    distortion_model: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +47,8 @@ pub struct View {
 #[derive(Clone, Debug)]
 pub struct Capture {
     pub lenses: BTreeMap<String, Lens>,
+    /// Cameras whose lens the layer refused, with why: an error only for who wants them.
+    pub refused: BTreeMap<String, String>,
     pub views: Vec<View>,
 }
 
@@ -61,27 +66,35 @@ impl Capture {
         let records: BTreeMap<String, CameraRecord> =
             serde_json::from_str(&read(&directory.join("cameras.json"))?)
                 .map_err(|error| format!("cameras.json: {error}"))?;
-        let mut lenses = BTreeMap::new();
+        let (mut lenses, mut refused) = (BTreeMap::new(), BTreeMap::new());
         for (name, record) in records {
-            // A RealSense colour stream's five coefficients, read as OpenCV reads them.
-            let lens = Lens::new(
+            match Lens::new(
                 record.width,
                 record.height,
                 [
                     record.fx, 0.0, record.cx, 0.0, record.fy, record.cy, 0.0, 0.0, 1.0,
                 ],
-                "plumb_bob",
+                record.distortion_model.as_deref().unwrap_or("plumb_bob"),
                 &record.coeffs,
-            )
-            .map_err(|error| format!("{name}: {error}"))?;
-            lenses.insert(name, lens);
+            ) {
+                Ok(lens) => lenses.insert(name, lens).map(|_| ()),
+                Err(error) => refused.insert(name, error).map(|_| ()),
+            };
         }
+        // Every `<digits>.json`, in order: a view someone deleted leaves a gap, not an end.
+        let mut indices: Vec<usize> = std::fs::read_dir(directory)
+            .map_err(|error| format!("{}: {error}", directory.display()))?
+            .filter_map(|entry| {
+                let name = entry.ok()?.file_name().into_string().ok()?;
+                let stem = name.strip_suffix(".json")?;
+                (stem.len() == 3 && stem.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| stem.parse().ok())?
+            })
+            .collect();
+        indices.sort_unstable();
         let mut views = Vec::new();
-        for index in 0.. {
+        for index in indices {
             let record = directory.join(format!("{index:03}.json"));
-            if !record.exists() {
-                break;
-            }
             let view: ViewRecord = serde_json::from_str(&read(&record)?)
                 .map_err(|error| format!("{}: {error}", record.display()))?;
             let images = lenses
@@ -103,7 +116,23 @@ impl Capture {
         if views.is_empty() {
             return Err(format!("{} holds no view", directory.display()));
         }
-        Ok(Self { lenses, views })
+        Ok(Self {
+            lenses,
+            refused,
+            views,
+        })
+    }
+
+    /// `camera`'s lens; `None` when this capture did not record that camera.
+    ///
+    /// # Errors
+    ///
+    /// The camera was recorded with a lens the layer refuses.
+    pub fn lens(&self, camera: &str) -> Result<Option<&Lens>, String> {
+        match self.refused.get(camera) {
+            Some(why) => Err(format!("{camera}: {why}")),
+            None => Ok(self.lenses.get(camera)),
+        }
     }
 }
 
