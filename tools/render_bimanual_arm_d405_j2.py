@@ -1,4 +1,4 @@
-"""Render the allisa-b601-d405 replacement left shoulder in a fresh offline assignment.
+"""Render the Sentient Bimanual Arm (D405) replacement left shoulder in a fresh offline assignment.
 
 Inputs are the verified assignment, its local opener registry and the captured
 left_arm_calibrated_config.json. Never edit a release, open a bus or enable a motor.
@@ -19,7 +19,9 @@ from sx_embodiments.assets import cache_root
 from sx_embodiments.calibration import calibration_from_dict, calibration_id
 from sx_embodiments.identity import EmbodimentId
 
-EMBODIMENT_NAME = "allisa-b601-d405"
+EMBODIMENT_NAME = "sentient-bimanual-arm-d405"
+# Names a parent or an earlier render was recorded under. They are hashed into body ids.
+RECORDED_NAMES = ("allisa-b601", "allisa-b601-d405")
 J2 = "left_shoulder_roll_joint"
 # The measured outward stop is beyond the platform URDF. Keep its exact upper bound.
 LOWER, UPPER = -0.363546, 1.2018387121385512
@@ -49,9 +51,9 @@ def render(assignment: Path, registry: Path, capture: Path, output: Path):
     zero = -ref["q_offset_motor_rad"]
     stops = ref["measured_motor_rad"]
     if (ref["can_tx"], ref["can_rx"], ref["sign"], zero) != ("0x03", "0x23", 1, 1.318188754):
-        raise ValueError("Unexpected Allisa J2 reference")
+        raise ValueError("Unexpected Bimanual Arm J2 reference")
     if (stops["inward"], stops["outward"]) != (-1.681735, -0.086404):
-        raise ValueError("Unexpected Allisa J2 endpoints")
+        raise ValueError("Unexpected Bimanual Arm J2 endpoints")
     if not stops["inward"] <= LOWER - zero < UPPER - zero <= stops["outward"]:
         raise ValueError("J2 command range exceeds measured travel")
 
@@ -63,14 +65,14 @@ def render(assignment: Path, registry: Path, capture: Path, output: Path):
     entries = json.loads(registry.read_bytes())
     (entry,) = (item for item in entries if item["id"] == body["id"])
     if (
-        body["name"] not in (EMBODIMENT_NAME, "allisa-b601")
+        body["name"] not in (EMBODIMENT_NAME, *RECORDED_NAMES)
         or entry["embodiment"] != body["name"]
         or drive["embodiment"] != body["id"]
         or exo["guidance"] != guidance
         or guidance["drive_sha256"] != digest((assignment / "drive.json").read_bytes())
         or guidance["description_sha256"] != digest(raw)
     ):
-        raise ValueError("Expected a matched Allisa B601 assignment")
+        raise ValueError("Expected a matched Bimanual Arm B601 assignment")
     if str(Embodiment.from_dict(body).id) != body["id"]:
         raise ValueError("Stale body identity")
     plan = read("media-plan.json")
@@ -81,7 +83,7 @@ def render(assignment: Path, registry: Path, capture: Path, output: Path):
     ):
         raise ValueError("Stale media plan or action layout")
     if prior["period_ns"] != 10_000_000 or len(drive["joints"]) != 17:
-        raise ValueError("Expected the 100 Hz Allisa B601 collector")
+        raise ValueError("Expected the 100 Hz Bimanual Arm B601 collector")
     (left,) = (c for c in body["components"] if c["instance"] == "left_arm")
     part = left["attachment"]["part"]
     axis = select(part["layout"], "name")
@@ -147,7 +149,7 @@ def render(assignment: Path, registry: Path, capture: Path, output: Path):
     jaw = read("left_gripper_joint1.joint-calibration.json")
     bus, sep, address = jaw["unit"].partition("/motor/")
     if not bus or not sep or address != "7":
-        raise ValueError("Missing Allisa CAN unit identity")
+        raise ValueError("Missing Bimanual Arm CAN unit identity")
     cal = {
         "schema": "sx.calibration/v1",
         "kind": "joint_unit",
@@ -171,6 +173,7 @@ def render(assignment: Path, registry: Path, capture: Path, output: Path):
         sample["motor_position"][i] = sample["position"][i] - zero
     setting["coordinate_offset"] = 0.0
     guidance.update(description_sha256=sha, drive_sha256=digest(encode(drive)))
+    # The upstream handoff directory keeps its recorded name; the key is hashed into guidance.
     guidance["source_sha256"]["Allisa_Gravity_Handoff/left_arm_calibrated_config.json"] = digest(
         source
     )
