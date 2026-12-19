@@ -19,6 +19,7 @@ members = [
     "drivers/sx-embodiment-ik",
     "drivers/sx-frames",
     "drivers/sx-jaw",
+    "drivers/sx-calibrate",
 ]
 
 [workspace.package]
