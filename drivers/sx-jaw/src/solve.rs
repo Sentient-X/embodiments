@@ -21,7 +21,8 @@ use crate::unit::JawUnit;
 /// solved angle: delivery re-solves what an older version solved. Version 3: the same bits on
 /// every machine (`crate::num`), so the Library's replay of a headset's solve is exact.
 pub const SOLVER_NAME: &str = "sx-jaw-tags";
-pub const SOLVER_VERSION: u32 = 3;
+/// Version 4 uses the tag-based closed stop instead of the take's own encoder zero.
+pub const SOLVER_VERSION: u32 = 4;
 
 /// An encoder angle counts for a reference frame only within this of a real read.
 pub const REFERENCE_ENCODER_REACH_NS: i64 = 25_000_000;
