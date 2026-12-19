@@ -68,7 +68,7 @@ fn the_chain_is_the_registrys_bindings_with_the_hardware_profile() {
         assert_eq!(MASTER_ID_OFFSET, 0x20);
         assert_eq!(motor.master_id, id + MASTER_ID_OFFSET);
         assert_eq!((motor.kp, motor.kd), (gains.kp, gains.kd));
-        // allisa_bot turns both wrist axes against their motors.
+        // the CAD export turns both wrist axes against their motors.
         let sign = if joint.contains("_wrist_") { -1 } else { 1 };
         assert_eq!(
             (motor.axis.binding.sign, motor.axis.binding.reduction),

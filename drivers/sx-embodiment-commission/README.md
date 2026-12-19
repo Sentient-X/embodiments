@@ -424,7 +424,7 @@ only static gravity is evaluated. `friction_coulomb` preserves handoff values,
 but `friction_scale` must be zero in v1. Enabling friction requires an explicit
 controller implementation, rather than making that field appear effective.
 
-For the November 23 Allisa handoff, `tools/import_allisa_guidance.py` in the
+For the November 23 static upper body handoff, `tools/import_static_upper_body_guidance.py` in the
 embodiments root generates a profile and reference torque fixtures without
 opening a socket. It uses the handoff's recommended left J4 multiplier 0.70,
 left J2 default 1.00 and tested right baseline, not the optional fitted profiles.

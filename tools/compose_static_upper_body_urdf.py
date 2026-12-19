@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Build the Sentient static upper body URDF from its source description.
 
-The source is ``assets/sentient_static_upper_body/source/allisa_bot.urdf``, byte for byte: the
-description the robot's operator selected on 2026-10-25, as Subraj's ``humanoid_pkg`` ships it
-(``urdf/allisa_bot.urdf``, sha256 ``039b0b7d…``). That file is allisa_bot's CAD export (source
-sha256 ``623305bb…``) with each of its 25 movable joints given the exact limits of the earlier
-``allisa_feedback`` description, which "the operator rejected" for its geometry and keeps only
-as a joint-limit donor (``source/allisa_bot_integration.md`` and
-``source/allisa_bot_model_provenance.json``, copied beside it). Its meshes are the package's
+The source is ``assets/sentient_static_upper_body/source/static_upper_body.urdf``, byte for
+byte: the description the robot's operator selected on 2026-10-25, as Subraj's
+``humanoid_pkg`` ships it (``urdf/allisa_bot.urdf``, sha256 ``039b0b7d…``).
+That file is the CAD export (source sha256 ``623305bb…``) with each of its 25 movable
+joints given the exact limits of the earlier feedback description, which "the operator
+rejected" for its geometry and keeps only
+as a joint-limit donor (``source/static_upper_body_integration.md`` and
+``source/static_upper_body_model_provenance.json``, copied beside it). Its meshes are the package's
 display meshes, decimated from the CAD with original units and frames (the provenance file
 records each one's source and display sha256 and bounds change).
 
@@ -20,12 +21,12 @@ the evidence that would replace each, are in ``known/static_upper_body.py``:
 * each Damiao-driven joint's ``<limit velocity>`` and ``effort`` are its bound actuator model's
   rated output speed and peak torque (``ACTUATOR_RATINGS``): the CAD export declares 0.5 rad/s
   and 54 N·m on every joint alike, placeholders no motor is rated at;
-* the four wrist pitch and roll joints' limits are negated: allisa_bot reverses those axes
+* the four wrist pitch and roll joints' limits are negated: the CAD export reverses those axes
   against the motors, whose confirmed limits the donor carries in motor coordinates, and the
   hardware profile reads each of those motors with sign -1;
 * the ``<sensor>`` elements (Gazebo's, not URDF's) are removed; the registry declares the ZED;
 * the SO-101 neck below its base is TheRobotStudio's official new-calibration chain, with
-  allisa_bot's camera holder, bracket and ZED on it (the comment above ``NECK_LINKS``);
+  the CAD export's camera holder, bracket and ZED on it (the comment above ``NECK_LINKS``);
 * a ``ZED_camera`` frame (Stereolabs' ROS convention, x out of the lenses, y left) and both
   eyes' optical frames, 60 mm either side of it, are added on the source's
   ``zed2i_left_optical_frame``, so the left eye's frame is the source's own.
@@ -60,7 +61,7 @@ from sx_embodiments.layout import ACTUATOR_RATINGS, Bounds, DirectDrive
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSET = ROOT / "assets/sentient_static_upper_body"
-SOURCE = ASSET / "source/allisa_bot.urdf"
+SOURCE = ASSET / "source/static_upper_body.urdf"
 #: TheRobotStudio's SO-101 in its new calibration, byte for byte (see the neck, below).
 SO101 = ASSET / "source/so101_new_calib.urdf"
 #: Its meshes are the public SO-101 package's own bytes (``assets/so101/meshes``), named across
@@ -74,7 +75,7 @@ SOURCE_MESH_PREFIX = "package://humanoid_pkg/meshes/allisa_bot/"
 SOURCE_ZED_EYE = "zed2i_left_optical_frame"
 #: The neck's camera frame, a ZED 2i in Stereolabs' ROS convention (x out of the lenses, y left).
 ZED_FRAME = "ZED_camera"
-#: The joints allisa_bot turns against their motors; their donor limits are motor coordinates.
+#: The joints the CAD export turns against their motors; their donor limits are motor coordinates.
 REVERSED_JOINTS = (
     "left_wrist_pitch_joint",
     "left_wrist_roll_joint",
@@ -88,7 +89,7 @@ HULL_DENSITY_KG_M3 = 600.0
 
 Vec = NDArray[np.float64]
 
-# The neck. allisa_bot's SO-101 (the same CAD export the feedback file had) has arbitrary joint
+# The neck. The CAD export's SO-101 (the same CAD export the feedback file had) has arbitrary joint
 # zeros and links up to 29 mm apart along the pitch axes where the arm's parts cannot be; the
 # robot's servos are calibrated by LeRobot, whose degree reading is zero at each servo's
 # calibrated mid-range. TheRobotStudio's ``so101_new_calib`` (SO-ARM100 commit 5f6d2b8,
@@ -96,30 +97,30 @@ Vec = NDArray[np.float64]
 # is that file's chain under our names: joint origins, axes and limits, and each link's
 # inertial, visual and collision meshes (the public ``so101`` package's, byte for byte). A
 # LeRobot degree reading is the joint angle with no offset. Each part of the official chain was
-# registered by ICP onto the matching part of allisa_bot's CAD (0.4..0.9 mm rms), which places
+# registered by ICP onto the matching part of the CAD export (0.4..0.9 mm rms), which places
 # what the official file cannot know:
 #
-# * Where the base sits on the chest. allisa_bot's ``so101_base_link`` frame is the official
+# * Where the base sits on the chest. The CAD export's ``so101_base_link`` frame is the official
 #   base frame translated by ``SO101_BASE_IN_RECEIVED`` (axes parallel within 0.05 deg), and its
 #   meshes (base, pan servo, driver board as built) stay, moved into the official frame, on the
 #   received footprint and facing the received way. An earlier half turn of the base about its
 #   plate centre, fitted to a side photo, put the base facing backwards; the operator at the robot
-#   corrected it on 2026-10-26 (the base faces as allisa_bot places it). Turning about the
+#   corrected it on 2026-10-26 (the base faces as the CAD export places it). Turning about the
 #   vertical is invisible to gravity, so the IMU check below cannot see this one; eyes can.
-# * How the camera sits on the last servo. allisa_bot's ``so101_wrist_roll_link`` frame is the
+# * How the camera sits on the last servo. The CAD export's ``so101_wrist_roll_link`` frame is the
 #   official ``gripper_link`` frame (within 0.4 mm and 0.3 deg), so its custom holder for the
 #   camera servo (``RECEIVED_CAMERA_HOLDER``), which replaces the official fixed jaw, keeps its
 #   placement there. The official ``gripper`` joint, whose servo now tilts the camera, is
 #   ``so101_camera_tilt_joint``; its child ``camera_link`` (the camera bracket, the ZED 2i
-#   meshes and the left eye's optical frame) is allisa_bot's, moved onto the official moving
-#   jaw's frame (allisa_bot's tilt axis is the official jaw's, 3.4 mm further along it). The
+#   meshes and the left eye's optical frame) is the CAD export's, moved onto the official moving
+#   jaw's frame (the CAD export's tilt axis is the official jaw's, 3.4 mm further along it). The
 #   bracket is not the jaw, so how it sits on the servo horn is this build's fact, which no
-#   upstream file states: ``CAMERA_MOUNT_TILT`` is allisa_bot's tilt angle that the official
+#   upstream file states: ``CAMERA_MOUNT_TILT`` is the CAD export's tilt angle that the official
 #   zero takes: the camera turns only about the tilt axis, and this angle puts the ZED 2i's
 #   body upright, facing forward and 7.8 deg nose down at the recorded neck pose of 2026-10-26,
 #   as the operator sees it and matching the side photo. At this angle the ``ZED_camera`` frame
 #   comes out upside down against the ZED's own meshes (its z points down), so the frame built
-#   from allisa_bot's left optical frame, and the IMU mounted on it, carry a convention error
+#   from the CAD export's left optical frame, and the IMU mounted on it, carry a convention error
 #   that is still open; the IMU's reported pitch sign is wrong for the same reason.
 #   The neck was recalibrated on 2026-10-27 (the tilt servo, id 6: homing offset -575, range
 #   1243..2745), which moved its reading. ``CAMERA_RECALIBRATION`` turns the mount by the

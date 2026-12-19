@@ -1,5 +1,5 @@
 //! The real handoff's Python gravity controller is the oracle, at identical raw encoders.
-//! Regenerate both pinned fixtures with `tools/import_allisa_guidance.py` (sockets refused).
+//! Regenerate both pinned fixtures with `tools/import_static_upper_body_guidance.py` (sockets refused).
 
 use serde::Deserialize;
 use sx_embodiment_drivers::guidance::GuidanceProfile;
@@ -22,7 +22,7 @@ struct Sample {
 
 #[test]
 fn translated_guidance_matches_handoff_at_identical_motor_positions() {
-    let text = include_str!("fixtures/allisa-guidance.json");
+    let text = include_str!("fixtures/static-upper-body-guidance.json");
     let identity: serde_json::Value = serde_json::from_str(text).unwrap();
     let profile = GuidanceProfile::parse(
         text,
@@ -31,7 +31,7 @@ fn translated_guidance_matches_handoff_at_identical_motor_positions() {
     )
     .unwrap();
     let oracle: Oracle =
-        serde_json::from_str(include_str!("fixtures/allisa-guidance-oracle.json")).unwrap();
+        serde_json::from_str(include_str!("fixtures/static-upper-body-guidance-oracle.json")).unwrap();
     assert_eq!(oracle.samples.len(), 256);
     assert_eq!(oracle.joints.len(), 14);
     let order: Vec<_> = profile

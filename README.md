@@ -175,7 +175,7 @@ sits under the right pitch's R_y(pi)), so one range serves both legs; the arm mo
 zero is its forward stop (forearm level, 90 deg bent, the static upper body's Ready comment),
 and its range swings the forearm through straight to about 80 deg behind; the left upper-arm
 yaw's -293.53..46.24 deg against the right's -138.72..158.12 is the joint-limit donor's, as
-`source/allisa_bot_integration.md` lists, with hardware zeros still unproven. The arm limits
+`source/static_upper_body_integration.md` lists, with hardware zeros still unproven. The arm limits
 are the table robot's commandable ranges, so they change only with bench evidence.
 Training promotion is held pending human engineering review; full-body dynamics, bus compatibility and physical operation remain
 unqualified. The separate table-mounted upper body retains its own SO-101/ZED head.
@@ -184,7 +184,7 @@ unqualified. The separate table-mounted upper body retains its own SO-101/ZED he
 arms, parallel grippers and an SO-101 neck carrying a ZED camera, clamped to a table edge
 (`MountKind.CLAMP_EDGE`): it faces out from the table, so the table ends at its clamp plate's
 front (`SupportEdge(POS_X, 0.0549)`) and lies behind it. Its description is `tools/compose_static_upper_body_urdf.py`'s
-rendering of `allisa_bot.urdf`, the description its operator selected, kept under `source/`
+rendering of `source/static_upper_body.urdf`, the description its operator selected, kept under `source/`
 with `humanoid_pkg`'s hardware profile. That profile (models, CAN ids and signs for the arms)
 is the body's actuator bindings, and `tests/test_static_upper_body.py` holds the two equal; the
 rendering keeps the source's limits (both wrists' in their motors' coordinates), estimates mass

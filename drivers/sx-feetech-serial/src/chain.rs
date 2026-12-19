@@ -924,7 +924,7 @@ impl<P: SerialPort> FeetechChain<P> {
             let bus_id = servo.axis.binding.bus_id;
             let invalid = FeetechChainError::GraspHoldConfiguration(bus_id);
             // Raw closing direction from the Spark's confirmed gripper endpoints in
-            // allisa_bot_feetech.json. The opt-in is scoped to these exact fingers.
+            // static_upper_body_feetech.json. The opt-in is scoped to these exact fingers.
             let close =
                 match (servo.axis.joint.as_str(), bus_id) {
                     ("right_gripper_left_finger_joint", 1)

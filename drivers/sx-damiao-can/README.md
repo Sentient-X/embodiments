@@ -92,7 +92,7 @@ Consumer: the `sx` station's `chain::ChainActuator`, over `b601::open_b601`,
   (`configs/training_actuator_params_20260606.csv` at `5c11827f`), not a whole-body approval:
   the DM8009 and the humanoid's whole chain are owed the station's bench qualification.
   The static upper body's are its hardware profile's
-  (`assets/sentient_static_upper_body/source/humanoid_allisa_bot_hardware.json`, `mit_gains`;
+  (`assets/sentient_static_upper_body/source/static_upper_body_hardware.json`, `mit_gains`;
   the torso's from the superseded description's motor table), not a qualification either. That driver's 0.25 rad/s speed cap and 0.2 rad tracking bound were its
   bring-up choice and are not kept: `sx_embodiment_drivers::Governor` bounds each joint at its
   rated motion (`AxisLimits::rated`), and sends the speed it steps each axis at as the MIT
