@@ -388,6 +388,8 @@ def test_pivot_correction_is_in_description_tip_axes() -> None:
         parent_from_child=correction,
     )
     require_tip(body, "left", "encoder", record)
+    pivot = replace(record, measurement=replace(record.measurement, method=CalibrationMethod.PIVOT))
+    assert calibration_from_dict(calibration_to_dict(pivot)) == pivot
     for side, unit in [("right", "encoder"), ("left", "replacement")]:
         with pytest.raises(InstanceError):
             require_tip(body, side, unit, record)

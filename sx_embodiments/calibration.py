@@ -70,6 +70,9 @@ class CalibrationMethod(StrEnum):
         "board_episode_fit"  # a board seen in a recorded episode, solved over the chain
     )
     HOMING = "homing"  # the unit was set at a known pose and its reading taken as the zero
+    #: A tool point held on one fixed point while the tracked body tilts about it; least squares
+    #: gives the point in the body's frame (position only)
+    PIVOT = "pivot"
     #: Held poses and an excitation trajectory, motor torque fitted by weighted least squares
     DYNAMICS_IDENTIFICATION = "dynamics_identification"
     #: Another model's gravity, accepted on the robot, fitted onto this description's links by
