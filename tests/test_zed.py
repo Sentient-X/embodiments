@@ -25,7 +25,7 @@ from sx_embodiments.calibration import (
 from sx_embodiments.cameras import camera_label
 from sx_embodiments.embodiment import Embodiment
 from sx_embodiments.factory_intrinsics import main, zed_factory_calibration
-from sx_embodiments.instance import RobotInstance, Slot, SlotKind, resolve
+from sx_embodiments.instance import RobotConfiguration, Slot, SlotKind, resolve
 from sx_embodiments.kinematics import JointType, Kinematics
 from sx_embodiments.known.static_upper_body import STATIC_UPPER_BODY_RIG
 from sx_embodiments.known.zed import ZED_2I, optical_frame
@@ -141,7 +141,7 @@ def test_the_placed_zed_is_one_head_track_of_its_factory_eyes() -> None:
         Slot(SlotKind.CAMERA, f"head_{eye}"): UnitSerial(f"30371653/{eye}")
         for eye in ("left", "right")
     }
-    instance = RobotInstance.of(body.id, units, calibrations)
+    instance = RobotConfiguration.of(body.id, units, calibrations)
     plan = media_document(body, resolve(body, instance, calibrations), STATIC_UPPER_BODY_RIG)
     tracks = cast("list[dict[str, object]]", plan["tracks"])
     assert [track["track"] for track in tracks] == ["head"]
@@ -152,7 +152,9 @@ def test_the_placed_zed_is_one_head_track_of_its_factory_eyes() -> None:
     vga = zed_factory_calibration(FIXTURE.read_bytes(), "30371653", 672, 376, FRAMES)
     with pytest.raises(CalibrationError):
         resolve(
-            body, RobotInstance.of(body.id, units, (vga.left, vga.right)), (vga.left, vga.right)
+            body,
+            RobotConfiguration.of(body.id, units, (vga.left, vga.right)),
+            (vga.left, vga.right),
         )
 
 
@@ -191,7 +193,7 @@ def test_the_factory_pair_places_the_right_eye_by_its_measured_geometry() -> Non
 
     def views(*calibrations: object) -> list[dict[str, object]]:
         chosen = cast("tuple[CameraUnitCalibration | RigidCalibration, ...]", calibrations)
-        instance = RobotInstance.of(body.id, units, chosen)
+        instance = RobotConfiguration.of(body.id, units, chosen)
         plan = media_document(body, resolve(body, instance, chosen), STATIC_UPPER_BODY_RIG)
         return cast(
             "list[dict[str, object]]", cast("list[dict[str, object]]", plan["tracks"])[0]["views"]

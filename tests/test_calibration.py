@@ -34,7 +34,7 @@ from sx_embodiments.embodiment import Embodiment, embodiment_from_definition
 from sx_embodiments.errors import EmbodimentSchemaError
 from sx_embodiments.instance import (
     InstanceError,
-    RobotInstance,
+    RobotConfiguration,
     Slot,
     SlotKind,
     description_links,
@@ -243,7 +243,7 @@ def test_a_measured_joint_and_camera_replace_the_nominal_ones() -> None:
     arm = _so101()
     slot = next(slot for slot in slots(arm) if slot.kind is SlotKind.ACTUATOR)
     joint = _joint()
-    instance = RobotInstance.of(arm.id, {slot: UnitSerial("motor-1")}, (joint,))
+    instance = RobotConfiguration.of(arm.id, {slot: UnitSerial("motor-1")}, (joint,))
     resolved = resolve(arm, instance, (joint,))
     assert resolved.joint(slot).zero_offset == joint.zero_offset
     assert resolved.joint(slot).measured == calibration_id(joint)
@@ -254,18 +254,20 @@ def test_a_measured_joint_and_camera_replace_the_nominal_ones() -> None:
     optics = head.cameras[0].camera.optics
     camera = _camera(width=optics.width, height=optics.height)
     camera_slot = Slot(SlotKind.CAMERA, camera_name)
-    instance = RobotInstance.of(head.id, {camera_slot: UnitSerial("cam-1")}, (camera,))
+    instance = RobotConfiguration.of(head.id, {camera_slot: UnitSerial("cam-1")}, (camera,))
     assert resolve(head, instance, (camera,)).camera(camera_name).calibration == camera
 
 
 def test_an_instance_document_round_trips_and_its_id_is_its_content() -> None:
     arm = _so101()
     slot = next(slot for slot in slots(arm) if slot.kind is SlotKind.ACTUATOR)
-    instance = RobotInstance.of(arm.id, {slot: UnitSerial("motor-1")}, (_joint(),))
+    instance = RobotConfiguration.of(arm.id, {slot: UnitSerial("motor-1")}, (_joint(),))
     document = json.loads(json.dumps(instance.to_dict()))
-    assert RobotInstance.from_dict(document) == instance
-    assert RobotInstance.from_dict(document).id == instance.id
-    assert RobotInstance.of(arm.id, {slot: UnitSerial("motor-2")}, (_joint(),)).id != instance.id
+    assert RobotConfiguration.from_dict(document) == instance
+    assert RobotConfiguration.from_dict(document).id == instance.id
+    assert (
+        RobotConfiguration.of(arm.id, {slot: UnitSerial("motor-2")}, (_joint(),)).id != instance.id
+    )
 
 
 def test_an_instance_binds_only_to_its_body_its_slots_and_its_selection() -> None:
@@ -275,36 +277,36 @@ def test_an_instance_binds_only_to_its_body_its_slots_and_its_selection() -> Non
     joint = _joint()
     placed = {actuator: UnitSerial("motor-1")}
     with pytest.raises(InstanceError, match="different embodiment"):
-        resolve(_quest(), RobotInstance.of(arm.id, placed, (joint,)), (joint,))
+        resolve(_quest(), RobotConfiguration.of(arm.id, placed, (joint,)), (joint,))
     with pytest.raises(InstanceError, match="no camera slot"):
         bad = {Slot(SlotKind.CAMERA, "nowhere"): UnitSerial("x")}
-        resolve(arm, RobotInstance.of(arm.id, bad, ()), ())
+        resolve(arm, RobotConfiguration.of(arm.id, bad, ()), ())
     with pytest.raises(InstanceError, match="not the ones"):
-        resolve(arm, RobotInstance.of(arm.id, placed, (joint,)), ())
+        resolve(arm, RobotConfiguration.of(arm.id, placed, (joint,)), ())
     with pytest.raises(InstanceError, match="not placed"):
-        resolve(arm, RobotInstance.of(arm.id, {}, (joint,)), (joint,))
+        resolve(arm, RobotConfiguration.of(arm.id, {}, (joint,)), (joint,))
     with pytest.raises(InstanceError, match="cannot describe"):
         wrong = {component: UnitSerial("motor-1")}
-        resolve(arm, RobotInstance.of(arm.id, wrong, (joint,)), (joint,))
+        resolve(arm, RobotConfiguration.of(arm.id, wrong, (joint,)), (joint,))
     unnamed = JointUnitCalibration(None, 0.0, 1, None, MEASURED)
     with pytest.raises(InstanceError, match="named units"):
-        resolve(arm, RobotInstance.of(arm.id, placed, (unnamed,)), (unnamed,))
+        resolve(arm, RobotConfiguration.of(arm.id, placed, (unnamed,)), (unnamed,))
     second = _joint(zero=0.5)
     with pytest.raises(InstanceError, match="two calibrations"):
-        resolve(arm, RobotInstance.of(arm.id, placed, (joint, second)), (joint, second))
+        resolve(arm, RobotConfiguration.of(arm.id, placed, (joint, second)), (joint, second))
     with pytest.raises(InstanceError, match="two slots"):
-        RobotInstance.of(arm.id, {actuator: UnitSerial("m"), component: UnitSerial("m")}, ())
+        RobotConfiguration.of(arm.id, {actuator: UnitSerial("m"), component: UnitSerial("m")}, ())
 
 
 def test_a_rigid_calibration_joins_true_links_of_the_exact_description() -> None:
     arm = _so101()
     links = sorted(description_links(arm.urdf_bytes))
     good = _rigid(links[0], links[1], arm)
-    resolved = resolve(arm, RobotInstance.of(arm.id, {}, (good,)), (good,))
+    resolved = resolve(arm, RobotConfiguration.of(arm.id, {}, (good,)), (good,))
     assert resolved.frames[0].calibration == good
     invented = _rigid(links[0], "not_a_link", arm)
     with pytest.raises(InstanceError, match="not a link"):
-        resolve(arm, RobotInstance.of(arm.id, {}, (invented,)), (invented,))
+        resolve(arm, RobotConfiguration.of(arm.id, {}, (invented,)), (invented,))
     other = RigidCalibration(
         links[0],
         links[1],
@@ -315,15 +317,79 @@ def test_a_rigid_calibration_joins_true_links_of_the_exact_description() -> None
         MEASURED,
     )
     with pytest.raises(InstanceError, match="different description"):
-        resolve(arm, RobotInstance.of(arm.id, {}, (other,)), (other,))
+        resolve(arm, RobotConfiguration.of(arm.id, {}, (other,)), (other,))
 
 
 def test_a_camera_measured_at_another_raster_than_the_body_declares_is_refused() -> None:
     head = _quest()
     name = head.cameras[0].name
     camera = _camera(width=1920, height=1080)
-    instance = RobotInstance.of(
+    instance = RobotConfiguration.of(
         head.id, {Slot(SlotKind.CAMERA, name): UnitSerial("cam-1")}, (camera,)
     )
     with pytest.raises(InstanceError, match="declares"):
         resolve(head, instance, (camera,))
+
+
+def test_physical_identity_is_independent_of_body_units_and_calibration() -> None:
+    from dataclasses import replace
+
+    from sx_embodiments.instance import RobotInstance
+
+    robot = RobotInstance.commission()
+    body = _quest()
+    baseline = nominal_instance(body)
+    first = robot.binding(baseline)
+    assert RobotInstance.from_binding(first, baseline) == robot
+    assert first != RobotInstance.commission().binding(baseline)
+    for revision in (
+        nominal_instance(next(b for b in BODIES if b.id != body.id)),
+        replace(baseline, calibrations=(calibration_id(_camera()),)),
+    ):
+        assert first["instance"] != revision.id
+        assert robot.binding(revision)["physical_instance_id"] == str(robot.id)
+        with pytest.raises(InstanceError):
+            RobotInstance.from_binding(first, revision)
+    for invalid in (
+        "",
+        "A48A4070-F302-4F75-966A-6F611AD50D85",
+        "00000000-0000-0000-0000-000000000000",
+        str(baseline.id),
+    ):
+        with pytest.raises(InstanceError):
+            RobotInstance.named(invalid)
+
+
+def test_measurement_identity_cannot_establish_unique_evidence() -> None:
+    from sx_embodiments.calibration import measured_values, measurement_sources
+
+    a, b = _camera("first"), _camera("second")
+    assert calibration_id(a) != calibration_id(b)
+    assert measured_values(a) == measured_values(b)
+    assert measurement_sources(a) == measurement_sources(b)
+    assert measurement_sources(_joint()) is None
+
+
+def test_pivot_correction_is_in_description_tip_axes() -> None:
+    from dataclasses import replace
+
+    from sx_embodiments import development_embodiments
+    from sx_embodiments.instance import require_tip, tip_correction
+    from sx_embodiments.kinematics import Kinematics, compose
+
+    body = development_embodiments["yubi-parallel"]
+    point = (0.0941, 0.004, 0.0323)
+    correction = tip_correction(body, "left", point)
+    nominal = Kinematics.of(body.urdf_bytes).pose("left_hand_root", "left_gripper_tip")
+    assert compose(nominal, correction)[3::4][:3] == pytest.approx(point)
+    record = replace(
+        _rigid("left_base_link", "left_gripper_tip", body),
+        units=(UnitSerial("encoder"),),
+        parent_from_child=correction,
+    )
+    require_tip(body, "left", "encoder", record)
+    for side, unit in [("right", "encoder"), ("left", "replacement")]:
+        with pytest.raises(InstanceError):
+            require_tip(body, side, unit, record)
+    with pytest.raises(InstanceError):
+        require_tip(development_embodiments["yubi"], "left", "encoder", record)

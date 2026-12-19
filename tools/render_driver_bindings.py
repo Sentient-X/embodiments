@@ -54,7 +54,7 @@ from sx_embodiments.errors import UnknownEmbodimentError
 from sx_embodiments.factory_intrinsics import zed_factory_calibration
 from sx_embodiments.identity import EmbodimentId
 from sx_embodiments.instance import (
-    RobotInstance,
+    RobotConfiguration,
     Slot,
     SlotKind,
     drive_document,
@@ -185,7 +185,7 @@ def drives() -> str:
         measured = JointUnitCalibration(
             unit, 0.1, -1, None, Measurement(CalibrationMethod.HOMING, None)
         )
-        instance = RobotInstance.of(body.id, {slot: unit}, (measured,))
+        instance = RobotConfiguration.of(body.id, {slot: unit}, (measured,))
         document[name] = {
             "nominal": drive_document(body, resolve(body, nominal_instance(body), ())),
             "measured": drive_document(body, resolve(body, instance, (measured,))),
@@ -222,7 +222,7 @@ def realsense_media() -> str:
     )
 
     def placed(body: Embodiment, units: dict[str, str], rig: MediaRig = NO_RIG) -> object:
-        instance = RobotInstance.of(
+        instance = RobotConfiguration.of(
             body.id,
             {Slot(SlotKind.CAMERA, camera): UnitSerial(unit) for camera, unit in units.items()},
             (),
@@ -252,7 +252,7 @@ def uvc_media() -> str:
         (optical_frame("left"), optical_frame("right")),
     )
     calibrations = (factory.left, factory.right)
-    instance = RobotInstance.of(
+    instance = RobotConfiguration.of(
         body.id,
         {Slot(SlotKind.CAMERA, f"head_{eye}"): UnitSerial(f"{HEAD_ZED}/{eye}") for eye in EYES}
         | {Slot(SlotKind.COMPONENT, "head_imu"): UnitSerial(HEAD_ZED)},

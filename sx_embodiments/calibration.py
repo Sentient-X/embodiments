@@ -844,3 +844,27 @@ def _number_list(value: object, name: str) -> tuple[float, ...]:
 
 def _numbers(document: Mapping[str, object], name: str) -> tuple[float, ...]:
     return _number_list(document.get(name), name)
+
+
+def measurement_sources(calibration: Calibration) -> Sha256Digest | None:
+    """Group the same input observations across devices, ignoring wrapper file IDs."""
+    sources = sorted(
+        {
+            (item.kind.value, item.reference)
+            for item in calibration.measurement.evidence
+            if item.kind in (EvidenceKind.IMAGE, EvidenceKind.EPISODE)
+        }
+    )
+    if not sources:
+        return None
+    return content_digest(
+        {"sources": [{"kind": kind, "reference": value} for kind, value in sources]}
+    )
+
+
+def measured_values(calibration: Calibration) -> Sha256Digest:
+    """Fingerprint the numerical model and reference frames, independent of serial and time."""
+    values = calibration_to_dict(calibration)
+    for field in ("unit", "units", "measurement"):
+        values.pop(field, None)
+    return content_digest(values)

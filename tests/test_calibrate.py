@@ -43,7 +43,7 @@ from sx_embodiments.calibration import (
     calibration_from_dict,
     calibration_to_dict,
 )
-from sx_embodiments.instance import InstanceError, RobotInstance, Slot, SlotKind, resolve
+from sx_embodiments.instance import InstanceError, RobotConfiguration, Slot, SlotKind, resolve
 from sx_embodiments.kinematics import Kinematics
 
 AT = datetime(2026, 10, 17, 9, 0, tzinfo=UTC)
@@ -315,8 +315,8 @@ HUMANOID = embodiments["sentient-humanoid-upper-body"]
 HEAD = Slot(SlotKind.CAMERA, "head")
 
 
-def _instance(*calibrations: Calibration) -> RobotInstance:
-    return RobotInstance.of(HUMANOID.id, {HEAD: UnitSerial("d435-0042")}, calibrations)
+def _instance(*calibrations: Calibration) -> RobotConfiguration:
+    return RobotConfiguration.of(HUMANOID.id, {HEAD: UnitSerial("d435-0042")}, calibrations)
 
 
 def test_the_humanoid_head_camera_rides_its_head() -> None:
@@ -389,7 +389,7 @@ def test_the_humanoid_head_cameras_intrinsics_are_its_units() -> None:
 
 def test_a_camera_slot_without_a_unit_or_a_body_without_the_camera_is_refused() -> None:
     views = _board_views(PINHOLE, CHECKERBOARD, 20, seed=8)
-    empty = RobotInstance.of(HUMANOID.id, {}, ())
+    empty = RobotConfiguration.of(HUMANOID.id, {}, ())
     with pytest.raises(InstanceError, match="no unit in camera slot"):
         measure_intrinsics(HUMANOID, empty, "head", CHECKERBOARD, views, measured_at=AT)
     with pytest.raises(InstanceError, match="declares no camera"):

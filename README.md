@@ -346,10 +346,30 @@ and never driven (`tests/test_tool_points.py`; the bench procedure is the `robot
 front its geometry agrees with (two tools part along its left; a camera not on a tool looks
 ahead, upright), every camera to be a `view` on an `RDF` frame and every tool a `tool` frame.
 
-A `RobotInstance` (`sx_embodiments.instance`, `sx.robot-instance/v1`) is one physical robot:
-a content-addressed body, the serial unit in each of its slots (each non-camera component,
-each directly driven joint, each encoder-read joint, each declared camera) and the
-calibrations selected for those units. `resolve(body, instance, calibrations)` binds them,
+A `RobotInstance` is one labelled physical asset. Commission its UUID once and read it back
+when its body, gripper, camera, compute host or measurements change. A `RobotConfiguration`
+places serials into an immutable body and selects exact calibration documents. Fleet keeps
+the binding and the configuration in every named directory. Two robots may share a
+configuration. Historical `sx.robot-instance/v1` bytes still identify the driver configuration.
+There is no way to infer a physical identity from them.
+
+```python
+from sx_embodiments.instance import RobotInstance, RobotConfiguration, resolve
+
+robot = RobotInstance.commission()
+configuration = RobotConfiguration.of(body.id, placements, measurements)
+resolved = resolve(body, configuration, measurements)
+binding = robot.binding(resolved.instance)
+assert RobotInstance.from_binding(binding, configuration) == robot
+```
+
+The registry owns placement, endpoint binding, camera resolution, rigid frames, dynamics
+checks and the hand-root pivot to TCP correction. A TCP point supplies translation alone.
+Only the caller with verified unit provenance can associate it with an encoder.
+`measurement_sources` compares input observations across serials. `measured_values`
+compares model values independently of the serial and time. Neither is a certificate.
+
+`resolve(body, configuration, measurements)` checks the selected records,
 refusing a unit in a slot the body lacks, a calibration of a unit the instance does not place,
 two calibrations of one slot, a frame that is not a link of the description, or a correction
 of another description; every slot left unmeasured resolves to the design, labelled nominal.
