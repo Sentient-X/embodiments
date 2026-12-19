@@ -9,6 +9,7 @@ than being trimmed until it looks good.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ from ..calibration import (
     ResidualUnit,
     UnitSerial,
 )
+from ..fisheye import incidence_angle
 from . import _rigid
 from .lens import FISHEYE_MODELS, Lens
 from .targets import CalibrationSolveError, Detection, Target
@@ -66,7 +68,9 @@ class _Fit:
     poses: tuple[_rigid.Matrix, ...]
 
 
-def _fit(target: Target, views: Sequence[View], width: int, height: int, model: str) -> _Fit:
+def _fit_order(
+    target: Target, views: Sequence[View], width: int, height: int, model: str, fixed: int = 0
+) -> _Fit:
     objects = [target.points()[view.detection.ids] for view in views]
     images = [view.detection.pixels for view in views]
     if model in FISHEYE_MODELS:
@@ -80,6 +84,7 @@ def _fit(target: Target, views: Sequence[View], width: int, height: int, model: 
                 cv2.fisheye.CALIB_RECOMPUTE_EXTRINSIC
                 | cv2.fisheye.CALIB_CHECK_COND
                 | cv2.fisheye.CALIB_FIX_SKEW
+                | fixed
             ),
             criteria=_CRITERIA,
         )
@@ -125,6 +130,79 @@ def view_errors(
     camera = (camera_from_target[:3, :3] @ points.T).T + camera_from_target[:3, 3]
     delta = lens.project(camera) - detection.pixels
     return np.sqrt(np.sum(delta * delta, axis=1))
+
+
+def _fit(target: Target, views: Sequence[View], width: int, height: int, model: str) -> _Fit:
+    if model not in FISHEYE_MODELS:
+        return _fit_order(target, views, width, height, model)
+    # Fit nested models on exactly the same observations. Use BIC to avoid
+    # extrapolating high powers of theta for negligible residual improvement.
+    # Every model has the same pose and K parameter count. Only order varies.
+    best: _Fit | None = None
+    score = math.inf
+    error: cv2.error | None = None
+    fixed = 0
+    for order, flag in (
+        (4, cv2.fisheye.CALIB_FIX_K4),
+        (3, cv2.fisheye.CALIB_FIX_K3),
+        (2, cv2.fisheye.CALIB_FIX_K2),
+        (1, cv2.fisheye.CALIB_FIX_K1),
+        (0, 0),
+    ):
+        try:
+            fit = _fit_order(target, views, width, height, model, fixed)
+        except cv2.error as exc:
+            error = exc
+            continue
+        finally:
+            fixed |= flag
+        lens = fit.lens
+        fx, fy = float(lens.k[0, 0]), float(lens.k[1, 1])
+        cx, cy = float(lens.k[0, 2]), float(lens.k[1, 2])
+        if (
+            min(fx, fy) <= 0
+            or not np.isfinite(lens.k).all()
+            or not np.isfinite(lens.coefficients).all()
+        ):
+            continue
+        radius = math.hypot(
+            max(abs(cx), abs(width - 1 - cx)) / fx, max(abs(cy), abs(height - 1 - cy)) / fy
+        )
+        if incidence_angle(lens.coefficients, radius) is None:
+            continue
+        # The calibration target is in front of the camera, even for
+        # fisheyes that can see past 90 degrees at the corners.
+        obs = max(
+            float(
+                np.max(
+                    np.hypot(
+                        (v.detection.pixels[:, 0] - cx) / fx, (v.detection.pixels[:, 1] - cy) / fy
+                    )
+                )
+            )
+            for v in views
+        )
+        theta = incidence_angle(lens.coefficients, obs)
+        if theta is None or theta >= math.pi / 2:
+            continue
+        residuals = np.concatenate(
+            [
+                view_errors(lens, target, v.detection, pose)
+                for v, pose in zip(views, fit.poses, strict=True)
+            ]
+        )
+        n = 2 * residuals.size
+        mse = float(residuals @ residuals) / n
+        if not math.isfinite(mse):
+            continue
+        bic = n * math.log(max(mse, 1e-24)) + order * math.log(n)
+        if bic < score:
+            best, score = fit, bic
+    if best is not None:
+        return best
+    if error is not None:
+        raise error
+    raise CalibrationSolveError("no invertible fisheye fit covers the image and observed corners")
 
 
 def solve_intrinsics(

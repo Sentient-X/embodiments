@@ -940,3 +940,17 @@ materialized visual meshes. The IK penalizes unallowed contacts near the boundar
 a larger tracking residual. Empty or incomplete collision geometry leaves the check
 unqualified. These endpoint checks do not measure swept volume, contact with the scene,
 force, balance or physical safety.
+
+### Fisheye calibration and tracking
+
+Install the calibrate extra for target detection and solving. The equidistant solver fits
+zero through four radial terms to the same detected views, with unused coefficients zero.
+It rejects folds before the farthest pixel and requires front-facing board observations.
+Among valid models the Bayesian information criterion penalizes extra radial terms.
+`sx_embodiments.fisheye.incidence_angle` returns no angle outside the connected branch.
+Full raster inversion does not imply every ray is front-facing or measured. Keep independent
+views out of the fit and validate the usable field on the installed unit.
+
+Install the render extra for `sx_embodiments.yubi_tracking`. Its surfaces and marker locations
+are design geometry. Use the sealed description of the recorded unit and retain provenance
+for the lens and controller correction. The package root does not load optional tracking code.

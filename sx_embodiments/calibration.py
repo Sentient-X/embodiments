@@ -31,6 +31,7 @@ from sx_contracts import Sha256Digest
 from sx_contracts.identity import JsonValue, content_digest
 
 from .errors import EmbodimentError
+from .fisheye import incidence_angle
 
 if TYPE_CHECKING:
     from .parts import CameraOptics
@@ -883,29 +884,9 @@ def _optical_direction(
         radius = math.hypot(x, y)
         if radius == 0:
             return 0.0, 0.0, 1.0
-        a, b, c, e = d
-
-        def project(theta: float) -> float:
-            t = theta * theta
-            return theta * (1 + t * (a + t * (b + t * (c + t * e))))
-
-        lo = previous = 0.0
-        for i in range(1, 513):
-            hi = math.pi * i / 512
-            value = project(hi)
-            if value <= previous:
-                return None
-            if value >= radius:
-                break
-            lo, previous = hi, value
-        else:
+        hi = incidence_angle(d, radius)
+        if hi is None:
             return None
-        for _ in range(44):
-            mid = (lo + hi) / 2
-            if project(mid) < radius:
-                lo = mid
-            else:
-                hi = mid
         scale = math.sin(hi) / radius
         return x * scale, y * scale, math.cos(hi)
     u, v = x, y
