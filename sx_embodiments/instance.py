@@ -526,6 +526,17 @@ def joint_calibration_unit(
     return UnitSerial(f"{serial}/motor/{axis.binding.bus_id}")
 
 
+def replaced_drives(
+    body: Embodiment, previous: Mapping[str, str], installed: Mapping[str, str]
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Endpoints that changed owners, even when their bus addresses did not change."""
+    changed = {
+        name for name in set(previous) | set(installed) if previous.get(name) != installed.get(name)
+    }
+    affected = [axis for axis in driven_axes(body) if axis.coordinate.instance in changed]
+    return frozenset(a.joint for a in affected), frozenset(str(a.port) for a in affected)
+
+
 def installed_configuration(
     embodiment: Embodiment,
     camera_units: Mapping[str, str],
