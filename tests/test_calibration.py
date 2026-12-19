@@ -393,3 +393,46 @@ def test_pivot_correction_is_in_description_tip_axes() -> None:
             require_tip(body, side, unit, record)
     with pytest.raises(InstanceError):
         require_tip(development_embodiments["yubi"], "left", "encoder", record)
+
+
+def test_lens_outline_obeys_the_measured_model() -> None:
+    import math
+    from dataclasses import replace
+
+    from sx_embodiments.calibration import optical_rays
+
+    camera = replace(_camera(), distortion_model="none", distortion_coefficients=())
+    for model, d in (
+        ("none", ()),
+        ("equidistant", (0.0,) * 4),
+        ("kannala_brandt", (0.0,) * 4),
+        ("plumb_bob", (0.0,) * 5),
+        ("rational_polynomial", (0.0,) * 8),
+    ):
+        rays = optical_rays(replace(camera, distortion_model=model, distortion_coefficients=d))
+        assert len(rays) == 4 * 16 * 3
+        x, y, z = rays[:3]
+        assert math.hypot(x, y, z) == pytest.approx(1.0)
+        assert x / y == pytest.approx(640 / 480)
+        assert x < 0 and y < 0
+        if len(d) == 4:
+            assert math.acos(z) == pytest.approx(800 / 870)
+        else:
+            assert x / z == pytest.approx(-640 / 870)
+    assert not optical_rays(
+        replace(
+            camera, distortion_model="equidistant", distortion_coefficients=(-2.0, 0.0, 0.0, 0.0)
+        )
+    )
+
+
+def test_wrist_and_tip_need_declared_hand_links() -> None:
+    from sx_embodiments import development_embodiments
+    from sx_embodiments.instance import tool_frame, wrist_frame
+
+    for name in ("yubi", "yubi-parallel"):
+        body = development_embodiments[name]
+        assert wrist_frame(body, "left") == "left_hand_cam_optical"
+        assert tool_frame(body, "right") == "right_gripper_tip"
+        with pytest.raises(InstanceError):
+            wrist_frame(body, "head")

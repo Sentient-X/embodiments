@@ -628,3 +628,43 @@ def tip_correction(
     nominal = chain.pose(root, tip)
     point = compose(invert(nominal), matrix_from_pose(hand_point_m, (0.0, 0.0, 0.0, 1.0)))
     return matrix_from_pose((point[3], point[7], point[11]), (0.0, 0.0, 0.0, 1.0))
+
+
+def _hand_link(embodiment: Embodiment, side: str, name: str) -> str:
+    if (
+        side not in ("left", "right")
+        or Slot(SlotKind.ENCODER, f"{side}_jaw/left_finger") not in slots(embodiment)
+        or name not in description_links(embodiment.urdf_bytes)
+    ):
+        raise InstanceError(f"no {side} hand frame {name!r} on this body")
+    return name
+
+
+def controller_mount_frames(side: str) -> tuple[str, str]:
+    """The sealed YUBI mount convention, including on pre-registry recordings."""
+    if side not in ("left", "right"):
+        raise InstanceError("choose the left or right controller")
+    return f"quest_{side}_controller", f"{side}_hand_root"
+
+
+def wrist_mount_frames(side: str) -> tuple[str, str]:
+    """The historical frame names for a hand in the recording's own URDF."""
+    from .known.yubi import POD_CAMERAS
+
+    _, root = controller_mount_frames(side)
+    for camera in POD_CAMERAS:
+        if camera.name == f"{side}_wrist":
+            return root, camera.frame
+    raise InstanceError(f"no recorded wrist for side {side!r}")
+
+
+def wrist_frame(embodiment: Embodiment, side: str) -> str:
+    """Resolve a recorded wrist from the pod's stream bindings against this description."""
+    if side not in ("left", "right"):
+        raise InstanceError(f"no recorded wrist for side {side!r}")
+    return _hand_link(embodiment, side, wrist_mount_frames(side)[1])
+
+
+def tool_frame(embodiment: Embodiment, side: str) -> str:
+    """The design tip. Its presence says nothing about a measured TCP."""
+    return _hand_link(embodiment, side, f"{side}_gripper_tip")
