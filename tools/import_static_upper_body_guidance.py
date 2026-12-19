@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Translate the supplied Allisa gravity baseline, offline; never open a robot.
+"""Translate the supplied static upper body gravity baseline, offline; never open a robot.
 
 The output is a Teach-only profile, not a replacement for the platform's dynamics
 or position gains. The reference's lumped wrist payload is included exactly once.
@@ -56,7 +56,7 @@ def main() -> None:
             raise ValueError("Drive and binding embodiment identities differ")
         bound = {item["joint"]: item for item in bindings["axes"]}
         units = {item["joint"]: item for item in drive["joints"]}
-        robot = ET.Element("robot", name="allisa_guidance_only")
+        robot = ET.Element("robot", name="static_upper_body_guidance_only")
         ET.SubElement(robot, "link", name="chest_link")
         settings = []
         motor_gains = []

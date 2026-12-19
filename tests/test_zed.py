@@ -159,7 +159,7 @@ def test_the_placed_zed_is_one_head_track_of_its_factory_eyes() -> None:
 
 
 def test_the_sources_left_optical_frame_is_an_upside_down_cameras_left_eye() -> None:
-    """allisa_bot's optical frame is the left eye of an upside-down camera: it sits on the right
+    """The CAD export's optical frame is the left eye of an upside-down camera: it sits on the right
     eye, turned half a turn about the optical axis, so the registry's eyes are the upright ones."""
     body = _body()
     kinematics = Kinematics.of(body.urdf_bytes)
