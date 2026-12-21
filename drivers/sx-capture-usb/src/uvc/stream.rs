@@ -29,6 +29,9 @@ pub struct StreamStats {
     pub packet_errors: u64,
     pub header_errors: u64,
     pub frames: u64,
+    /// Largest complete JPEG, including frames before clock lock. The probe's
+    /// max_video_frame_size is a buffer bound, not an observed payload.
+    pub peak_jpeg_bytes: usize,
     pub dropped_device_error: u64,
     /// JPEGs missing a marker mid-stream: a payload lost on the bus.
     pub dropped_truncated: u64,
@@ -112,6 +115,7 @@ impl Decoder {
         for event in events {
             match event {
                 Event::Frame(frame) => {
+                    self.stats.peak_jpeg_bytes = self.stats.peak_jpeg_bytes.max(frame.bytes.len());
                     let soe = frame
                         .pts
                         .and_then(|pts| Some((pts, self.clock.soe_ns(pts)?)));
@@ -225,7 +229,7 @@ pub use engine::Engine;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod engine {
     use super::*;
-    use crate::usb::usbfs::{Device, Pool, Transfer};
+    use crate::usb::usbfs::{Device, Pool, Transfer, disconnected};
     use crate::uvc::descriptors::UvcCamera;
     use crate::uvc::probe::Probe;
     use std::io;
@@ -309,8 +313,71 @@ mod engine {
         }
     }
 
+    #[derive(Debug)]
+    struct AdmissionFailure {
+        operation: &'static str,
+        alternate: u8,
+        primary: io::Error,
+        release: Option<io::Error>,
+    }
+
+    impl std::fmt::Display for AdmissionFailure {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            if self.primary.raw_os_error() == Some(libc::ENOSPC) {
+                write!(f, "USB bandwidth refused at ")?;
+            }
+            write!(
+                f,
+                "{} (alt {}): {}",
+                self.operation, self.alternate, self.primary
+            )?;
+            if let Some(error) = &self.release {
+                write!(f, "; release failed: {error}")?;
+            }
+            Ok(())
+        }
+    }
+
+    impl std::error::Error for AdmissionFailure {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.primary)
+        }
+    }
+
+    fn admission_error(
+        operation: &'static str,
+        alternate: u8,
+        primary: io::Error,
+        release: Option<io::Error>,
+    ) -> io::Error {
+        // io::Error wrapping loses raw_os_error. Preserve disconnects for the caller.
+        let kind = if disconnected(&primary) {
+            io::ErrorKind::NotConnected
+        } else {
+            primary.kind()
+        };
+        io::Error::new(
+            kind,
+            AdmissionFailure {
+                operation,
+                alternate,
+                primary,
+                release,
+            },
+        )
+    }
+
+    fn finish_submission(
+        submitted: io::Result<()>,
+        alternate: u8,
+        release: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        submitted
+            .map_err(|error| admission_error("initial submit", alternate, error, release().err()))
+    }
+
     impl Engine {
-        /// Select the bandwidth `probe` committed and start streaming.
+        /// Default for cameras without an independently qualified alternate.
         pub fn start(
             device: Device,
             camera: &UvcCamera,
@@ -318,6 +385,15 @@ mod engine {
             high_speed: bool,
             clock: crate::source::MonotonicClock,
         ) -> io::Result<Self> {
+            let Some(alt) = camera.alt_for(probe.max_payload_transfer_size) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!(
+                        "no isochronous bandwidth carries {} bytes per interval",
+                        probe.max_payload_transfer_size
+                    ),
+                ));
+            };
             let frequency = if camera.clock_frequency_hz != 0 {
                 camera.clock_frequency_hz
             } else {
@@ -330,16 +406,9 @@ mod engine {
                 ));
             }
             let max_frame = probe.max_video_frame_size as usize;
-            let Some(alt) = camera.alt_for(probe.max_payload_transfer_size) else {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    format!(
-                        "no isochronous bandwidth carries {} bytes per interval",
-                        probe.max_payload_transfer_size
-                    ),
-                ));
-            };
-            device.set_interface(camera.streaming_interface, alt.alternate)?;
+            device
+                .set_interface(camera.streaming_interface, alt.alternate)
+                .map_err(|e| admission_error("SET_INTERFACE", alt.alternate, e, None))?;
             let size = alt.endpoint.bytes_per_interval() as usize;
             // bInterval is 2^(n-1) frames (full speed: 1 ms) or microframes (high speed).
             let unit = if high_speed { MICROFRAME_NS } else { 1_000_000 };
@@ -363,7 +432,7 @@ mod engine {
                 in_flight: in_flight(size, service_interval_ns),
                 priority: PumpPriority::default(),
             };
-            engine.pool.submit_all()?;
+            finish_submission(engine.pool.submit_all(), alt.alternate, || engine.release())?;
             Ok(engine)
         }
 
@@ -428,19 +497,109 @@ mod engine {
             Ok(())
         }
 
-        /// Stop streaming: every URB back from the kernel, bandwidth released, the pump
-        /// thread's nice as it was.
-        pub fn stop(mut self) {
-            self.pool.cancel();
-            let _ = self
+        fn release(&mut self) -> io::Result<()> {
+            // Attempt alternate zero even when the kernel has not returned every URB.
+            let cancel = self.pool.cancel();
+            let reset = self
                 .device
                 .set_interface(self.camera.streaming_interface, 0);
+            match (cancel, reset) {
+                (Err(error), Err(reset)) => Err(io::Error::new(
+                    error.kind(),
+                    format!("cancel: {error}; reset: {reset}"),
+                )),
+                (cancel, reset) => cancel.and(reset),
+            }
+        }
+
+        /// Report incomplete USB cleanup after attempting to restore pump priority.
+        pub fn stop(mut self) -> io::Result<()> {
+            let released = self.release();
             if let (Some(tid), Some(previous), None) = (
                 self.priority.thread,
                 self.priority.previous_nice,
                 &self.priority.refused,
             ) {
                 let _ = set_nice(tid, previous);
+            }
+            released
+        }
+    }
+
+    #[test]
+    fn failed_reset_cannot_hide_or_invent_a_disconnect() {
+        for errno in [libc::ENODEV, libc::ESHUTDOWN, libc::ENOMEM, libc::ENOSPC] {
+            let error = finish_submission(Err(io::Error::from_raw_os_error(errno)), 6, || {
+                Err(io::Error::from_raw_os_error(libc::ENODEV))
+            })
+            .unwrap_err();
+            assert_eq!(
+                disconnected(&error),
+                matches!(errno, libc::ENODEV | libc::ESHUTDOWN)
+            );
+            let detail = error.to_string();
+            let (first, reset) = detail.split_once("; release failed: ").unwrap();
+            assert!(first.contains(&format!("(os error {errno})")));
+            assert!(reset.contains("(os error 19)"));
+        }
+    }
+
+    #[test]
+    fn admission_errors_keep_the_operation_and_release_only_after_failed_submit() {
+        let no_space = || io::Error::from_raw_os_error(libc::ENOSPC);
+        let interface = admission_error("SET_INTERFACE", 6, no_space(), None);
+        assert!(
+            interface
+                .to_string()
+                .contains("USB bandwidth refused at SET_INTERFACE (alt 6)")
+        );
+        finish_submission(Ok(()), 6, || panic!("successful stream released")).unwrap();
+        let mut released = false;
+        let error = finish_submission(Err(no_space()), 6, || {
+            released = true;
+            Err(io::Error::other("reset refused"))
+        })
+        .unwrap_err();
+        assert!(released);
+        let detail = error.to_string();
+        assert!(detail.contains("USB bandwidth refused at initial submit (alt 6)"));
+        assert!(detail.contains("os error 28"));
+        assert!(detail.contains("release failed: reset refused"));
+    }
+
+    #[test]
+    fn both_startup_operations_preserve_the_primary_errno() {
+        for errno in [
+            libc::ENOSPC,
+            libc::ENOMEM,
+            libc::ENODEV,
+            libc::ESHUTDOWN,
+            libc::EIO,
+            libc::EREMOTEIO,
+        ] {
+            let os_error = || io::Error::from_raw_os_error(errno);
+            for (operation, error) in [
+                (
+                    "SET_INTERFACE",
+                    admission_error("SET_INTERFACE", 6, os_error(), None),
+                ),
+                (
+                    "initial submit",
+                    finish_submission(Err(os_error()), 6, || Ok(())).unwrap_err(),
+                ),
+            ] {
+                let detail = error.to_string();
+                assert!(detail.contains(&format!("{operation} (alt 6)")));
+                assert_eq!(
+                    detail.starts_with("USB bandwidth refused"),
+                    errno == libc::ENOSPC
+                );
+                assert_eq!(disconnected(&error), disconnected(&os_error()));
+                let cause = std::error::Error::source(&error)
+                    .unwrap()
+                    .downcast_ref::<io::Error>()
+                    .unwrap();
+                assert_eq!(cause.raw_os_error(), Some(errno));
             }
         }
     }
@@ -452,9 +611,6 @@ mod tests {
     use crate::uvc::clock::simulation::Bus;
     use crate::uvc::payload::header_bytes;
 
-    /// A synthetic 120 Hz MJPEG camera on a simulated bus, packetized into 32-packet URBs of
-    /// 3 KiB high-speed microframes: every frame comes out once, in order, with its start of
-    /// exposure within 250 µs, and a lost packet costs exactly the frame it was in.
     /// Streaming joins the frame already leaving the camera: that first frame lacks its
     /// SOI, and is counted apart from a frame truncated mid-stream (a lost payload).
     #[test]
@@ -493,9 +649,42 @@ mod tests {
     }
 
     #[test]
+    fn peak_jpeg_counts_complete_frames_before_clock_lock_and_excludes_bad_payloads() {
+        let mut decoder = Decoder::new(48_000_000, 8, 125_000);
+        let mut out = Vec::new();
+        let mut feed = |fid, data: &[u8]| {
+            let packet = [header_bytes(fid, true, None, None), data.to_vec()].concat();
+            decoder.on_iso([(0, packet.as_slice())].into_iter(), 1, &mut out);
+            decoder.stats
+        };
+        assert_eq!(feed(false, &[7, 7, 0xff, 0xd9]).peak_jpeg_bytes, 0);
+        let first = feed(true, &[0xff, 0xd8, 1, 0xff, 0xd9]);
+        assert_eq!((first.peak_jpeg_bytes, first.untimed), (5, 1));
+        let bad = feed(false, &[0xff, 0xd8, 1, 2, 3, 4, 5]);
+        assert_eq!((bad.peak_jpeg_bytes, bad.dropped_truncated), (5, 1));
+        let big = feed(true, &[0xff, 0xd8, 1, 2, 3, 4, 5, 0xff, 0xd9]);
+        assert_eq!((big.peak_jpeg_bytes, big.dropped_oversized), (5, 1));
+        let exact = feed(false, &[0xff, 0xd8, 1, 2, 3, 4, 0xff, 0xd9]);
+        assert_eq!(exact.peak_jpeg_bytes, 8);
+        assert_eq!(feed(true, &[0xff, 0xd8, 1, 0xff, 0xd9]).peak_jpeg_bytes, 8);
+        assert!(out.is_empty());
+    }
+
+    #[test]
     fn iso_urbs_become_timestamped_frames() {
+        check_frame_reconstruction(3072);
+    }
+
+    #[test]
+    fn smaller_packets_preserve_frame_bytes_and_timestamps() {
+        check_frame_reconstruction(1024);
+    }
+
+    // Replay 120 Hz MJPEG with the same transfer geometry as the live pump.
+    fn check_frame_reconstruction(packet_bytes: usize) {
         let mut bus = Bus::new(48_000_000);
-        let mut decoder = Decoder::new(48_000_000, 614_400, 125_000);
+        let mut decoder = Decoder::new(48_000_000, 614_400, MICROFRAME_NS);
+        let slot_ns = MICROFRAME_NS as f64;
         let jpeg = |n: u32| {
             let mut bytes = vec![0xff, 0xd8];
             bytes.extend(std::iter::repeat_n(
@@ -507,7 +696,8 @@ mod tests {
         };
         let period = 1e9 * 513.0 / 61_612.0;
         // Pre-packetize: each frame's bytes leave over consecutive microframes starting 4 ms
-        // after its exposure began, 3060 data bytes per packet.
+        // after exposure. Account for the full UVC header in every packet.
+        let header_len = header_bytes(false, false, Some(0), Some((0, 0))).len();
         let mut slots: Vec<(f64, Vec<u8>)> = Vec::new();
         let mut truth = Vec::new();
         for n in 0..1_200_u32 {
@@ -515,10 +705,10 @@ mod tests {
             let pts = bus.pts(start);
             truth.push(bus.host_ns(start));
             let bytes = jpeg(n);
-            let chunks: Vec<&[u8]> = bytes.chunks(3_060).collect();
-            let first_slot = ((start + 4e6) / 125_000.0).ceil() * 125_000.0;
+            let chunks: Vec<&[u8]> = bytes.chunks(packet_bytes - header_len).collect();
+            let first_slot = ((start + 4e6) / slot_ns).ceil() * slot_ns;
             for (k, chunk) in chunks.iter().enumerate() {
-                let t = first_slot + k as f64 * 125_000.0;
+                let t = first_slot + k as f64 * slot_ns;
                 let scr = bus.scr(t);
                 let eof = k + 1 == chunks.len();
                 let packet = [
@@ -537,8 +727,8 @@ mod tests {
         let mut cursor = 0;
         while cursor < slots.len() {
             let mut packets: Vec<(i32, Vec<u8>)> = Vec::new();
-            for k in 0..32 {
-                let slot = t + f64::from(k) * 125_000.0;
+            for k in 0..PACKETS {
+                let slot = t + k as f64 * slot_ns;
                 if cursor < slots.len() && (slots[cursor].0 - slot).abs() < 1.0 {
                     let mut status = 0;
                     // Lose one mid-frame packet of frame 600.
@@ -552,14 +742,15 @@ mod tests {
                     packets.push((0, Vec::new()));
                 }
             }
-            let reap = bus.host_ns(t + 31.0 * 125_000.0) + bus.latency_ns();
+            let reap = bus.host_ns(t + (PACKETS - 1) as f64 * slot_ns) + bus.latency_ns();
             decoder.on_iso(
                 packets.iter().map(|(s, b)| (*s, b.as_slice())),
                 reap.round() as i64,
                 &mut frames,
             );
-            t += 32.0 * 125_000.0;
+            t += PACKETS as f64 * slot_ns;
         }
+        assert_eq!(decoder.stats.peak_jpeg_bytes, 9_604);
         assert_eq!(decoder.stats.packet_errors, 1);
         assert_eq!(decoder.stats.dropped_device_error, 1);
         let stats = decoder.stats;
@@ -574,8 +765,7 @@ mod tests {
             let n = frame.sequence as usize;
             assert_ne!(n, lost_frame);
             assert_eq!(frame.jpeg, jpeg(n as u32));
-            // Sparse SCRs here (only the ~4 data packets of each frame carry one, where the
-            // camera's 30-60 KB frames carry ten times more) leave the envelope looser than
+            // Sparse SCRs here (only data packets carry one) leave the envelope looser than
             // the dense case `clock` tests to 100 µs; the bench bound is 1 ms.
             let error = (frame.soe_ns as f64 - truth[n]).abs();
             assert!(error < 250_000.0, "frame {n}: {error} ns");
