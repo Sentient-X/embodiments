@@ -4,11 +4,12 @@
 //! `PiperFeedback` (`guarded.py:355-405`) stamped each with the kernel's wall time and the host's
 //! receipt time from a receive thread. A `CanPort` carries no kernel stamp, and this control has no
 //! receive thread: it drains the port when it needs a snapshot. A frame read in one drain arrived
-//! after the previous drain emptied the queue, so it is stamped with the previous drain's time, the
-//! oldest it can be. Age and skew are measured on those stamps, which can only overstate them, so
-//! a snapshot this cache admits the recorder would have admitted too. The recorder's
-//! "non-increasing kernel timestamp" refusal has no counterpart: one monotonic clock stamps every
-//! frame here.
+//! after the previous drain emptied the queue, so it arrived within `[previous drain, this drain]`.
+//! Age is measured from the interval's start and skew between the earliest start and the latest
+//! end, so both can only be overstated, and a snapshot this cache admits the recorder would have
+//! admitted too. The first drain has no previous one: whatever it finds was queued for an unknown
+//! time and is discarded. The recorder's "non-increasing kernel timestamp" refusal has no
+//! counterpart: one monotonic clock stamps every frame here.
 
 use std::time::Instant;
 
@@ -21,14 +22,18 @@ use crate::wire::{GRIPPER_FEEDBACK, JOINT_FEEDBACK, REQUIRED, STATUS, Status};
 #[derive(Clone, Copy, Debug)]
 struct Held {
     data: [u8; 8],
+    /// The previous drain: the earliest the frame can have arrived.
     stamp: Instant,
+    /// The drain that read it: the latest.
+    read: Instant,
 }
 
 /// The latest of each required frame.
 #[derive(Debug)]
 pub struct Feedback {
     frames: [Option<Held>; REQUIRED.len()],
-    last_drain: Instant,
+    /// `None` until the first drain, whose frames are discarded.
+    last_drain: Option<Instant>,
 }
 
 /// Every required frame, fresh and within skew, at one moment.
@@ -36,6 +41,7 @@ pub struct Feedback {
 pub struct Snapshot {
     data: [[u8; 8]; REQUIRED.len()],
     stamps: [Instant; REQUIRED.len()],
+    reads: [Instant; REQUIRED.len()],
 }
 
 fn slot(id: u32) -> Option<usize> {
@@ -43,16 +49,17 @@ fn slot(id: u32) -> Option<usize> {
 }
 
 impl Feedback {
-    /// An empty cache; frames the port receives from `opened` on are stamped from it.
+    /// An empty cache. Its first drain discards what it finds.
     #[must_use]
-    pub fn new(opened: Instant) -> Self {
+    pub fn new() -> Self {
         Self {
             frames: [None; REQUIRED.len()],
-            last_drain: opened,
+            last_drain: None,
         }
     }
 
-    /// Take every pending frame, stamping each with the previous drain's time.
+    /// Take every pending frame, stamping each with the interval since the previous drain; the
+    /// first drain's frames, of unknown age, are discarded.
     ///
     /// # Errors
     ///
@@ -60,20 +67,21 @@ impl Feedback {
     pub fn drain(&mut self, port: &mut dyn CanPort, now: Instant) -> Result<(), PiperError> {
         let stamp = self.last_drain;
         while let Some(frame) = port.receive()? {
-            if let Some(index) = slot(frame.id) {
+            if let (Some(index), Some(stamp)) = (slot(frame.id), stamp) {
                 self.frames[index] = Some(Held {
                     data: frame.data,
                     stamp,
+                    read: now,
                 });
             }
         }
-        self.last_drain = now;
+        self.last_drain = Some(now);
         Ok(())
     }
 
-    /// The time of the latest drain: frames read in any later drain arrived after it.
+    /// The time of the latest drain, if any: frames read in any later drain arrived after it.
     #[must_use]
-    pub const fn mark(&self) -> Instant {
+    pub const fn mark(&self) -> Option<Instant> {
         self.last_drain
     }
 
@@ -86,6 +94,7 @@ impl Feedback {
     pub fn snapshot(&self, limits: &PiperLimits, now: Instant) -> Result<Snapshot, PiperError> {
         let mut data = [[0u8; 8]; REQUIRED.len()];
         let mut stamps = [now; REQUIRED.len()];
+        let mut reads = [now; REQUIRED.len()];
         for (index, id) in REQUIRED.iter().enumerate() {
             let held = self.frames[index].ok_or(PiperError::MissingFeedback(*id))?;
             let age = now.checked_duration_since(held.stamp);
@@ -94,20 +103,31 @@ impl Feedback {
             }
             data[index] = held.data;
             stamps[index] = held.stamp;
+            reads[index] = held.read;
         }
-        let state: Vec<Instant> = JOINT_FEEDBACK
-            .iter()
-            .chain(&[GRIPPER_FEEDBACK])
-            .filter_map(|id| slot(*id).map(|index| stamps[index]))
-            .collect();
-        let (oldest, newest) = (
-            state.iter().min().copied().unwrap_or(now),
-            state.iter().max().copied().unwrap_or(now),
-        );
-        if newest.duration_since(oldest).as_secs_f64() > limits.maximum_skew_s {
+        let state = || {
+            JOINT_FEEDBACK
+                .iter()
+                .chain(&[GRIPPER_FEEDBACK])
+                .filter_map(|id| slot(*id))
+        };
+        // The widest the joint and gripper frames' arrivals can be apart.
+        let earliest = state().map(|i| stamps[i]).min().unwrap_or(now);
+        let latest = state().map(|i| reads[i]).max().unwrap_or(now);
+        if latest.saturating_duration_since(earliest).as_secs_f64() > limits.maximum_skew_s {
             return Err(PiperError::FeedbackSkew);
         }
-        Ok(Snapshot { data, stamps })
+        Ok(Snapshot {
+            data,
+            stamps,
+            reads,
+        })
+    }
+}
+
+impl Default for Feedback {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -146,23 +166,23 @@ impl Snapshot {
         slot(id).is_some_and(|index| self.stamps[index] >= mark)
     }
 
-    /// The oldest and newest stamp of the joint and gripper frames.
+    /// The earliest and latest the joint and gripper frames can have arrived.
     #[must_use]
     pub fn state_span(&self) -> (Instant, Instant) {
-        let state = JOINT_FEEDBACK
-            .iter()
-            .chain(&[GRIPPER_FEEDBACK])
-            .filter_map(|id| slot(*id).map(|index| self.stamps[index]));
-        let mut oldest = self.stamps[0];
-        let mut newest = self.stamps[0];
-        for (n, stamp) in state.enumerate() {
-            if n == 0 {
-                oldest = stamp;
-                newest = stamp;
-            }
-            oldest = oldest.min(stamp);
-            newest = newest.max(stamp);
-        }
-        (oldest, newest)
+        let state = || {
+            JOINT_FEEDBACK
+                .iter()
+                .chain(&[GRIPPER_FEEDBACK])
+                .filter_map(|id| slot(*id))
+        };
+        let earliest = state()
+            .map(|i| self.stamps[i])
+            .min()
+            .unwrap_or(self.stamps[0]);
+        let latest = state()
+            .map(|i| self.reads[i])
+            .max()
+            .unwrap_or(self.reads[0]);
+        (earliest, latest)
     }
 }

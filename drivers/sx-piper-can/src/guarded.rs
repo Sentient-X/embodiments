@@ -80,20 +80,26 @@ pub struct GuardedPiper<P: CanPort, C: Clock> {
 }
 
 impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
-    /// Take the link; send nothing. The caller owns exclusive access to the bus (a
-    /// `sx_socketcan::SocketCanPort` holds its interface's lock).
-    pub fn new(port: P, clock: C, limits: PiperLimits) -> Self {
-        let opened = clock.now();
-        Self {
+    /// Take the link and discard every frame already queued on it (of unknown age); send
+    /// nothing. The caller owns exclusive access to the bus (a `sx_socketcan::SocketCanPort`
+    /// holds its interface's lock).
+    ///
+    /// # Errors
+    ///
+    /// The link's error.
+    pub fn new(port: P, clock: C, limits: PiperLimits) -> Result<Self, PiperError> {
+        let mut piper = Self {
             port,
             clock,
-            feedback: Feedback::new(opened),
+            feedback: Feedback::new(),
             limits,
             active: false,
             recovery_ready: false,
             last_write: None,
             observer: None,
-        }
+        };
+        piper.drain()?;
+        Ok(piper)
     }
 
     /// Report each setup target before and after it is written.
@@ -159,7 +165,7 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
     /// Drain now and return the instant only later frames are stamped at or after.
     fn mark(&mut self) -> Result<Instant, PiperError> {
         self.drain()?;
-        Ok(self.feedback.mark())
+        Ok(self.feedback.mark().unwrap_or_else(|| self.clock.now()))
     }
 
     fn elapsed_s(&self, since: Instant) -> f64 {
@@ -747,12 +753,27 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
     /// MOVE-J in CAN mode, the six joints, then the gripper aperture (`guarded.py:772-779`,
     /// `:828-834`): the frames the SDK's `MotionCtrl_2`, `JointCtrl` and `GripperCtrl` wrote.
     fn dispatch(&mut self, target: Position, speed_pct: u8) -> Result<(), PiperError> {
+        let (millideg, aperture_um) = Self::wire(&target)?;
+        self.dispatch_wire(millideg, aperture_um, speed_pct)
+    }
+
+    /// The joints' 0.001-degree and the aperture's 0.001-mm integers for `target`.
+    fn wire(target: &Position) -> Result<([i32; 6], i32), PiperError> {
         let mut millideg = [0i32; 6];
         for (slot, value) in millideg.iter_mut().zip(&target[..6]) {
             *slot = rad_to_millideg(f64::from(*value)).map_err(|_| PiperError::Unrepresentable)?;
         }
         let aperture_um = meters_to_micron(aperture_from_drive(f64::from(target[6])))
             .map_err(|_| PiperError::Unrepresentable)?;
+        Ok((millideg, aperture_um))
+    }
+
+    fn dispatch_wire(
+        &mut self,
+        millideg: [i32; 6],
+        aperture_um: i32,
+        speed_pct: u8,
+    ) -> Result<(), PiperError> {
         let mut frames = Vec::with_capacity(5);
         frames.push(wire::motion_ctrl_2(CtrlMode::Can, speed_pct));
         frames.extend(wire::joint_ctrl(millideg));
@@ -798,10 +819,11 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
         }
         // Recheck what the wire will carry, not only the float proposal.
         let mut wire_target = [0.0f64; 7];
+        let mut millideg = [0i32; 6];
         for i in 0..6 {
-            let millideg =
+            millideg[i] =
                 rad_to_millideg(f64::from(proposal[i])).map_err(|_| PiperError::Unrepresentable)?;
-            wire_target[i] = millideg_to_rad(millideg);
+            wire_target[i] = millideg_to_rad(millideg[i]);
         }
         let wire_aperture = meters_to_micron(aperture).map_err(|_| PiperError::Unrepresentable)?;
         wire_target[6] = drive_from_aperture(f64::from(wire_aperture) / MICRON_PER_METER);
@@ -823,7 +845,8 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
         {
             return Err(PiperError::Cadence);
         }
-        self.dispatch(proposal, self.limits.speed_pct)?;
+        // Exactly the integers checked above go on the wire.
+        self.dispatch_wire(millideg, wire_aperture, self.limits.speed_pct)?;
         self.last_write = Some(now);
         Ok(proposal)
     }

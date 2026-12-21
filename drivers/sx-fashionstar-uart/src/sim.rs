@@ -23,6 +23,7 @@ struct Servos {
     silent: [bool; 7],
     no_reading: [bool; 7],
     delay: Duration,
+    read_cost: Duration,
     /// Bytes on the wire and when each becomes readable.
     input: VecDeque<(Duration, u8)>,
     written: Vec<Vec<u8>>,
@@ -48,6 +49,7 @@ pub fn leader(degrees: [f64; 7]) -> (SimLeader, SimClock) {
         silent: [false; 7],
         no_reading: [false; 7],
         delay: Duration::from_millis(2),
+        read_cost: READ,
         input: VecDeque::new(),
         written: Vec::new(),
     }));
@@ -100,6 +102,11 @@ impl SimLeader {
         lock(&self.0).delay = delay;
     }
 
+    /// Each `read_port` takes `cost` of virtual time.
+    pub fn read_cost(&self, cost: Duration) {
+        lock(&self.0).read_cost = cost;
+    }
+
     /// An answer from an earlier exchange already waiting in the input buffer.
     pub fn stale_answer(&self, servo: u8, degrees: f64) {
         let mut servos = lock(&self.0);
@@ -141,7 +148,8 @@ impl SerialPort for SimLeader {
 
     fn read_port(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let mut servos = lock(&self.0);
-        servos.time += READ;
+        let cost = servos.read_cost;
+        servos.time += cost;
         let now = servos.time;
         let mut count = 0;
         while count < buffer.len() && servos.input.front().is_some_and(|(at, _)| *at <= now) {

@@ -64,7 +64,7 @@ fn recovery() -> PiperRecovery {
 /// A disabled, healthy controller in standby, broadcasting, and the guarded control over it.
 fn bench() -> (SimPort, GuardedPiper<SimPort, SimClock>) {
     let (port, clock) = sim::controller();
-    let piper = GuardedPiper::new(port.clone(), clock, limits());
+    let piper = GuardedPiper::new(port.clone(), clock, limits()).expect("open");
     port.run(Duration::from_millis(20));
     (port, piper)
 }
@@ -94,7 +94,7 @@ fn as_target(position: [f32; 7]) -> [f64; 7] {
 fn a_missing_feedback_frame_refuses() {
     let (port, clock) = sim::controller();
     port.firmware().silent.push(wire::GRIPPER_FEEDBACK);
-    let mut piper = GuardedPiper::new(port.clone(), clock, limits());
+    let mut piper = GuardedPiper::new(port.clone(), clock, limits()).expect("open");
     port.run(Duration::from_millis(20));
     assert!(matches!(
         piper.state(),
@@ -205,7 +205,7 @@ fn held_state_requires_every_driver_enabled() {
 #[test]
 fn startup_enables_then_holds_the_measured_pose_at_session_speed() {
     let (port, clock) = sim::controller();
-    let mut piper = GuardedPiper::new(port.clone(), clock, limits());
+    let mut piper = GuardedPiper::new(port.clone(), clock, limits()).expect("open");
     let setups = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&setups);
     piper.observe_setup(move |dispatch| seen.lock().expect("lock").push(*dispatch));
@@ -721,4 +721,121 @@ fn disable_with_stale_feedback_refuses_rather_than_claiming_success() {
         piper.disable(),
         Err(PiperError::StaleFeedback(0x261))
     ));
+}
+
+// --- refute pass findings, and the checks its mutants survived ---
+
+#[test]
+fn frames_queued_before_the_control_opened_are_never_read_as_fresh() {
+    // The controller broadcasts "disabled, standby", then goes silent; minutes later it is in
+    // teaching mode with every driver enabled, and only then is the control opened.
+    let (port, clock) = sim::controller();
+    port.run(Duration::from_millis(20));
+    port.firmware().silent.extend(wire::REQUIRED);
+    port.run(Duration::from_secs(5));
+    port.firmware().status.ctrl_mode = 2;
+    port.firmware().enabled = [true; 7];
+    let mut piper = GuardedPiper::new(port.clone(), clock, limits()).expect("open");
+    assert!(matches!(piper.state(), Err(PiperError::MissingFeedback(_))));
+    assert!(matches!(
+        piper.enable(),
+        Err(PiperError::MissingFeedback(_))
+    ));
+    assert!(sent(&port).is_empty(), "nothing is sent on the backlog");
+}
+
+#[test]
+fn skew_counts_the_whole_interval_a_drain_covers() {
+    let (port, mut piper) = bench();
+    piper.state().expect("fresh");
+    // One drain after 60 ms: its frames arrived anywhere in those 60 ms, wider than 0.04 s.
+    port.run(Duration::from_millis(60));
+    assert!(matches!(piper.state(), Err(PiperError::FeedbackSkew)));
+    piper.wait(Duration::from_millis(20)).expect("idle");
+    piper
+        .state()
+        .expect("polled every 10 ms the span is narrow again");
+}
+
+#[test]
+fn a_stall_report_is_motor_protection() {
+    let (port, mut piper) = bench();
+    port.firmware().motor_faults[0] = 0x80;
+    port.run(Duration::from_millis(10));
+    assert!(matches!(piper.enable(), Err(PiperError::MotorProtection)));
+}
+
+#[test]
+fn the_hold_waits_for_every_frame_to_arrive_after_the_enable_request() {
+    let (port, mut piper) = bench();
+    // The status frame stops at the request: the others report enabled, but no hold may be
+    // sent on a status read before it.
+    port.at(Duration::ZERO, |f| f.silent.push(wire::STATUS));
+    assert!(matches!(
+        piper.enable(),
+        Err(PiperError::StaleFeedback(0x2A1))
+    ));
+    assert!(
+        sent(&port).iter().all(|f| *f == wire::enable_all()),
+        "no hold was sent"
+    );
+}
+
+#[test]
+fn the_hold_is_the_pose_measured_when_it_is_sent() {
+    let (port, mut piper) = bench();
+    port.firmware().enable_delay = Duration::from_millis(60);
+    port.at(Duration::from_millis(10), |f| f.joints_millideg[0] += 500);
+    piper.enable().expect("enabled");
+    let frames = sent(&port);
+    let hold = frames
+        .iter()
+        .position(|f| f.id == wire::MOTION_CTRL_2)
+        .expect("hold");
+    assert_eq!(
+        frames[hold + 1],
+        wire::joint_ctrl([500, 30_000, -30_000, 0, 20_000, 0])[0]
+    );
+}
+
+#[test]
+fn a_recovery_jump_larger_than_one_step_inside_the_corridor_refuses() {
+    let (port, mut piper) = excursion();
+    port.firmware().joint_rate = 0;
+    // Each pose stays within one step of the segment; the jump between them is 1.7 steps.
+    port.at(Duration::from_millis(70), |f| f.joints_millideg[0] = -1_300);
+    port.at(Duration::from_millis(120), |f| f.joints_millideg[0] = 1_300);
+    assert!(matches!(
+        piper.recover(&recovery(), false),
+        Err(PiperError::RecoveryCorridor(_))
+    ));
+}
+
+#[test]
+fn the_standby_transition_waits_for_status_after_its_request() {
+    let (port, mut piper) = excursion();
+    // Already in MOVE-J standby, so only the after-the-request rule can hold it back.
+    port.firmware().status.mode_feed = 1;
+    port.run(Duration::from_millis(10));
+    port.at(Duration::ZERO, |f| f.silent.push(wire::STATUS));
+    assert!(matches!(
+        piper.recover(&recovery(), false),
+        Err(PiperError::StaleFeedback(0x2A1))
+    ));
+    assert!(
+        !sent(&port).contains(&wire::enable_all()),
+        "no enable on a status from before"
+    );
+}
+
+#[test]
+fn recovery_holds_its_endpoint_for_a_whole_period_before_handing_over() {
+    let (port, mut piper) = excursion();
+    piper.recover(&recovery(), false).expect("recovered");
+    let target = wire::motion_ctrl_2(wire::CtrlMode::Can, 3);
+    let dispatches = sent(&port).iter().filter(|f| **f == target).count();
+    assert!(
+        dispatches >= 2,
+        "the target is refreshed while settling, got {dispatches}"
+    );
 }

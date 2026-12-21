@@ -351,6 +351,16 @@ mod tests {
     }
 
     #[test]
+    fn a_complete_read_that_took_longer_than_its_budget_is_late() {
+        let (port, clock) = sim::leader([0.0, 45.0, -90.0, 0.0, 0.0, 0.0, 20.0]);
+        let mut reader =
+            StarArmLeader::new(port.clone(), clock, default_calibration(), 0.004).expect("budget");
+        // Every answer is in the first read, which itself takes 5 ms of a 4 ms budget.
+        port.read_cost(Duration::from_millis(5));
+        assert_eq!(reader.read(), Err(LeaderError::Late));
+    }
+
+    #[test]
     fn the_startup_turn_is_chosen_once_and_kept() {
         // joint1 reads 370 degrees: one turn past its range, so this session takes 360 off.
         let (port, mut reader) = leader([370.0, 45.0, -90.0, 0.0, 0.0, 0.0, 20.0]);

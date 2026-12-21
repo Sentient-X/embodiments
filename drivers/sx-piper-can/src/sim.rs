@@ -88,13 +88,19 @@ impl Firmware {
     fn receive(&mut self, frame: &CanFrame) {
         self.sent.push(*frame);
         match frame.id {
-            MOTOR_ENABLE if frame.data[0] == 7 => match frame.data[1] {
-                0x02 => self.pending_enable = Some((self.time + self.enable_delay, true)),
-                0x01 if !self.ignore_disable => {
-                    self.pending_enable = Some((self.time + self.enable_delay, false));
+            MOTOR_ENABLE if frame.data[0] == 7 => {
+                let want = match frame.data[1] {
+                    0x02 => Some(true),
+                    0x01 if !self.ignore_disable => Some(false),
+                    _ => None,
+                };
+                // A repeated request does not restart one already under way.
+                if let Some(want) =
+                    want.filter(|w| self.pending_enable.is_none_or(|(_, p)| p != *w))
+                {
+                    self.pending_enable = Some((self.time + self.enable_delay, want));
                 }
-                _ => {}
-            },
+            }
             MOTION_CTRL_2 if !self.ignore_mode => {
                 self.status.ctrl_mode = frame.data[0];
                 self.status.mode_feed = frame.data[1];
