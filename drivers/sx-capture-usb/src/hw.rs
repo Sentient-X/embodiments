@@ -17,7 +17,7 @@ use crate::source::{CameraSource, EncoderSource, ExposureControl, Kind, Port};
 use crate::source::{MonotonicClock, SourceFrame};
 use crate::usb::Control;
 use crate::usb::descriptor::{self, Descriptors};
-use crate::usb::usbfs::Device;
+use crate::usb::usbfs::{Device, disconnected};
 use crate::uvc::controls::{self, Entities, ExtensionUnit};
 use crate::uvc::descriptors::{FormatKind, UvcCamera};
 use crate::uvc::probe;
@@ -25,6 +25,8 @@ use crate::uvc::stream::Engine;
 
 /// 640×480 MJPEG at the camera's ~120.1 Hz (interval 513/61612 s in 100 ns units).
 pub const SOURCE_INTERVAL_100NS: u32 = 83_263;
+
+const USB_SPEED_HIGH: i32 = 3;
 
 pub struct UsbfsPort {
     device: Device,
@@ -153,11 +155,6 @@ impl Drop for UsbfsPort {
     }
 }
 
-fn disconnected(error: &std::io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(libc::ENODEV | libc::ESHUTDOWN))
-        || error.kind() == std::io::ErrorKind::NotConnected
-}
-
 fn source_error(error: std::io::Error) -> crate::source::SourceError {
     if disconnected(&error) {
         crate::source::SourceError::Disconnected(error.to_string())
@@ -271,7 +268,7 @@ impl Port for UsbfsPort {
                 held.exposure_100us, held.gain
             ));
         }
-        let high_speed = self.device.speed().map_err(io_detail)? >= 3;
+        let high_speed = self.device.speed().map_err(io_detail)? >= USB_SPEED_HIGH;
         let engine = Engine::start(self.device, camera, &committed, high_speed, self.clock)
             .map_err(|e| format!("streaming: {}", io_detail(e)))?;
         let device = self.device;
@@ -370,9 +367,20 @@ impl CameraSource for UsbfsCamera {
         report
     }
 
-    fn close(mut self: Box<Self>) {
-        if let Some(engine) = self.engine.take() {
-            engine.stop();
+    fn close(self: Box<Self>) {
+        drop(self);
+    }
+}
+
+// A sink or worker can fail to start after USB admission, before anyone calls close.
+impl Drop for UsbfsCamera {
+    fn drop(&mut self) {
+        if let Some(engine) = self.engine.take()
+            && let Err(error) = engine.stop()
+        {
+            // Drop cannot return an error or replace the failure that brought us here.
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "USB camera release failed: {error}");
         }
     }
 }
@@ -423,6 +431,29 @@ impl EncoderSource for UsbfsEncoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrist_stream_uses_the_smallest_sufficient_advertised_capacity() {
+        let parsed = descriptor::parse(&crate::usb::fixtures::yubi_camera()).unwrap();
+        let camera = UvcCamera::parse(parsed.active().unwrap()).unwrap();
+        for (payload, expected) in [
+            (128, 128),
+            (129, 1024),
+            (1024, 1024),
+            (1025, 3072),
+            (3072, 3072),
+        ] {
+            let alt = camera.alt_for(payload).unwrap();
+            assert_eq!(alt.endpoint.bytes_per_interval(), expected);
+        }
+    }
+
+    #[test]
+    fn wrist_stream_cannot_exceed_the_largest_advertised_capacity() {
+        let parsed = descriptor::parse(&crate::usb::fixtures::yubi_camera()).unwrap();
+        let camera = UvcCamera::parse(parsed.active().unwrap()).unwrap();
+        assert!(camera.alt_for(3073).is_none());
+    }
 
     fn kind_of(bytes: &[u8]) -> &'static str {
         match classify(&descriptor::parse(bytes).unwrap()).unwrap() {
