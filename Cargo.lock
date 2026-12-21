@@ -1635,6 +1635,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sx-piper-can"
+version = "0.1.0"
+dependencies = [
+ "sx-embodiment-drivers",
+ "sx-piper-can",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "sx-realsense"
 version = "0.1.0"
 dependencies = [

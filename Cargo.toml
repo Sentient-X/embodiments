@@ -13,6 +13,7 @@ members = [
     "drivers/sx-stereolabs-sensors",
     "drivers/sx-realtime",
     "drivers/sx-socketcan",
+    "drivers/sx-piper-can",
     "drivers/sx-zlg-usbcanfd",
     "drivers/sx-embodiment-bodies",
     "drivers/sx-embodiment-commission",

@@ -1,0 +1,24 @@
+[package]
+name = "sx-piper-can"
+description = "AgileX PiPER arm over CAN, ported from AgileX's piper_sdk 0.6.1, with the bench's guarded joint control"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# wire.rs translates AgileX's MIT-licensed piper_sdk 0.6.1 frame layouts (LICENSE-THIRD-PARTY).
+license = "Apache-2.0 AND MIT"
+publish.workspace = true
+
+[features]
+# A simulated PiPER controller answering as its firmware's CAN protocol does, for the suites of
+# every crate that drives a PiPER (`sim`).
+sim = []
+
+[dependencies]
+sx-embodiment-drivers.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+sx-piper-can = { path = ".", features = ["sim"] }
+
+[lints]
+workspace = true
