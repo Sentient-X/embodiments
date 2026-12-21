@@ -1603,6 +1603,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sx-fashionstar-uart"
+version = "0.1.0"
+dependencies = [
+ "sx-embodiment-drivers",
+ "sx-fashionstar-uart",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "sx-feetech-serial"
 version = "0.1.0"
 dependencies = [
@@ -1632,6 +1641,15 @@ dependencies = [
  "libc",
  "libm",
  "serde_json",
+]
+
+[[package]]
+name = "sx-piper-can"
+version = "0.1.0"
+dependencies = [
+ "sx-embodiment-drivers",
+ "sx-piper-can",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

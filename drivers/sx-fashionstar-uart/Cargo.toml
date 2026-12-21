@@ -1,0 +1,24 @@
+[package]
+name = "sx-fashionstar-uart"
+description = "FashionStar UART servos read only, ported from fashionstar-uart-sdk 1.3.12, and the StarArm102-LD leader"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# protocol.rs translates the MIT-licensed fashionstar-uart-sdk 1.3.12 packet layout (LICENSE-THIRD-PARTY).
+license = "Apache-2.0 AND MIT"
+publish.workspace = true
+
+[features]
+# A simulated StarArm102-LD answering monitor reads as its servos do, for the suites of every
+# crate that reads one (`sim`).
+sim = []
+
+[dependencies]
+sx-embodiment-drivers.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+sx-fashionstar-uart = { path = ".", features = ["sim"] }
+
+[lints]
+workspace = true
