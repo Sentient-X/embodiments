@@ -63,9 +63,10 @@ pub const CAMERA_LOCK_WAIT: Duration = Duration::from_secs(5);
 #[cfg(target_os = "linux")]
 const CAMERA_LOCK_POLL: Duration = Duration::from_millis(50);
 
+use sx_yubi::identity::Refused;
 #[cfg(target_os = "linux")]
-use sx_yubi::identity::Xu;
-use sx_yubi::identity::{CAMERA_XU_GUID as GUID, Refused};
+use sx_yubi::identity::VendorControl;
+use sx_yubi::model::{MODELS, WristCameraModel};
 
 impl From<Refused> for IdentityError {
     fn from(refused: Refused) -> Self {
@@ -236,22 +237,24 @@ impl std::ops::Deref for LockedCamera {
 #[cfg(target_os = "linux")]
 pub fn open_camera(node: &Path) -> Result<(LockedCamera, String), IdentityError> {
     let connection = Connection::pin(node, "video4linux")?;
-    if usb_model(&connection.usb)? != ("32e4".into(), "9230".into())
-        || !fs::read(connection.usb.join("descriptors"))?
-            .windows(GUID.len())
-            .any(|w| w == GUID)
-    {
+    let (vendor, product) = usb_model(&connection.usb)?;
+    let descriptors = fs::read(connection.usb.join("descriptors"))?;
+    let Some((model, unit)) = supported_model((&vendor, &product), &descriptors) else {
         return Err(IdentityError::Unsupported(
-            "not the supported Sonix camera".into(),
+            "not a supported wrist camera".into(),
         ));
-    }
+    };
     // Competing identity readers and captures must stop: the lock comes first.
     let lock = lock_camera(node, CAMERA_LOCK_WAIT)?;
     connection.verify(std::os::fd::AsRawFd::as_raw_fd(&lock))?;
     let camera = v4l::Device::with_path(node)?;
     connection.verify(camera.handle().fd())?;
     close_on_exec(camera.handle().fd())?;
-    let id = sx_yubi::identity::flash_uid(&XuFd(camera.handle().fd()))?;
+    let xu = XuFd {
+        fd: camera.handle().fd(),
+        unit,
+    };
+    let id = sx_yubi::identity::flash_uid(model.flash, &xu)?;
     Ok((
         LockedCamera {
             device: camera,
@@ -354,15 +357,19 @@ impl std::io::Read for Encoder {
     }
 }
 
-/// The camera's register-access extension control through `UVCIOC_CTRL_QUERY`.
+/// The camera's register-access extension unit through `UVCIOC_CTRL_QUERY`: the unit whose
+/// descriptor carries the model's GUID (`supported_model`), never an assumed number.
 #[cfg(target_os = "linux")]
-struct XuFd(std::os::fd::RawFd);
+struct XuFd {
+    fd: std::os::fd::RawFd,
+    unit: u8,
+}
 
 #[cfg(target_os = "linux")]
-impl Xu for XuFd {
+impl VendorControl for XuFd {
     type Error = IdentityError;
     #[allow(unsafe_code)]
-    fn query(&self, query: u8, bytes: &mut [u8; 4]) -> Result<(), IdentityError> {
+    fn query(&self, selector: u8, query: u8, bytes: &mut [u8]) -> Result<(), IdentityError> {
         #[repr(C)]
         struct Query {
             unit: u8,
@@ -372,19 +379,19 @@ impl Xu for XuFd {
             data: *mut u8,
         }
         let mut argument = Query {
-            unit: 3,
-            selector: 1,
+            unit: self.unit,
+            selector,
             query,
-            size: 4,
+            size: bytes.len() as u16,
             data: bytes.as_mut_ptr(),
         };
         let request = 0xc0000000
             | (std::mem::size_of::<Query>() as nix::libc::c_ulong) << 16
             | (b'u' as nix::libc::c_ulong) << 8
             | 0x21;
-        // SAFETY: repr(C) matches uvc_xu_control_query; the live writable four-byte
-        // buffer and argument outlive this synchronous ioctl. Kernel receives size=4.
-        let result = unsafe { nix::libc::ioctl(self.0, request, &mut argument) };
+        // SAFETY: repr(C) matches uvc_xu_control_query; the live writable buffer and
+        // argument outlive this synchronous ioctl. Kernel receives size=bytes.len().
+        let result = unsafe { nix::libc::ioctl(self.fd, request, &mut argument) };
         if result < 0 {
             return Err(std::io::Error::last_os_error().into());
         }
@@ -404,8 +411,22 @@ fn discover_at(
     devices: &Path,
     read_camera: impl FnMut(&Path) -> Result<String, IdentityError>,
 ) -> Result<(DevicePaths, DevicePaths), IdentityError> {
-    let camera_nodes = candidates(classes, devices, "video4linux", ("32e4", "9230"))?;
-    let encoder_nodes = candidates(classes, devices, "tty", ("303a", "1001"))?;
+    let camera_models: Vec<(String, String, [u8; 16])> = MODELS
+        .iter()
+        .map(|m| {
+            (
+                format!("{:04x}", m.usb.0),
+                format!("{:04x}", m.usb.1),
+                m.extension_unit,
+            )
+        })
+        .collect();
+    let camera_models: Vec<ModelFilter<'_>> = camera_models
+        .iter()
+        .map(|(v, p, guid)| ((v.as_str(), p.as_str()), Some(*guid)))
+        .collect();
+    let camera_nodes = candidates(classes, devices, "video4linux", &camera_models)?;
+    let encoder_nodes = candidates(classes, devices, "tty", &[(("303a", "1001"), None)])?;
     let (cameras, busy) = identify(camera_nodes.iter().map(PathBuf::as_path), read_camera)?;
     let (encoders, _) = identify(encoder_nodes.iter().map(PathBuf::as_path), |node| {
         let parent = class_usb_parent(&classes.join("tty").join(node.file_name().unwrap()))?
@@ -440,11 +461,42 @@ fn class_usb_parent(entry: &Path) -> Result<Option<PathBuf>, IdentityError> {
         .map(Path::to_path_buf))
 }
 
+/// The supported wrist camera model behind sysfs `idVendor`/`idProduct` (lower hex) and its
+/// raw `descriptors`, with the id of the extension unit carrying the model's GUID: a UVC
+/// extension-unit descriptor is `bLength, 0x24, 0x06, bUnitID, guidExtensionCode…`, so the
+/// unit id is the byte before the GUID. A model's ids without its unit is another camera.
+fn supported_model(
+    usb: (&str, &str),
+    descriptors: &[u8],
+) -> Option<(&'static WristCameraModel, u8)> {
+    MODELS.iter().find_map(|model| {
+        let (vendor, product) = model.usb;
+        if usb
+            != (
+                format!("{vendor:04x}").as_str(),
+                format!("{product:04x}").as_str(),
+            )
+        {
+            return None;
+        }
+        let at = descriptors
+            .windows(16)
+            .position(|window| window == model.extension_unit)?;
+        (at >= 4 && descriptors[at - 2..at] == [0x24, 0x06]).then(|| (model, descriptors[at - 1]))
+    })
+}
+
+/// A USB model (`idVendor`, `idProduct` in lower hex) and, for a camera, the extension-unit
+/// GUID its descriptors must carry.
+type ModelFilter<'a> = ((&'a str, &'a str), Option<[u8; 16]>);
+
+/// The device nodes of `class` whose USB parent is one of `models`: an encoder by its ids
+/// alone (`None`), a camera also by the extension unit its model names.
 fn candidates(
     classes: &Path,
     devices: &Path,
     class: &str,
-    model: (&str, &str),
+    models: &[ModelFilter<'_>],
 ) -> Result<Vec<PathBuf>, IdentityError> {
     let entries = match fs::read_dir(classes.join(class)) {
         Ok(entries) => entries,
@@ -458,16 +510,21 @@ fn candidates(
             continue;
         };
         let (vendor, product) = usb_model(&parent)?;
-        if (vendor.as_str(), product.as_str()) != model {
+        let Some((_, guid)) = models
+            .iter()
+            .find(|(model, _)| (vendor.as_str(), product.as_str()) == *model)
+        else {
             continue;
-        }
+        };
         // This supported UVC interface exposes video at index 0 and metadata at 1.
         // Filter from sysfs before issuing any vendor request; never probe unrelated USB.
-        if class == "video4linux"
-            && (fs::read_to_string(entry.path().join("index"))?.trim() != "0"
-                || !fs::read(parent.join("descriptors"))?
-                    .windows(GUID.len())
-                    .any(|w| w == GUID))
+        if class == "video4linux" && fs::read_to_string(entry.path().join("index"))?.trim() != "0" {
+            continue;
+        }
+        if let Some(guid) = guid
+            && !fs::read(parent.join("descriptors"))?
+                .windows(guid.len())
+                .any(|w| w == guid)
         {
             continue;
         }
@@ -554,7 +611,7 @@ pub mod test_support {
             fs::write(parent.join("idVendor"), model.0).unwrap();
             fs::write(parent.join("idProduct"), model.1).unwrap();
             fs::write(parent.join("serial"), id).unwrap();
-            fs::write(parent.join("descriptors"), GUID).unwrap();
+            fs::write(parent.join("descriptors"), sx_yubi::identity::SONIX_XU_GUID).unwrap();
             fs::write(entry.join("index"), index).unwrap();
             symlink(&parent, entry.join("device")).unwrap();
             fs::write(root.join("dev").join(name), id).unwrap();
