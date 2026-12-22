@@ -479,10 +479,13 @@ fn supported_model(
         {
             return None;
         }
+        // `bLength, 0x24 (CS_INTERFACE), 0x06 (VC_EXTENSION_UNIT), bUnitID, guid…`: the
+        // GUID at `at` puts the unit id at `at - 1` and the two subtype bytes before it.
         let at = descriptors
             .windows(16)
             .position(|window| window == model.extension_unit)?;
-        (at >= 4 && descriptors[at - 2..at] == [0x24, 0x06]).then(|| (model, descriptors[at - 1]))
+        (at >= 4 && descriptors[at - 3..at - 1] == [0x24, 0x06])
+            .then(|| (model, descriptors[at - 1]))
     })
 }
 
@@ -652,6 +655,53 @@ pub mod test_support {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A VideoControl extension-unit descriptor as the kernel's `descriptors` file carries
+    /// it: `bLength, CS_INTERFACE, VC_EXTENSION_UNIT, bUnitID, guid, bNumControls, bNrInPins,
+    /// baSourceID, bControlSize, bmControls, iExtension`.
+    fn extension_unit(unit: u8, guid: [u8; 16]) -> Vec<u8> {
+        let mut xu = vec![0, 0x24, 0x06, unit];
+        xu.extend_from_slice(&guid);
+        xu.extend_from_slice(&[24, 1, 2, 2, 0xff, 0xff, 0]);
+        xu[0] = xu.len() as u8;
+        xu
+    }
+
+    /// Each model is known by its ids and its own extension unit, whose id is read from the
+    /// descriptor rather than assumed (the Sonix unit is 3 and the SunplusIT unit 4 on the
+    /// units seen, but a firmware may number them otherwise).
+    #[test]
+    fn supported_model_reads_the_unit_id_before_the_guid() {
+        use sx_yubi::identity::{FlashReader, SONIX_XU_GUID, SUNPLUSIT_XU_GUID};
+        let other = [0x11; 16];
+        // A device descriptor's tail, then a processing unit, then the units.
+        let mut sonix = vec![0x12, 0x01, 0x00, 0x02, 0xef, 0x02, 0x01, 0x40];
+        sonix.extend_from_slice(&[11, 0x24, 0x05, 2, 1, 0, 0, 2, 0x00, 0x02, 0]);
+        sonix.extend(extension_unit(3, SONIX_XU_GUID));
+        let (model, unit) = supported_model(("32e4", "9230"), &sonix).unwrap();
+        assert_eq!((model.flash, unit), (FlashReader::Sonix, 3));
+
+        let mut sunplus = vec![0x12, 0x01, 0x00, 0x02, 0xef, 0x02, 0x01, 0x40];
+        sunplus.extend(extension_unit(3, other));
+        sunplus.extend(extension_unit(4, SUNPLUSIT_XU_GUID));
+        let (model, unit) = supported_model(("32e4", "0234"), &sunplus).unwrap();
+        assert_eq!((model.flash, unit), (FlashReader::SunplusIt, 4));
+        let mut renumbered = vec![0x12, 0x01, 0x00, 0x02, 0xef, 0x02, 0x01, 0x40];
+        renumbered.extend(extension_unit(7, SUNPLUSIT_XU_GUID));
+        assert_eq!(
+            supported_model(("32e4", "0234"), &renumbered).map(|(_, unit)| unit),
+            Some(7)
+        );
+
+        // The ids of one model with the unit of the other, or the GUID outside an
+        // extension-unit descriptor, is nobody's camera.
+        assert!(supported_model(("32e4", "9230"), &sunplus).is_none());
+        assert!(supported_model(("32e4", "0234"), &sonix).is_none());
+        let mut loose = vec![0; 8];
+        loose.extend_from_slice(&SONIX_XU_GUID);
+        assert!(supported_model(("32e4", "9230"), &loose).is_none());
+        assert!(supported_model(("32e4", "1234"), &sonix).is_none());
+    }
 
     #[cfg(target_os = "linux")]
     fn lock_probe(path: &Path) -> nix::Result<()> {
