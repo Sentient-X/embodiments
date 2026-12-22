@@ -425,6 +425,7 @@ impl UsbCanFd {
             index,
             options,
             round_trips: RoundTripWindow::default(),
+            read_past: 0,
         })
     }
 }
@@ -758,6 +759,8 @@ pub struct Channel {
     options: ChannelOptions,
     /// How long the motor protocol's commands waited for their answers ([`CanPort::answered`]).
     round_trips: RoundTripWindow,
+    /// Data frames read past because a `CanFrame` cannot hold them exactly ([`exact`]).
+    read_past: u64,
 }
 
 impl Channel {
@@ -1062,6 +1065,22 @@ impl Channel {
     }
 }
 
+/// `frame` as a `CanFrame`, when one holds it exactly: a data frame of eight bytes whose id
+/// width says its format. A remote request, a long FD frame, a short frame (its missing bytes
+/// would read as zeros) and an extended frame with an 11-bit id (it would read as the standard
+/// frame of that id) are not.
+#[must_use]
+fn exact(frame: &crate::wire::RxFrame) -> Option<CanFrame> {
+    let representable = !frame.remote
+        && frame.len == 8
+        && !(frame.extended && frame.id <= sx_embodiment_drivers::can::STANDARD_ID_MAX);
+    representable.then(|| {
+        let mut data = [0_u8; 8];
+        data.copy_from_slice(&frame.data[..8]);
+        CanFrame { id: frame.id, data }
+    })
+}
+
 impl CanPort for Channel {
     /// Queue one classic frame; an identifier above 11 bits is sent extended. Returns at once:
     /// the I/O thread sends it in the next batch. A batch that failed since the last send is
@@ -1097,36 +1116,28 @@ impl CanPort for Channel {
         self.enqueue(&batch[..frames.len()], true)
     }
 
-    /// The next classic data frame, or `None` when nothing is pending. CAN FD frames longer
-    /// than 8 bytes and remote frames are not classic data and are read past; a full receive
-    /// ring's losses are reported once.
+    /// The next classic data frame, or `None` when nothing is pending. A frame a `CanFrame`
+    /// cannot hold exactly ([`exact`]: remote, long FD, short, extended with an 11-bit id) is
+    /// read past and counted as `rx_read_past`; a full receive ring's losses are reported once.
     fn receive(&mut self) -> io::Result<Option<CanFrame>> {
-        loop {
-            let Some(frame) = self.receive_frame()? else {
-                return Ok(None);
-            };
-            if frame.remote || frame.len > 8 {
-                continue;
+        while let Some(frame) = self.receive_frame()? {
+            match exact(&frame) {
+                Some(frame) => return Ok(Some(frame)),
+                None => self.read_past += 1,
             }
-            let mut data = [0_u8; 8];
-            data.copy_from_slice(&frame.data[..8]);
-            return Ok(Some(CanFrame { id: frame.id, data }));
         }
+        Ok(None)
     }
 
     /// As `receive`, waiting until `deadline` for a classic frame.
     fn receive_until(&mut self, deadline: Instant) -> io::Result<Option<CanFrame>> {
-        loop {
-            let Some(frame) = self.receive_frame_until(deadline)? else {
-                return Ok(None);
-            };
-            if frame.remote || frame.len > 8 {
-                continue;
+        while let Some(frame) = self.receive_frame_until(deadline)? {
+            match exact(&frame) {
+                Some(frame) => return Ok(Some(frame)),
+                None => self.read_past += 1,
             }
-            let mut data = [0_u8; 8];
-            data.copy_from_slice(&frame.data[..8]);
-            return Ok(Some(CanFrame { id: frame.id, data }));
         }
+        Ok(None)
     }
 
     /// A frame may wait behind one outstanding batch, then go in its own: each the device's
@@ -1179,6 +1190,7 @@ impl CanPort for Channel {
         vec![
             ("rx_frames", channel.rx_frames),
             ("rx_lost", channel.rx_lost),
+            ("rx_read_past", self.read_past),
             ("bus_errors", channel.bus_errors),
             ("tx_queued", channel.tx_queued),
             ("tx_queue_full", channel.tx_queue_full),
@@ -1229,6 +1241,54 @@ impl Drop for Channel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a frame a `CanFrame` holds exactly is delivered: eight data bytes, and an extended
+    /// id only above 11 bits. A short status frame would otherwise read as a healthy all-zero
+    /// one, and an extended 0x2A1 as the standard 0x2A1.
+    #[test]
+    fn only_exact_frames_are_delivered() {
+        let mut data = [0_u8; 64];
+        data[..8].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        let frame = |id, extended, remote, len| crate::wire::RxFrame {
+            id,
+            extended,
+            remote,
+            len,
+            data,
+            ..crate::wire::RxFrame::EMPTY
+        };
+        let delivered = |id| {
+            Some(CanFrame {
+                id,
+                data: [1, 2, 3, 4, 5, 6, 7, 8],
+            })
+        };
+        assert_eq!(exact(&frame(0x2A1, false, false, 8)), delivered(0x2A1));
+        assert_eq!(exact(&frame(0x800, true, false, 8)), delivered(0x800));
+        assert_eq!(exact(&frame(0x7FF, false, false, 8)), delivered(0x7FF));
+        assert_eq!(exact(&frame(0x2A1, false, false, 2)), None, "a short frame");
+        assert_eq!(
+            exact(&frame(0x2A1, false, false, 0)),
+            None,
+            "an empty frame"
+        );
+        assert_eq!(
+            exact(&frame(0x2A1, false, false, 12)),
+            None,
+            "a long FD frame"
+        );
+        assert_eq!(
+            exact(&frame(0x2A1, true, false, 8)),
+            None,
+            "an extended 11-bit id"
+        );
+        assert_eq!(exact(&frame(0x7FF, true, false, 8)), None, "extended 0x7FF");
+        assert_eq!(
+            exact(&frame(0x2A1, false, true, 8)),
+            None,
+            "a remote request"
+        );
+    }
 
     /// An empty bus is told from a wedged adapter by what arrived during the refusals: a run of
     /// status-1 refusals with nothing received is nothing answering, never a power cycle.
