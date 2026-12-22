@@ -377,21 +377,22 @@ mod engine {
     }
 
     impl Engine {
-        /// Default for cameras without an independently qualified alternate.
+        /// Stream on the smallest isochronous alternate carrying `payload` bytes per
+        /// interval: the camera's committed `dwMaxPayloadTransferSize`, or the model's
+        /// smaller budget when two cameras behind one high-speed hub would otherwise
+        /// over-book the bus (sx#7289).
         pub fn start(
             device: Device,
             camera: &UvcCamera,
             probe: &Probe,
             high_speed: bool,
             clock: crate::source::MonotonicClock,
+            payload: u32,
         ) -> io::Result<Self> {
-            let Some(alt) = camera.alt_for(probe.max_payload_transfer_size) else {
+            let Some(alt) = camera.alt_for(payload) else {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
-                    format!(
-                        "no isochronous bandwidth carries {} bytes per interval",
-                        probe.max_payload_transfer_size
-                    ),
+                    format!("no isochronous bandwidth carries {payload} bytes per interval"),
                 ));
             };
             let frequency = if camera.clock_frequency_hz != 0 {

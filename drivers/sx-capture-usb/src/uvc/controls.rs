@@ -15,7 +15,7 @@
 use std::io;
 
 use sx_yubi::camera::{ExposureConfig, Setting};
-use sx_yubi::identity::{CAMERA_XU_SELECTOR, Refused, Xu};
+use sx_yubi::identity::{Refused, VendorControl};
 
 use crate::usb::{CLASS_INTERFACE_IN, CLASS_INTERFACE_OUT, Control};
 
@@ -278,28 +278,31 @@ impl std::fmt::Display for XuError {
     }
 }
 
-impl<C: Control> Xu for ExtensionUnit<'_, C> {
+impl<C: Control> VendorControl for ExtensionUnit<'_, C> {
     type Error = XuError;
 
-    fn query(&self, query: u8, bytes: &mut [u8; 4]) -> Result<(), XuError> {
+    fn query(&self, selector: u8, request: u8, data: &mut [u8]) -> Result<(), XuError> {
         let failed = |error: io::Error| XuError(format!("extension unit: {error}"));
-        if query == SET_CUR {
-            set(
-                self.control,
-                &self.entities,
-                self.entities.extension_unit,
-                CAMERA_XU_SELECTOR,
-                bytes,
-            )
-            .map_err(failed)
+        let unit = self.entities.extension_unit;
+        if request == SET_CUR {
+            set(self.control, &self.entities, unit, selector, data).map_err(failed)
         } else {
-            *bytes = get::<4>(
-                self.control,
-                &self.entities,
-                self.entities.extension_unit,
-                CAMERA_XU_SELECTOR,
-            )
-            .map_err(failed)?;
+            let read = self
+                .control
+                .control_in(
+                    CLASS_INTERFACE_IN,
+                    GET_CUR,
+                    u16::from(selector) << 8,
+                    index(unit, self.entities.interface),
+                    data,
+                )
+                .map_err(failed)?;
+            if read != data.len() {
+                return Err(XuError(format!(
+                    "extension unit answered {read} of {} bytes",
+                    data.len()
+                )));
+            }
             Ok(())
         }
     }
@@ -551,13 +554,29 @@ pub(crate) mod tests {
             entities: ENTITIES,
         };
         let mut bytes = [0x1f, 0x10, 0, 0xff];
-        xu.query(SET_CUR, &mut bytes).unwrap();
+        xu.query(1, SET_CUR, &mut bytes).unwrap();
         let mut read = [0; 4];
-        xu.query(GET_CUR, &mut read).unwrap();
+        xu.query(1, GET_CUR, &mut read).unwrap();
         assert_eq!(read, [0x1f, 0x10, 0, 0xff]);
         assert_eq!(
             controls.log.borrow()[0],
             (0x21, 0x01, 0x0100, 0x0300, bytes.to_vec())
+        );
+        // A SunplusIT reader's two-byte address select and one-byte data move reach the
+        // same unit under their own selectors.
+        let mut address = 0x2c24_u16.to_le_bytes();
+        xu.query(2, SET_CUR, &mut address).unwrap();
+        xu.query(3, SET_CUR, &mut [0x5a]).unwrap();
+        let mut byte = [0];
+        xu.query(3, GET_CUR, &mut byte).unwrap();
+        assert_eq!(byte, [0x5a]);
+        assert_eq!(
+            controls.log.borrow()[2],
+            (0x21, 0x01, 0x0200, 0x0300, address.to_vec())
+        );
+        assert_eq!(
+            controls.log.borrow()[3],
+            (0x21, 0x01, 0x0300, 0x0300, vec![0x5a])
         );
     }
 }
