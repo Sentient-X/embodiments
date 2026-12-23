@@ -108,7 +108,17 @@ impl RoundTripWindow {
     }
 }
 
-/// One classic CAN data frame.
+/// The widest standard (11-bit) CAN id. A [`CanFrame`] id above it is an extended frame.
+pub const STANDARD_ID_MAX: u32 = 0x7FF;
+
+/// One classic CAN data frame of exactly eight data bytes. Its format is its id's width: at or
+/// below [`STANDARD_ID_MAX`] a standard frame, above it an extended one.
+///
+/// A link delivers only frames it can represent exactly. A frame of fewer than eight bytes (its
+/// missing bytes would read as zeros, so a short status frame would read as a healthy one), an
+/// extended frame whose id fits 11 bits (it would read as the standard frame of that id), a
+/// remote request and an error frame are read past and counted, never delivered. A transport
+/// that does not read a length (Damiao's USB2CAN, `sx-damiao-can::usb2can`) says so.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct CanFrame {
     /// The arbitration id: 11-bit standard or 29-bit extended, as the bus's protocol uses.
