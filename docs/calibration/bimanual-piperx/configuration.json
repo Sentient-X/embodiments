@@ -1,0 +1,59 @@
+{
+  "schema": "sx.robot-instance/v1",
+  "embodiment": "99f48354e90fee02c68e2e939271db180f67a6818e7e99beb1ca21e125327fa0",
+  "units": [
+    {
+      "kind": "camera",
+      "slot": "left_wrist_camera_color",
+      "unit": "bimanual-piperx/left-wrist-camera"
+    },
+    {
+      "kind": "camera",
+      "slot": "overhead_camera_color",
+      "unit": "bimanual-piperx/overhead-camera"
+    },
+    {
+      "kind": "camera",
+      "slot": "right_wrist_camera_color",
+      "unit": "bimanual-piperx/right-wrist-camera"
+    },
+    {
+      "kind": "component",
+      "slot": "left_arm",
+      "unit": "bimanual-piperx/left-arm"
+    },
+    {
+      "kind": "component",
+      "slot": "left_gripper",
+      "unit": "bimanual-piperx/left-gripper"
+    },
+    {
+      "kind": "component",
+      "slot": "right_arm",
+      "unit": "bimanual-piperx/right-arm"
+    },
+    {
+      "kind": "component",
+      "slot": "right_gripper",
+      "unit": "bimanual-piperx/right-gripper"
+    }
+  ],
+  "calibrations": [
+    "2e3990ea911dbff056c569b59fac7b2a4f16040f71c59bf9ec185e8abf8dc332",
+    "3006cfc414cd642e10754c27936787a982fb7a42324852806b6d6922cdad9806",
+    "3b3bc259d9f965bcd73fcd06ffd559521eedfc0c812a76c92593273a2b713c8f",
+    "491498e3bd63389545006a6b40f4e66a88de55a740fa951a1f797d81fd4aeb34",
+    "4c2b00d0f3573a91c1a8112441ae303591e115d174994f9064c7f4731d1b43ba",
+    "4d315c7f252c8bdda292432d3e37ec43acb17e807e88060a115d28c9be77ae83",
+    "6636e36566c142534002daf794d1f6eb286b450151bc866c7aeff4da9256f591",
+    "7b9dffc29249a970a6c58c334e072996fa093a1069815788075476af58042373",
+    "7f695c6c6057616cf18a3faf6582ca15e026885f461a04633f191a6b435550d0",
+    "81ea518690c706b54acc0d57762113b7536d9180c932065ce7da7780d63a571e",
+    "9feec5d2a831d3fb847375f9f429846e56ea2aacd342ca5e751da16cfe3b5e36",
+    "ad5d85e5ffe7f514e447dc9c10e73c1922cbc7a6debdec7a0cc90b0c46e78376",
+    "ae69b3d1c961b31f47938c210efff1c244695f3d0616d2d670e2f98d509b943e",
+    "b1065ae2b8c784f4c2eec69a3465d4682525de84107d525b935373338efb179d",
+    "b3664deb6ac1c6873bcdd80e6e662af05a145a44a4cbbcf9d3ea1ba42201adc2",
+    "e84a5826f698ff7a8f7f177810f6ac554dca9eb451a4f7f1c4431a8de720475f"
+  ]
+}

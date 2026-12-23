@@ -84,7 +84,8 @@ def test_every_tool_is_a_tool_frame(name: str) -> None:
 
 @pytest.mark.parametrize("name", list(BODIES))
 def test_the_declared_front_agrees_with_the_body(name: str) -> None:
-    """Two tools part along the body's left; a camera not on a tool looks ahead, upright."""
+    """Two tools part along the body's left; a camera not on a tool looks ahead, upright, or
+    straight down with the top of its picture ahead."""
     body = _body(name)
     kinematics, root = Kinematics.of(body.urdf_bytes), root_link(body)
     forward, left, up = _in_root(body, root)
@@ -112,8 +113,11 @@ def test_the_declared_front_agrees_with_the_body(name: str) -> None:
         except KinematicsError:
             continue
         image_right, image_down, view = pose[:3, :3].T
-        assert view @ forward > 0.5, (name, frame, view)
         assert image_right @ -left > 0.5, (name, frame, image_right)
+        if view @ -up > 0.99:  # an overhead camera
+            assert image_down @ -forward > 0.5, (name, frame, image_down)
+            continue
+        assert view @ forward > 0.5, (name, frame, view)
         assert image_down @ -up > 0.5, (name, frame, image_down)
 
 
