@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sx_embodiment_drivers::can::CanFrame;
+use sx_piper_can::limits::{narrow_inside_lower, narrow_inside_upper};
 use sx_piper_can::sim::{self, SimClock, SimPort};
 use sx_piper_can::{
     DispatchPhase, GuardedPiper, PiperError, PiperLimits, PiperRecovery, SetupKind, wire,
@@ -838,4 +839,114 @@ fn recovery_holds_its_endpoint_for_a_whole_period_before_handing_over() {
         dispatches >= 2,
         "the target is refreshed while settling, got {dispatches}"
     );
+}
+
+// --- the wire grid at a bound (sx#7612, the class of sx#7493) ---
+
+/// The joint-1 integers in the last joint target sent.
+fn last_joint_1(port: &SimPort) -> i32 {
+    let frame = sent(port)
+        .into_iter()
+        .rev()
+        .find(|f| f.id == wire::JOINT_CTRL[0])
+        .expect("a joint target");
+    i32::from_be_bytes(frame.data[..4].try_into().expect("four bytes"))
+}
+
+/// 2.6179 rad is 149994.6 mdeg: nearest rounding gives 149995, past the bound.
+const UPPER_1: i32 = 149_994;
+
+/// Feedback one wire unit past joint 1's upper bound is normalized onto the bound; holding that
+/// pose (at startup, then as a command) is sent one unit inside it, never refused or sent past.
+#[test]
+fn a_hold_at_a_normalized_off_grid_bound_is_sent_inside() {
+    let (port, clock) = sim::controller();
+    port.firmware().joints_millideg[0] = UPPER_1 + 2;
+    let mut piper = GuardedPiper::new(port.clone(), clock, limits()).expect("open");
+    port.run(Duration::from_millis(20));
+    piper.enable().expect("enabled");
+    assert_eq!(last_joint_1(&port), UPPER_1, "the startup hold");
+    piper.wait(Duration::from_millis(200)).expect("idle");
+    let measured = piper.held_state().expect("held");
+    piper
+        .command(&as_target(measured))
+        .expect("a hold at the bound");
+    assert_eq!(last_joint_1(&port), UPPER_1, "the commanded hold");
+}
+
+/// A step the arm's common scaling lands within half a wire unit of joint 1's bound (inside
+/// it, as admission leaves it) is sent one unit inside, not refused.
+#[test]
+fn a_step_within_half_a_unit_of_a_bound_is_sent_inside() {
+    let (port, clock) = sim::controller();
+    port.firmware().joints_millideg[0] = UPPER_1 - 10;
+    let mut piper = GuardedPiper::new(port.clone(), clock, limits()).expect("open");
+    port.run(Duration::from_millis(20));
+    piper.enable().expect("enabled");
+    piper.wait(Duration::from_millis(200)).expect("idle");
+    let mut target = as_target(piper.held_state().expect("held"));
+    // 149994.57 mdeg: inside the bound, and nearest rounding gives 149995, past it.
+    target[0] = 2.6179 - 0.05 / wire::MILLIDEG_PER_RAD;
+    piper
+        .command(&target)
+        .expect("inside the bound, so admitted");
+    assert_eq!(last_joint_1(&port), UPPER_1);
+}
+
+/// Every example bound: a joint exactly at it goes on the wire at or inside it.
+#[test]
+fn every_example_bound_is_held_on_the_wire_inside() {
+    let limits = limits();
+    for i in 0..6 {
+        for (bound, narrowed) in [
+            (limits.lower[i], narrow_inside_lower(limits.lower[i])),
+            (limits.upper[i], narrow_inside_upper(limits.upper[i])),
+        ] {
+            let mut joints = [0.0f32; 6];
+            joints[i] = narrowed;
+            let sent = limits.wire_joints(&joints).expect("finite")[i];
+            let radians = wire::millideg_to_rad(sent);
+            assert!(
+                limits.lower[i] <= radians && radians <= limits.upper[i],
+                "joint{}: {bound} sent as {sent}",
+                i + 1
+            );
+        }
+    }
+}
+
+/// Only a joint inside its bound and rounding past it moves: a joint already on the grid keeps
+/// its integer, and a joint outside its bound is left as rounded for the recheck to refuse.
+#[test]
+#[allow(clippy::cast_possible_truncation)] // joints are f32 on this path
+fn wire_joints_moves_only_what_rounds_past_a_bound() {
+    let limits = limits();
+    let on_grid = [
+        wire::millideg_to_rad(UPPER_1) as f32,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    ];
+    assert_eq!(limits.wire_joints(&on_grid).expect("inside")[0], UPPER_1);
+    let mut near = [0.0f32; 6];
+    near[0] = wire::millideg_to_rad(1_000) as f32;
+    assert_eq!(limits.wire_joints(&near).expect("inside")[0], 1_000);
+    let outside = [2.6181f32, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let rounded = wire::rad_to_millideg(f64::from(outside[0])).expect("finite");
+    assert_eq!(limits.wire_joints(&outside).expect("rounded")[0], rounded);
+}
+
+/// A bench box narrower than one 0.001-degree unit holds no integer: refused, never sent past.
+#[test]
+fn a_box_holding_no_wire_integer_refuses() {
+    let mut narrow = limits();
+    narrow.lower[0] = 1.000_004;
+    narrow.upper[0] = 1.000_010;
+    let joints = [1.000_007f32, 0.0, 0.0, 0.0, 0.0, 0.0];
+    assert!(matches!(
+        narrow.wire_joints(&joints),
+        Err(PiperError::Unrepresentable)
+    ));
 }
