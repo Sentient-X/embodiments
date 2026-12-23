@@ -173,6 +173,37 @@ impl PiperLimits {
         self.require_position(&widen(&normalized))?;
         Ok(normalized)
     }
+    /// The joints' 0.001-degree integers for `joints`, never past a bound the joint is inside.
+    ///
+    /// Nearest rounding takes a joint within half a unit of a bound off the grid past it:
+    /// 2.6179 rad is 149994.6 mdeg, nearest 149995, outside, and the wire recheck then refused
+    /// the session's own command (sx#7612, the class of sx#7493). That integer steps one unit
+    /// back in. A joint already outside its bound is left as rounded, for the recheck to refuse.
+    ///
+    /// # Errors
+    ///
+    /// [`PiperError::Unrepresentable`] for a non-finite or out-of-range joint, or a joint whose
+    /// bounds hold no 0.001-degree integer.
+    pub fn wire_joints(&self, joints: &[f32]) -> Result<[i32; 6], PiperError> {
+        let mut millideg = [0i32; 6];
+        for (i, (slot, value)) in millideg.iter_mut().zip(joints).enumerate() {
+            let value = f64::from(*value);
+            let mut wire = rad_to_millideg(value).map_err(|_| PiperError::Unrepresentable)?;
+            let inside = self.lower[i] <= value && value <= self.upper[i];
+            if inside && millideg_to_rad(wire) > self.upper[i] {
+                wire -= 1;
+            } else if inside && millideg_to_rad(wire) < self.lower[i] {
+                wire += 1;
+            }
+            // A box narrower than one unit holds no integer: refuse rather than send past it.
+            let sent = millideg_to_rad(wire);
+            if inside && !(self.lower[i] <= sent && sent <= self.upper[i]) {
+                return Err(PiperError::Unrepresentable);
+            }
+            *slot = wire;
+        }
+        Ok(millideg)
+    }
 }
 
 /// An explicit MOVE-J correction to the nearest legal position, not calibration

@@ -25,7 +25,7 @@ use crate::limits::{
 use crate::wire::{
     self, CtrlMode, DRIVER_ENABLED, GRIPPER_FAULT, GRIPPER_FEEDBACK, GripperCode, JOINT_FEEDBACK,
     MICRON_PER_METER, MOTOR_FEEDBACK, MOTOR_PROTECTION, Status, joint_pair, meters_to_micron,
-    millideg_to_rad, rad_to_millideg,
+    millideg_to_rad,
 };
 
 /// How long a startup or disable loop waits between snapshots (`guarded.py:770`, `time.sleep(0.01)`).
@@ -753,16 +753,13 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
     /// MOVE-J in CAN mode, the six joints, then the gripper aperture (`guarded.py:772-779`,
     /// `:828-834`): the frames the SDK's `MotionCtrl_2`, `JointCtrl` and `GripperCtrl` wrote.
     fn dispatch(&mut self, target: Position, speed_pct: u8) -> Result<(), PiperError> {
-        let (millideg, aperture_um) = Self::wire(&target)?;
+        let (millideg, aperture_um) = self.wire(&target)?;
         self.dispatch_wire(millideg, aperture_um, speed_pct)
     }
 
     /// The joints' 0.001-degree and the aperture's 0.001-mm integers for `target`.
-    fn wire(target: &Position) -> Result<([i32; 6], i32), PiperError> {
-        let mut millideg = [0i32; 6];
-        for (slot, value) in millideg.iter_mut().zip(&target[..6]) {
-            *slot = rad_to_millideg(f64::from(*value)).map_err(|_| PiperError::Unrepresentable)?;
-        }
+    fn wire(&self, target: &Position) -> Result<([i32; 6], i32), PiperError> {
+        let millideg = self.limits.wire_joints(&target[..6])?;
         let aperture_um = meters_to_micron(aperture_from_drive(f64::from(target[6])))
             .map_err(|_| PiperError::Unrepresentable)?;
         Ok((millideg, aperture_um))
@@ -819,10 +816,8 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
         }
         // Recheck what the wire will carry, not only the float proposal.
         let mut wire_target = [0.0f64; 7];
-        let mut millideg = [0i32; 6];
+        let millideg = self.limits.wire_joints(&proposal[..6])?;
         for i in 0..6 {
-            millideg[i] =
-                rad_to_millideg(f64::from(proposal[i])).map_err(|_| PiperError::Unrepresentable)?;
             wire_target[i] = millideg_to_rad(millideg[i]);
         }
         let wire_aperture = meters_to_micron(aperture).map_err(|_| PiperError::Unrepresentable)?;
