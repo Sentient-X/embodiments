@@ -43,6 +43,9 @@ pub enum LeaderError {
         "calibration requires seven finite zeros, nonzero scales, and nonnegative input margins"
     )]
     Calibration,
+    #[cfg(any(test, feature = "sim"))]
+    #[error("leader pose requires one in-range, representable angle per joint")]
+    Pose,
     #[error("leader read budget must be finite and positive")]
     Budget,
     #[error("leader serial link failed: {0}")]
@@ -62,7 +65,8 @@ pub enum LeaderError {
 }
 
 /// Whether the encoders' whole turns are taken as calibrated or chosen at startup.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum EncoderTurns {
     Calibrated,
     StartupModelRange,
@@ -70,7 +74,8 @@ pub enum EncoderTurns {
 
 /// `q_rad = radians((encoder_deg - session_turns_deg - zero_deg) * scale)`, every coordinate
 /// explicit; no vendor signs or offsets assumed.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StarArmCalibration {
     pub zero_deg: [f64; 7],
     pub scale: [f64; 7],
@@ -253,6 +258,42 @@ impl<S: SerialPort, C: Clock> StarArmLeader<S, C> {
             turns[i] = 360.0 * first;
         }
         Ok(turns)
+    }
+}
+
+#[cfg(any(test, feature = "sim"))]
+impl StarArmLeader<crate::sim::SimLeader, crate::sim::SimClock> {
+    /// Set a simulated joint pose in radians, then read it through the normal serial exchange.
+    ///
+    /// # Errors
+    /// Refuses incomplete or unrepresentable poses before encoding, then all errors of
+    /// [`Self::read`]. A saturating float cast in the simulated servo must never turn an
+    /// invalid input into a plausible encoder reading.
+    pub fn read_at(&mut self, pose: &[f64]) -> Result<LeaderSample, LeaderError> {
+        if pose.len() != JOINTS.len() {
+            return Err(LeaderError::Pose);
+        }
+        let mut degrees = [0.0; JOINTS.len()];
+        for (i, angle) in pose.iter().enumerate() {
+            // A whole turn outside the model is not a valid startup pose, even if
+            // startup turn selection would wrap that encoder back into range.
+            if !(LOWER[i]..=UPPER[i]).contains(angle) {
+                return Err(LeaderError::Pose);
+            }
+            degrees[i] =
+                self.calibration.zero_deg[i] + angle.to_degrees() / self.calibration.scale[i];
+            let ticks = (degrees[i] * 10.0).round();
+            // Exact integer comparison after rounding to servo ticks.
+            #[allow(clippy::float_cmp)]
+            let sentinel = ticks == f64::from(crate::protocol::NO_READING.0);
+            if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&ticks) || sentinel {
+                return Err(LeaderError::Pose);
+            }
+        }
+        for (i, value) in degrees.into_iter().enumerate() {
+            self.port.set_degrees(i, value);
+        }
+        self.read()
     }
 }
 

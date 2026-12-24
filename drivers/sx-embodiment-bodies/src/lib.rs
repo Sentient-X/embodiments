@@ -61,6 +61,11 @@
 //! it; the vendor crate then sends every motor of that chain its disable before refusing, and
 //! names any whose disable could not be sent, which may still hold torque.
 
+#[cfg(feature = "replay")]
+pub mod leader;
+#[cfg(feature = "replay")]
+pub mod replay;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -2325,6 +2330,9 @@ impl From<DynamixelChainError> for OpenError {
 /// What one bus's chain refused or failed, by its vendor's crate.
 #[derive(Debug, Error)]
 pub enum BusError {
+    #[cfg(feature = "replay")]
+    #[error(transparent)]
+    Replay(#[from] replay::PiperChainError),
     #[error(transparent)]
     Damiao(#[from] DamiaoChainError),
     #[error(transparent)]
@@ -2336,6 +2344,8 @@ pub enum BusError {
 impl ChainError for BusError {
     fn failure(&self) -> ChainFailure {
         match self {
+            #[cfg(feature = "replay")]
+            Self::Replay(error) => error.failure(),
             Self::Damiao(error) => error.failure(),
             Self::Feetech(error) => error.failure(),
             Self::Dynamixel(error) => error.failure(),
@@ -2344,6 +2354,8 @@ impl ChainError for BusError {
 
     fn motor_faults(&self) -> Vec<(u16, u8)> {
         match self {
+            #[cfg(feature = "replay")]
+            Self::Replay(error) => error.motor_faults(),
             Self::Damiao(error) => error.motor_faults(),
             Self::Feetech(error) => error.motor_faults(),
             Self::Dynamixel(error) => error.motor_faults(),

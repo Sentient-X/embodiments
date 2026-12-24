@@ -1608,6 +1608,7 @@ dependencies = [
 name = "sx-fashionstar-uart"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "sx-embodiment-drivers",
  "sx-fashionstar-uart",
  "thiserror 2.0.21",
@@ -1649,6 +1650,7 @@ dependencies = [
 name = "sx-piper-can"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "sx-embodiment-drivers",
  "sx-piper-can",
  "thiserror 2.0.21",

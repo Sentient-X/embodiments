@@ -43,6 +43,7 @@ pub fn drive_from_aperture(aperture: f64) -> f64 {
 
 /// Explicit bench limits and gripper feedback calibration; no hardware defaults.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "sim", derive(serde::Serialize))]
 pub struct PiperLimits {
     pub lower: [f64; 7],
     pub upper: [f64; 7],
@@ -373,48 +374,54 @@ pub fn widen(position: &Position) -> [f64; 7] {
     position.map(f64::from)
 }
 
+/// The reference controller setup for replay (`piper-limits.example.json`).
+///
+/// # Panics
+/// If the embedded example no longer satisfies the driver.
+#[cfg(any(test, feature = "sim"))]
+#[allow(clippy::approx_constant)]
+#[must_use]
+pub fn example() -> PiperLimits {
+    let step = 0.026_179_938_779_914_945;
+    let tol = 0.001_745_329_251_994_329_6;
+    PiperLimits {
+        lower: [
+            -2.6179,
+            0.0,
+            -2.967,
+            -1.553_343_034_274_953_2,
+            -1.22,
+            -2.09439,
+            0.0,
+        ],
+        upper: [
+            2.6179,
+            3.14,
+            0.0,
+            1.553_343_034_274_953_2,
+            1.22,
+            2.09439,
+            0.035,
+        ],
+        maximum_step: [step, step, step, step, step, step, 0.0008],
+        measured_endpoint_tolerance: [tol, tol, tol, tol, tol, tol, 0.0002],
+        maximum_age_s: 0.1,
+        maximum_skew_s: 0.04,
+        startup_timeout_s: 2.0,
+        control_hz: 10.0,
+        speed_pct: 5,
+        gripper_effort: 1000,
+        gripper_aperture_feedback_offset_m: 0.0,
+    }
+    .checked()
+    .expect("the example limits are valid")
+}
+
 #[cfg(test)]
 // Exact float comparison is the point: a bound is admitted or refused bit for bit.
 #[allow(clippy::float_cmp, clippy::approx_constant)]
 pub(crate) mod tests {
     use super::*;
-
-    /// `fleet/human-demonstrations/config/piper-limits.example.json`.
-    pub fn example() -> PiperLimits {
-        let step = 0.026_179_938_779_914_945;
-        let tol = 0.001_745_329_251_994_329_6;
-        PiperLimits {
-            lower: [
-                -2.6179,
-                0.0,
-                -2.967,
-                -1.553_343_034_274_953_2,
-                -1.22,
-                -2.09439,
-                0.0,
-            ],
-            upper: [
-                2.6179,
-                3.14,
-                0.0,
-                1.553_343_034_274_953_2,
-                1.22,
-                2.09439,
-                0.035,
-            ],
-            maximum_step: [step, step, step, step, step, step, 0.0008],
-            measured_endpoint_tolerance: [tol, tol, tol, tol, tol, tol, 0.0002],
-            maximum_age_s: 0.1,
-            maximum_skew_s: 0.04,
-            startup_timeout_s: 2.0,
-            control_hz: 10.0,
-            speed_pct: 5,
-            gripper_effort: 1000,
-            gripper_aperture_feedback_offset_m: 0.0,
-        }
-        .checked()
-        .expect("the example limits are valid")
-    }
 
     /// `fleet/human-demonstrations/config/piper-recovery.example.json` shape.
     pub fn recovery() -> PiperRecovery {
