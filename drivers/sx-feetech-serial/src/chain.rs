@@ -164,6 +164,10 @@
 //!   [`FeetechChain::clear_faults`] clears them. After an unproven stop every command is refused
 //!   until a stop is proven.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 pub use sx_embodiment_drivers::lerobot::{MotorCalibration, MotorNormMode};
@@ -474,6 +478,10 @@ fn float32(value: f64) -> f64 {
 
 #[derive(Debug, Error)]
 pub enum FeetechChainError {
+    #[error("attended control was cancelled")]
+    Cancelled,
+    #[error("the first command must hold the measured in-range position of servo {0}")]
+    FirstHold(u16),
     #[error(transparent)]
     Binding(#[from] BindingError),
     #[error(transparent)]
@@ -576,8 +584,16 @@ enum TorqueState {
     Released,
 }
 
+/// A demonstration may only release torque it attempted to acquire. Keep this
+/// separate from the control mode, which can reset on a failed read or write.
+struct Attendance {
+    cancelled: Arc<AtomicBool>,
+    attempted: Vec<bool>,
+}
+
 /// Bound Feetech servos on one serial link, in native state order.
 pub struct FeetechChain<P> {
+    attendance: Option<Attendance>,
     sms: SmsSts<P>,
     servos: Vec<FeetechServo>,
     axes: Vec<BoundAxis>,
@@ -859,6 +875,7 @@ impl<P: SerialPort> FeetechChain<P> {
         }
         let commandable = servos.iter().map(FeetechServo::commandable).collect();
         let mut chain = Self {
+            attendance: None,
             sms,
             servos,
             axes,
@@ -885,17 +902,7 @@ impl<P: SerialPort> FeetechChain<P> {
         chain.is_calibrated()?;
         // Check the entire chain on this same link. Even the first disable in
         // configure could release a held load if a later servo is still enabled.
-        for servo in &chain.servos {
-            let bus_id = servo.axis.binding.bus_id;
-            let (torque, result, error) = chain
-                .sms
-                .ph
-                .read1_byte_tx_rx(servo.scs_id(), SMS_STS_TORQUE_ENABLE);
-            expect(bus_id, (result, error))?;
-            if torque != 0 {
-                return Err(FeetechChainError::AlreadyEnabled { bus_id, torque });
-            }
-        }
+        chain.require_disabled()?;
         chain.configure()?;
         for servo in &chain.servos {
             if !chain.reader.add_param(servo.scs_id()) {
@@ -1431,7 +1438,54 @@ impl<P: SerialPort> FeetechChain<P> {
         self.sms.ph.port_mut()
     }
 
-    /// `FeetechMotorsBus.enable_torque`: `Torque_Enable` 1, then `Lock` 1, on every servo.
+    /// Open a demonstration session with cancellable, measured hold acquisition.
+    ///
+    /// # Errors
+    /// As for [`Self::open`]. A cancelled session cannot acquire torque.
+    pub fn open_attended(
+        port: P,
+        servos: Vec<FeetechServo>,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<Self, FeetechChainError> {
+        let mut chain = Self::open(port, servos)?;
+        chain.attendance = Some(Attendance {
+            cancelled,
+            attempted: vec![false; chain.servos.len()],
+        });
+        chain.check_session()?;
+        Ok(chain)
+    }
+
+    fn check_session(&self) -> Result<(), FeetechChainError> {
+        if self
+            .attendance
+            .as_ref()
+            .is_some_and(|a| a.cancelled.load(Ordering::Acquire))
+        {
+            return Err(FeetechChainError::Cancelled);
+        }
+        Ok(())
+    }
+
+    fn require_disabled(&mut self) -> Result<(), FeetechChainError> {
+        for servo in &self.servos {
+            let bus_id = servo.axis.binding.bus_id;
+            let (torque, result, error) = self
+                .sms
+                .ph
+                .read1_byte_tx_rx(servo.scs_id(), SMS_STS_TORQUE_ENABLE);
+            expect(bus_id, (result, error))?;
+            if torque != 0 {
+                return Err(FeetechChainError::AlreadyEnabled { bus_id, torque });
+            }
+        }
+        Ok(())
+    }
+
+    fn may_release(&self, index: usize) -> bool {
+        self.attendance.as_ref().is_none_or(|a| a.attempted[index])
+    }
+
     /// A stop: every servo `hold` marks keeps torque at its present position as its goal;
     /// every other is disabled as `disable_torque` does (`feetech.py:291-294`): per servo,
     /// `Torque_Enable` 0, then `Lock` 0 (`sms_sts.unLockEprom`), each acknowledged, on every
@@ -1458,7 +1512,7 @@ impl<P: SerialPort> FeetechChain<P> {
         // instead: a faulting motor is never left holding.
         let mut keeps = vec![false; ids.len()];
         for (index, bus_id, scs_id) in &ids {
-            if !hold.get(*index).copied().unwrap_or(false) {
+            if !self.may_release(*index) || !hold.get(*index).copied().unwrap_or(false) {
                 continue;
             }
             #[cfg(feature = "gripper-diagnostics")]
@@ -1503,7 +1557,7 @@ impl<P: SerialPort> FeetechChain<P> {
             }
         }
         for (index, bus_id, scs_id) in &ids {
-            if keeps[*index] {
+            if keeps[*index] || !self.may_release(*index) {
                 continue;
             }
             let torque_off = self
@@ -1533,11 +1587,15 @@ impl<P: SerialPort> FeetechChain<P> {
             if result == CommResult::Success {
                 note(bus_id, error, &mut report.faults);
             }
+            if proven && let Some(a) = &mut self.attendance {
+                a.attempted[index] = false;
+            }
             if !proven && !report.unproven.contains(&bus_id) {
                 report.unproven.push(bus_id);
             }
             #[cfg(feature = "gripper-diagnostics")]
             if proven
+                && self.attendance.is_none()
                 && error == 0
                 && let Some(finger) = self.grasp_hold.get(index)
                 && finger.needs_cap_restore()
@@ -1571,7 +1629,18 @@ impl<P: SerialPort> FeetechChain<P> {
         report
     }
 
-    fn enable_torque(&mut self) -> Result<(), FeetechChainError> {
+    /// `FeetechMotorsBus.enable_torque`: `Torque_Enable` 1, then `Lock` 1, on every servo.
+    fn enable_torque(
+        &mut self,
+        joints: &[f64],
+        goals: &mut [u16],
+    ) -> Result<(), FeetechChainError> {
+        if let Some(a) = &self.attendance {
+            if a.attempted.contains(&true) {
+                return Err(FeetechChainError::StopPending);
+            }
+            self.require_disabled()?;
+        }
         // Hold every servo where it is first, so enabling never drives toward a stale goal; a
         // servo resting outside its limits is given the nearest one, which the firmware would
         // drive it to anyway, and only at an approach limit this enable just confirmed.
@@ -1587,6 +1656,17 @@ impl<P: SerialPort> FeetechChain<P> {
                 ProtocolPacketHandler::<()>::scs_tohost(register, PRESENT_POSITION_SIGN_BIT);
             let (range_min, range_max) = (calibration.range_min, calibration.range_max);
             let inside = (i32::from(range_min)..=i32::from(range_max)).contains(&present);
+            if self.attendance.is_some() {
+                // Never pull an attended arm in from outside its calibration. Reuse
+                // the exact tick to avoid drift from the normalized float round trip.
+                if !inside
+                    || self.servos[index].joint_from_raw(present).to_bits()
+                        != joints[index].to_bits()
+                {
+                    return Err(FeetechChainError::FirstHold(bus_id));
+                }
+                goals[index] = register;
+            }
             // Where the servo rests decides which approach it must hold before anything else is
             // written to it: resting outside its limits, its slower pull-in registers, so its
             // declared (faster) approach is never written while it is outside, even on a
@@ -1650,11 +1730,21 @@ impl<P: SerialPort> FeetechChain<P> {
             self.grasp_hold[index].expected_cap = cap;
             self.grasp_hold[index].cap_write_unconfirmed = false;
         }
-        for (bus_id, scs_id) in ids {
-            let enabled = self.retried_once(
-                |sms| sms.ph.write1_byte_tx_rx(scs_id, SMS_STS_TORQUE_ENABLE, 1),
-                |answer| answer.0,
-            );
+        for (index, (bus_id, scs_id)) in ids.into_iter().enumerate() {
+            self.check_session()?;
+            let enabled = if let Some(a) = &mut self.attendance {
+                // A lost acknowledgement can still mean torque came on. Never
+                // retry the enable across cancellation, and release it on stop.
+                a.attempted[index] = true;
+                self.sms
+                    .ph
+                    .write1_byte_tx_rx(scs_id, SMS_STS_TORQUE_ENABLE, 1)
+            } else {
+                self.retried_once(
+                    |sms| sms.ph.write1_byte_tx_rx(scs_id, SMS_STS_TORQUE_ENABLE, 1),
+                    |answer| answer.0,
+                )
+            };
             expect(bus_id, enabled)?;
             let locked = self.retried_once(|sms| sms.lock_eprom(scs_id), |answer| answer.0);
             expect(bus_id, locked)?;
@@ -1684,6 +1774,7 @@ impl<P: SerialPort> ActuatorChain for FeetechChain<P> {
     }
 
     fn command(&mut self, joints: &[f64]) -> Result<Receipt<ServoAnswer>, FeetechChainError> {
+        self.check_session()?;
         if self.stop_pending {
             return Err(FeetechChainError::StopPending);
         }
@@ -1708,7 +1799,7 @@ impl<P: SerialPort> ActuatorChain for FeetechChain<P> {
         // A target outside the range, toward it from where the servo is, goes to the servo as
         // its nearest in-range goal, which the firmware would clamp it to anyway, only where the
         // servo approaches any goal at its confirmed limit.
-        let goals = self
+        let mut goals = self
             .servos
             .iter()
             .zip(joints)
@@ -1731,7 +1822,7 @@ impl<P: SerialPort> ActuatorChain for FeetechChain<P> {
         self.observed = None;
         self.command_readings = None;
         if self.torque_state != TorqueState::Position {
-            self.enable_torque()?;
+            self.enable_torque(joints, &mut goals)?;
             self.torque_state = TorqueState::Position;
         }
         #[cfg(feature = "gripper-diagnostics")]
@@ -1769,6 +1860,7 @@ impl<P: SerialPort> ActuatorChain for FeetechChain<P> {
         }
         // Driven now: no servo is held where a stop left it.
         self.holding.fill(false);
+        self.check_session()?;
         match self.writer.tx_packet(&mut self.sms.ph) {
             CommResult::Success => {
                 let observed = self.sync_read_positions(true)?;
@@ -2142,6 +2234,7 @@ impl ChainError for FeetechChainError {
             | Self::ApproachLimit(_)
             | Self::GroupParam(_)
             | Self::RangeMismatch { .. }
+            | Self::FirstHold(_)
             | Self::AlreadyEnabled { .. }
             | Self::RestsOutside { .. }
             | Self::Ports(_)

@@ -42,8 +42,8 @@ pub fn drive_from_aperture(aperture: f64) -> f64 {
 }
 
 /// Explicit bench limits and gripper feedback calibration; no hardware defaults.
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "sim", derive(serde::Serialize))]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct PiperLimits {
     pub lower: [f64; 7],
     pub upper: [f64; 7],
@@ -209,7 +209,8 @@ impl PiperLimits {
 
 /// An explicit MOVE-J correction to the nearest legal position, not calibration
 /// (`guarded.py:273-352`). Correction allowances apply only during recovery.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct PiperRecovery {
     pub maximum_correction: [f64; 7],
     pub position_tolerance: [f64; 7],
