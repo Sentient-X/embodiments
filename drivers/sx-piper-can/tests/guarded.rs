@@ -4,10 +4,11 @@
 // 3.14 is the registry's joint-2 bound, not pi.
 #![allow(clippy::approx_constant)]
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use sx_embodiment_drivers::can::CanFrame;
+use sx_embodiment_drivers::can::{CanFrame, CanPort};
 use sx_piper_can::limits::{narrow_inside_lower, narrow_inside_upper};
 use sx_piper_can::sim::{self, SimClock, SimPort};
 use sx_piper_can::{
@@ -949,4 +950,123 @@ fn a_box_holding_no_wire_integer_refuses() {
         narrow.wire_joints(&joints),
         Err(PiperError::Unrepresentable)
     ));
+}
+
+#[test]
+fn a_delayed_intent_cannot_dispatch_an_expired_setup_pose() {
+    let (port, mut arm) = bench();
+    let delayed = port.clone();
+    arm.try_observe_setup(move |event| {
+        assert_eq!(event.phase, DispatchPhase::Requested);
+        delayed.run(Duration::from_millis(200));
+        Ok(())
+    });
+    assert!(matches!(
+        arm.enable(),
+        Err(PiperError::SetupEvidence {
+            phase: DispatchPhase::Requested,
+            ..
+        })
+    ));
+    assert!(sent(&port).iter().all(|frame| *frame == wire::enable_all()));
+    let _ = arm.disable();
+}
+
+fn cancel_after(port: &SimPort, piper: &mut GuardedPiper<SimPort, SimClock>, ms: u64) {
+    let flag = Arc::new(AtomicBool::new(false));
+    piper.set_cancellation(Arc::clone(&flag));
+    port.at(Duration::from_millis(ms), move |_| {
+        flag.store(true, Ordering::Release);
+    });
+}
+
+#[test]
+fn cancellation_in_standby_refuses_before_enable() {
+    let (port, mut piper) = bench();
+    port.firmware().status.ctrl_mode = 2;
+    port.firmware().status.teach_status = 2;
+    port.firmware().ignore_mode = true;
+    port.run(Duration::from_millis(10));
+    cancel_after(&port, &mut piper, 20);
+    assert!(matches!(
+        piper.prepare_standby(),
+        Err(PiperError::Cancelled)
+    ));
+    assert!(!piper.enable_attempted());
+    assert_eq!(
+        sent(&port),
+        [wire::motion_ctrl_2(wire::CtrlMode::Standby, 5)]
+    );
+}
+
+#[test]
+fn cancellation_stops_enable_retries_and_allows_disable_confirmation() {
+    let (port, mut piper) = bench();
+    port.firmware().enable_delay = Duration::from_millis(200);
+    cancel_after(&port, &mut piper, 50);
+    assert!(matches!(piper.enable(), Err(PiperError::Cancelled)));
+    assert!(piper.enable_attempted());
+    assert_eq!(sent(&port), [wire::enable_all()]);
+    piper.disable().unwrap();
+    assert!(!piper.enable_attempted());
+    assert_eq!(sent(&port).last(), Some(&wire::disable_all()));
+}
+
+#[test]
+fn cancellation_during_recovery_blocks_target_refresh() {
+    let (port, mut piper) = excursion();
+    cancel_after(&port, &mut piper, 80);
+    assert!(matches!(
+        piper.recover(&recovery(), false),
+        Err(PiperError::Cancelled)
+    ));
+    assert_eq!(
+        sent(&port)
+            .iter()
+            .filter(|f| f.id == wire::JOINT_CTRL[0])
+            .count(),
+        1
+    );
+    piper.disable().unwrap();
+    assert_eq!(port.firmware().enabled, [false; 7]);
+}
+
+#[test]
+fn cancellation_during_a_command_inhibits_the_remaining_frames() {
+    struct Interrupt(SimPort, Arc<AtomicBool>);
+    impl CanPort for Interrupt {
+        fn send(&mut self, frame: &CanFrame) -> std::io::Result<()> {
+            self.0.send(frame)?;
+            if frame.id == wire::JOINT_CTRL[0] {
+                self.1.store(true, Ordering::Release);
+            }
+            Ok(())
+        }
+        fn receive(&mut self) -> std::io::Result<Option<CanFrame>> {
+            self.0.receive()
+        }
+        fn sleep(&mut self, duration: Duration) {
+            self.0.sleep(duration);
+        }
+    }
+    let (port, clock) = sim::controller();
+    let flag = Arc::new(AtomicBool::new(false));
+    let mut piper =
+        GuardedPiper::new(Interrupt(port.clone(), Arc::clone(&flag)), clock, limits()).unwrap();
+    port.run(Duration::from_millis(20));
+    piper.enable().unwrap();
+    let target = as_target(piper.held_state().unwrap());
+    let before = sent(&port).len();
+    flag.store(false, Ordering::Release);
+    piper.set_cancellation(flag);
+    assert!(matches!(piper.command(&target), Err(PiperError::Cancelled)));
+    assert_eq!(
+        sent(&port)[before..]
+            .iter()
+            .map(|frame| frame.id)
+            .collect::<Vec<_>>(),
+        [wire::MOTION_CTRL_2, wire::JOINT_CTRL[0]]
+    );
+    piper.disable().unwrap();
+    assert_eq!(port.firmware().enabled, [false; 7]);
 }

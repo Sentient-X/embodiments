@@ -91,6 +91,7 @@ use sx_feetech_serial::chain::{FeetechChain, FeetechChainError, FeetechServo};
 use sx_feetech_serial::observe::FeetechObserver;
 use thiserror::Error;
 
+pub mod bench;
 #[cfg(feature = "socketcan")]
 pub mod socketcan;
 #[cfg(any(feature = "usb-serial", feature = "socketcan", feature = "zlg"))]
