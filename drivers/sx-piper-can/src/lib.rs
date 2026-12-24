@@ -14,6 +14,8 @@ pub mod error;
 pub mod feedback;
 pub mod guarded;
 pub mod limits;
+#[cfg(feature = "replay")]
+pub mod replay;
 #[cfg(any(test, feature = "sim"))]
 pub mod sim;
 pub mod wire;

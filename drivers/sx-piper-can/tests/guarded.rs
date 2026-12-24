@@ -10,46 +10,9 @@ use std::time::Duration;
 use sx_embodiment_drivers::can::CanFrame;
 use sx_piper_can::limits::{narrow_inside_lower, narrow_inside_upper};
 use sx_piper_can::sim::{self, SimClock, SimPort};
-use sx_piper_can::{
-    DispatchPhase, GuardedPiper, PiperError, PiperLimits, PiperRecovery, SetupKind, wire,
-};
+use sx_piper_can::{DispatchPhase, GuardedPiper, PiperError, PiperRecovery, SetupKind, wire};
 
-fn limits() -> PiperLimits {
-    // fleet/human-demonstrations/config/piper-limits.example.json
-    let step = 0.026_179_938_779_914_945;
-    let tol = 0.001_745_329_251_994_329_6;
-    PiperLimits {
-        lower: [
-            -2.6179,
-            0.0,
-            -2.967,
-            -1.553_343_034_274_953_2,
-            -1.22,
-            -2.09439,
-            0.0,
-        ],
-        upper: [
-            2.6179,
-            3.14,
-            0.0,
-            1.553_343_034_274_953_2,
-            1.22,
-            2.09439,
-            0.035,
-        ],
-        maximum_step: [step, step, step, step, step, step, 0.0008],
-        measured_endpoint_tolerance: [tol, tol, tol, tol, tol, tol, 0.0002],
-        maximum_age_s: 0.1,
-        maximum_skew_s: 0.04,
-        startup_timeout_s: 2.0,
-        control_hz: 10.0,
-        speed_pct: 5,
-        gripper_effort: 1000,
-        gripper_aperture_feedback_offset_m: 0.0,
-    }
-    .checked()
-    .expect("valid")
-}
+use sx_piper_can::limits::example as limits;
 
 fn recovery() -> PiperRecovery {
     PiperRecovery {

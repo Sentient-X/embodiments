@@ -1,0 +1,77 @@
+{
+  "piper": {
+    "id": "eb64118e45f9f3b9a9a310d2d976d7d19b6e0377260b35767e6e4e55691d4782",
+    "coordinates": [
+      {
+        "component": "arm",
+        "joint": "joint1",
+        "gripper": false
+      },
+      {
+        "component": "arm",
+        "joint": "joint2",
+        "gripper": false
+      },
+      {
+        "component": "arm",
+        "joint": "joint3",
+        "gripper": false
+      },
+      {
+        "component": "arm",
+        "joint": "joint4",
+        "gripper": false
+      },
+      {
+        "component": "arm",
+        "joint": "joint5",
+        "gripper": false
+      },
+      {
+        "component": "arm",
+        "joint": "joint6",
+        "gripper": false
+      },
+      {
+        "component": "gripper",
+        "joint": "joint7",
+        "gripper": true
+      }
+    ]
+  },
+  "so101": {
+    "id": "1b34a6078aa4626682feff6fe90387fb843d72e02406932ca7478362a82e5def",
+    "coordinates": [
+      {
+        "component": "arm",
+        "joint": "shoulder_pan",
+        "gripper": false
+      },
+      {
+        "component": "arm",
+        "joint": "shoulder_lift",
+        "gripper": false
+      },
+      {
+        "component": "arm",
+        "joint": "elbow_flex",
+        "gripper": false
+      },
+      {
+        "component": "arm",
+        "joint": "wrist_flex",
+        "gripper": false
+      },
+      {
+        "component": "arm",
+        "joint": "wrist_roll",
+        "gripper": false
+      },
+      {
+        "component": "jaw",
+        "joint": "gripper",
+        "gripper": true
+      }
+    ]
+  }
+}
