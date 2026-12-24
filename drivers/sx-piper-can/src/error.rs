@@ -7,6 +7,14 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum PiperError {
+    #[error("Piper control cancelled by operator")]
+    Cancelled,
+    /// A refused setup intent prevents the target. A refused receipt leaves the target sent.
+    #[error("Piper setup evidence ({phase:?}): {reason}")]
+    SetupEvidence {
+        phase: crate::guarded::DispatchPhase,
+        reason: String,
+    },
     /// Bench limits that cannot be admitted.
     #[error("{0}")]
     Limits(&'static str),

@@ -12,6 +12,8 @@
 //! written, never that the arm arrived.
 
 use std::fmt::Write as _;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use sx_embodiment_drivers::Clock;
@@ -65,7 +67,7 @@ pub struct MeasuredState {
     pub newest: Instant,
 }
 
-type Observer = Box<dyn FnMut(&SetupDispatch) + Send>;
+type Observer = Box<dyn FnMut(&SetupDispatch) -> Result<(), String> + Send>;
 
 /// One PiPER behind its CAN link, under the bench limits.
 pub struct GuardedPiper<P: CanPort, C: Clock> {
@@ -74,9 +76,11 @@ pub struct GuardedPiper<P: CanPort, C: Clock> {
     feedback: Feedback,
     limits: PiperLimits,
     active: bool,
+    enable_attempted: bool,
     recovery_ready: bool,
     last_write: Option<Instant>,
     observer: Option<Observer>,
+    cancellation: Option<Arc<AtomicBool>>,
 }
 
 impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
@@ -94,16 +98,48 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
             feedback: Feedback::new(),
             limits,
             active: false,
+            enable_attempted: false,
             recovery_ready: false,
             last_write: None,
             observer: None,
+            cancellation: None,
         };
         piper.drain()?;
         Ok(piper)
     }
 
+    /// Bind the operator's stop flag before startup. Cancellation inhibits
+    /// dispatch but never disable or its feedback confirmation.
+    pub fn set_cancellation(&mut self, flag: Arc<AtomicBool>) {
+        self.cancellation = Some(flag);
+    }
+
+    fn check_cancellation(&self) -> Result<(), PiperError> {
+        if self
+            .cancellation
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
+            return Err(PiperError::Cancelled);
+        }
+        Ok(())
+    }
+
     /// Report each setup target before and after it is written.
-    pub fn observe_setup(&mut self, observer: impl FnMut(&SetupDispatch) + Send + 'static) {
+    pub fn observe_setup(&mut self, mut observer: impl FnMut(&SetupDispatch) + Send + 'static) {
+        self.try_observe_setup(move |dispatch| {
+            observer(dispatch);
+            Ok(())
+        });
+    }
+
+    /// The requested record must succeed before the first target frame. A failed
+    /// dispatched record is a failure after the write. Either refusal ends setup;
+    /// the owner must disable the arm even when the journal has failed.
+    pub fn try_observe_setup(
+        &mut self,
+        observer: impl FnMut(&SetupDispatch) -> Result<(), String> + Send + 'static,
+    ) {
         self.observer = Some(Box::new(observer));
     }
 
@@ -128,18 +164,25 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
     ///
     /// # Errors
     ///
-    /// The link's error.
+    /// Cancellation or the link's error.
     pub fn wait(&mut self, duration: Duration) -> Result<(), PiperError> {
+        self.check_cancellation()?;
         let until = self.clock.now() + duration;
         while self.clock.now() < until {
             self.port
                 .sleep(POLL.min(until.saturating_duration_since(self.clock.now())));
             self.drain()?;
+            self.check_cancellation()?;
         }
         Ok(())
     }
 
-    fn setup(&mut self, kind: SetupKind, phase: DispatchPhase, target: Position) {
+    fn setup(
+        &mut self,
+        kind: SetupKind,
+        phase: DispatchPhase,
+        target: Position,
+    ) -> Result<(), PiperError> {
         let at = self.clock.now();
         if let Some(observer) = self.observer.as_mut() {
             observer(&SetupDispatch {
@@ -147,8 +190,10 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
                 kind,
                 phase,
                 target,
-            });
+            })
+            .map_err(|reason| PiperError::SetupEvidence { phase, reason })?;
         }
+        Ok(())
     }
 
     fn drain(&mut self) -> Result<(), PiperError> {
@@ -176,7 +221,16 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
     }
 
     fn send(&mut self, frame: &sx_embodiment_drivers::can::CanFrame) -> Result<(), PiperError> {
+        self.check_cancellation()?;
         self.port.send(frame)?;
+        Ok(())
+    }
+
+    fn request_enable(&mut self) -> Result<(), PiperError> {
+        self.check_cancellation()?;
+        // An attempted send can have taken effect even on link failure.
+        self.enable_attempted = true;
+        self.port.send(&wire::enable_all())?;
         Ok(())
     }
 
@@ -330,6 +384,13 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
         ))
     }
 
+    /// Whether an enable request may have reached the controller since the
+    /// last confirmed disable. A send error alone cannot prove it did not.
+    #[must_use]
+    pub const fn enable_attempted(&self) -> bool {
+        self.enable_attempted
+    }
+
     /// Enable and hold the measured pose; after [`Self::recover`], reissue the recovered pose
     /// at the session's speed instead (`guarded.py:521-536`).
     ///
@@ -337,9 +398,10 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
     ///
     /// Every startup refusal of [`Self::recover`]'s ordinary path.
     pub fn enable(&mut self) -> Result<(), PiperError> {
+        self.check_cancellation()?;
         if self.recovery_ready {
             let measured = self.held_state()?;
-            self.initial_hold(measured)?;
+            self.dispatch_setup(measured, None)?;
             self.last_write = Some(self.clock.now());
             self.recovery_ready = false;
             return Ok(());
@@ -354,6 +416,7 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
     ///
     /// Active; an unexpected mode; enabled actuators; feedback, health or envelope refusals.
     pub fn prepare_standby(&mut self) -> Result<(), PiperError> {
+        self.check_cancellation()?;
         if self.active {
             return Err(PiperError::Startup(
                 "cannot prepare standby during active control",
@@ -377,7 +440,7 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
         if status.ctrl_mode == 2 {
             self.prepare_disabled_joint_mode(measured, None)?;
         }
-        Ok(())
+        self.check_cancellation()
     }
 
     /// Request one legal endpoint and confirm it is held before normal control may start
@@ -402,6 +465,7 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
         recovery: Option<&PiperRecovery>,
         teaching_zero_pose_confirmed: bool,
     ) -> Result<(), PiperError> {
+        self.check_cancellation()?;
         if self.active {
             return Err(PiperError::AlreadyActive);
         }
@@ -443,7 +507,7 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
         let mut since = self.mark()?;
         // Native enable can enable the gripper too: no target and no mode change until fresh
         // feedback confirms all seven drivers enabled and healthy.
-        self.send(&wire::enable_all())?;
+        self.request_enable()?;
         let mut last_enable_request = self.clock.now();
         let mut hold_requested = false;
         let mut target_dispatches = 0u32;
@@ -451,6 +515,7 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
         let mut previous = measured;
         let mut settled_since: Option<Instant> = None;
         loop {
+            self.check_cancellation()?;
             let elapsed = self.elapsed_s(started);
             let timeout = match recovery {
                 Some(recovery) if hold_requested => recovery.timeout_s,
@@ -467,6 +532,7 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
                 )));
             }
             frames = self.snapshot()?;
+            self.check_cancellation()?;
             Self::healthy(&frames)?;
             let status = frames.status();
             if !matches!(status.teach_status, 0 | 2) {
@@ -535,7 +601,7 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
             {
                 // An enable is a request, not a handshake: repeat it only before any target,
                 // after fresh healthy feedback, within the same deadline.
-                self.send(&wire::enable_all())?;
+                self.request_enable()?;
                 last_enable_request = self.clock.now();
             }
             if frames.all_after(since) && enabled {
@@ -553,12 +619,12 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
                         ));
                     }
                     if let Some(recovery) = recovery {
-                        self.dispatch_recovery_target(requested, recovery)?;
+                        self.dispatch_setup(requested, Some(recovery))?;
                         target_dispatches = 1;
                         last_target_request = Some(self.clock.now());
                         started = self.clock.now();
                     } else {
-                        self.initial_hold(requested)?;
+                        self.dispatch_setup(requested, None)?;
                     }
                     since = self.mark()?;
                     hold_requested = true;
@@ -577,7 +643,7 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
                         now.saturating_duration_since(at).as_secs_f64() + 1e-9
                             >= self.limits.period_s()
                     }) {
-                        self.dispatch_recovery_target(target, recovery)?;
+                        self.dispatch_setup(target, Some(recovery))?;
                         target_dispatches += 1;
                         last_target_request = Some(now);
                     }
@@ -685,17 +751,6 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
         Ok(())
     }
 
-    fn dispatch_recovery_target(
-        &mut self,
-        target: Position,
-        recovery: &PiperRecovery,
-    ) -> Result<(), PiperError> {
-        self.setup(SetupKind::Recovery, DispatchPhase::Requested, target);
-        self.dispatch(target, recovery.speed_pct)?;
-        self.setup(SetupKind::Recovery, DispatchPhase::Dispatched, target);
-        Ok(())
-    }
-
     /// MOVE-J in standby at the session's (or recovery's) speed, then await disabled, healthy,
     /// bounded-drift MOVE-J standby feedback (`guarded.py:781-823`).
     fn prepare_disabled_joint_mode(
@@ -708,6 +763,7 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
         let speed = recovery.map_or(self.limits.speed_pct, |r| r.speed_pct);
         self.send(&wire::motion_ctrl_2(CtrlMode::Standby, speed))?;
         loop {
+            self.check_cancellation()?;
             if self.elapsed_s(started) >= self.limits.startup_timeout_s {
                 return Err(PiperError::Startup(
                     "Piper standby transition timed out before MOVE-J confirmation",
@@ -737,24 +793,77 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
                 return Err(PiperError::Startup("Piper moved during standby transition"));
             }
             if status.ctrl_mode == 0 && status.mode_feed == 1 && frames.all_after(since) {
+                self.check_cancellation()?;
                 return Ok(current);
             }
             self.port.sleep(POLL);
         }
     }
 
-    fn initial_hold(&mut self, current: Position) -> Result<(), PiperError> {
-        self.setup(SetupKind::Hold, DispatchPhase::Requested, current);
-        self.dispatch(current, self.limits.speed_pct)?;
-        self.setup(SetupKind::Hold, DispatchPhase::Dispatched, current);
+    /// Check that writing the intent did not outlast the authorising snapshot.
+    /// Also drain anything received during that write. A new fault, lost enable,
+    /// mode change or departure from the allowed corridor cancels the target.
+    fn recheck_setup(
+        &mut self,
+        target: &Position,
+        recovery: Option<&PiperRecovery>,
+    ) -> Result<(), PiperError> {
+        let before = self.feedback.snapshot(&self.limits, self.clock.now())?;
+        let after = self.snapshot()?;
+        Self::healthy(&after)?;
+        if !Self::all_enabled(&after) {
+            return Err(PiperError::LostEnable);
+        }
+        let prior = before.status();
+        let status = after.status();
+        if (prior.ctrl_mode, prior.mode_feed, prior.teach_status)
+            != (status.ctrl_mode, status.mode_feed, status.teach_status)
+        {
+            return Err(PiperError::Startup(
+                "Piper mode changed during setup evidence",
+            ));
+        }
+        if let Some(recovery) = recovery {
+            let previous = self.raw_position(&before);
+            let current = self.raw_position(&after);
+            recovery.require_feedback(&current, &self.limits)?;
+            self.require_corridor(&previous, target, &previous, &current, recovery)?;
+        } else {
+            let current = self.position(&after)?;
+            if (0..7).any(|i| {
+                (f64::from(current[i]) - f64::from(target[i])).abs() > self.limits.maximum_step[i]
+            }) {
+                return Err(PiperError::StepExceeded);
+            }
+        }
         Ok(())
     }
 
-    /// MOVE-J in CAN mode, the six joints, then the gripper aperture (`guarded.py:772-779`,
-    /// `:828-834`): the frames the SDK's `MotionCtrl_2`, `JointCtrl` and `GripperCtrl` wrote.
-    fn dispatch(&mut self, target: Position, speed_pct: u8) -> Result<(), PiperError> {
+    fn dispatch_setup(
+        &mut self,
+        target: Position,
+        recovery: Option<&PiperRecovery>,
+    ) -> Result<(), PiperError> {
+        let (kind, speed) = match recovery {
+            Some(recovery) => (SetupKind::Recovery, recovery.speed_pct),
+            None => (SetupKind::Hold, self.limits.speed_pct),
+        };
         let (millideg, aperture_um) = self.wire(&target)?;
-        self.dispatch_wire(millideg, aperture_um, speed_pct)
+        self.check_cancellation()?;
+        self.setup(kind, DispatchPhase::Requested, target)?;
+        self.check_cancellation()?;
+        if self.observer.is_some() {
+            self.recheck_setup(&target, recovery)
+                .map_err(|error| PiperError::SetupEvidence {
+                    phase: DispatchPhase::Requested,
+                    reason: error.to_string(),
+                })?;
+        }
+        self.dispatch_wire(millideg, aperture_um, speed)?;
+        // A completed dispatch still needs its receipt if cancellation arrived
+        // during the last write.
+        self.setup(kind, DispatchPhase::Dispatched, target)?;
+        self.check_cancellation()
     }
 
     /// The joints' 0.001-degree and the aperture's 0.001-mm integers for `target`.
@@ -794,6 +903,7 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
     /// Not active; [`Self::held_state`]'s refusals; the aperture, envelope, step and cadence
     /// refusals; the link's error.
     pub fn command(&mut self, target: &[f64; 7]) -> Result<Position, PiperError> {
+        self.check_cancellation()?;
         if !self.active {
             return Err(PiperError::NotActive);
         }
@@ -885,6 +995,7 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
                 .chain(&[GRIPPER_FEEDBACK])
                 .all(|id| frames.after(*id, since));
             if fresh && !Self::any_enabled(&frames) {
+                self.enable_attempted = false;
                 return Ok(());
             }
             self.port.sleep(POLL);

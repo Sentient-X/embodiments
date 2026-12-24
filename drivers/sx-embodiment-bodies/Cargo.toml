@@ -24,6 +24,8 @@ sx-embodiment-drivers.workspace = true
 sx-realtime.workspace = true
 sx-damiao-can = { path = "../sx-damiao-can" }
 sx-feetech-serial = { path = "../sx-feetech-serial" }
+sx-piper-can = { path = "../sx-piper-can" }
+sx-fashionstar-uart = { path = "../sx-fashionstar-uart" }
 sx-dynamixel-serial = { path = "../sx-dynamixel-serial" }
 serde.workspace = true
 serde_json.workspace = true
@@ -33,6 +35,8 @@ sx-socketcan = { path = "../sx-socketcan", optional = true }
 sx-zlg-usbcanfd = { path = "../sx-zlg-usbcanfd", optional = true }
 
 [dev-dependencies]
+sx-piper-can = { path = "../sx-piper-can", features = ["sim"] }
+sx-fashionstar-uart = { path = "../sx-fashionstar-uart", features = ["sim"] }
 sx-damiao-can = { path = "../sx-damiao-can", features = ["sim"] }
 sx-feetech-serial = { path = "../sx-feetech-serial", features = ["sim"] }
 

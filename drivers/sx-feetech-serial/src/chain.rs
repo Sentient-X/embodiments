@@ -19,7 +19,9 @@
 //!      with the [`MotorCalibration`] the caller supplied. Where `LeRobot` would recalibrate
 //!      interactively, open refuses ([`FeetechChainError::Uncalibrated`]): the station never
 //!      writes a calibration.
-//!   3. It ports `SOFollower.configure` (`so_follower.py:159-173`) inside
+//!   3. Before the first write, it also checks that every servo reports torque off.
+//!      Reconnecting must never release a load held by a previous controller.
+//!   4. It ports `SOFollower.configure` (`so_follower.py:159-173`) inside
 //!      `torque_disabled` (`src/lerobot/motors/motors_bus.py:676-690`): `disable_torque` on
 //!      every servo; then `configure_motors` (`feetech.py:209-226`) per servo:
 //!      `Return_Delay_Time` 0, `Maximum_Acceleration` 254, `Acceleration` 254, and the
@@ -527,6 +529,8 @@ pub enum FeetechChainError {
     Calibration(u16),
     #[error("bus_id {bus_id} reports model {model}; only the STS3215 (777) is qualified")]
     UnqualifiedServo { bus_id: u16, model: u16 },
+    #[error("bus_id {bus_id} reports Torque_Enable {torque}; refusing to release a held load")]
+    AlreadyEnabled { bus_id: u16, torque: u8 },
     #[error("bus_id {0} target does not fit its sign-magnitude register")]
     Unencodable(u16),
     #[error("bus_id {bus_id}: {result:?}")]
@@ -809,14 +813,15 @@ pub(crate) fn present_answer<P: SerialPort>(
 
 impl<P: SerialPort> FeetechChain<P> {
     /// Validate every servo, prove each answers as a qualified STS3215 holding the calibration
-    /// supplied, disable torque and configure every servo, and leave the chain disabled.
+    /// supplied and torque off, configure every servo and leave the chain disabled.
     /// The arm must be at rest: with torque off, a held pose slumps under gravity.
     ///
     /// # Errors
     ///
     /// Refuses an invalid or unqualified axis, an unaddressable id, an invalid calibration, a
     /// servo that does not answer or reports error flags, any servo whose model is not the
-    /// STS3215, and any servo whose registers disagree with its calibration.
+    /// STS3215, and any servo whose registers disagree with its calibration. An enabled
+    /// or unconfirmed servo refuses the entire chain before the first register write.
     pub fn open(port: P, servos: Vec<FeetechServo>) -> Result<Self, FeetechChainError> {
         let axes: Vec<BoundAxis> = servos.iter().map(|servo| servo.axis.clone()).collect();
         qualify(&axes)?;
@@ -878,6 +883,19 @@ impl<P: SerialPort> FeetechChain<P> {
         };
         chain.holding = vec![false; chain.servos.len()];
         chain.is_calibrated()?;
+        // Check the entire chain on this same link. Even the first disable in
+        // configure could release a held load if a later servo is still enabled.
+        for servo in &chain.servos {
+            let bus_id = servo.axis.binding.bus_id;
+            let (torque, result, error) = chain
+                .sms
+                .ph
+                .read1_byte_tx_rx(servo.scs_id(), SMS_STS_TORQUE_ENABLE);
+            expect(bus_id, (result, error))?;
+            if torque != 0 {
+                return Err(FeetechChainError::AlreadyEnabled { bus_id, torque });
+            }
+        }
         chain.configure()?;
         for servo in &chain.servos {
             if !chain.reader.add_param(servo.scs_id()) {
@@ -2124,6 +2142,7 @@ impl ChainError for FeetechChainError {
             | Self::ApproachLimit(_)
             | Self::GroupParam(_)
             | Self::RangeMismatch { .. }
+            | Self::AlreadyEnabled { .. }
             | Self::RestsOutside { .. }
             | Self::Ports(_)
             | Self::StopPending
