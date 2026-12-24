@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use sx_embodiment_drivers::Clock;
 use sx_embodiment_drivers::serial::SerialPort;
 
+use crate::leader::{JOINTS, LOWER, LeaderError, StarArmCalibration, UPPER};
 use crate::protocol::{Monitor, NO_READING, SYNC_COMMAND};
 
 /// Virtual time one `read_port` call takes.
@@ -85,6 +86,40 @@ fn answer(id: u8, degrees: f64, no_reading: bool) -> Vec<u8> {
 }
 
 impl SimLeader {
+    /// Place the simulated servos at a calibrated pose in radians. Commit the whole
+    /// pose at once so a concurrent monitor query never sees a mixed sample.
+    ///
+    /// # Errors
+    /// Refuses incomplete, out-of-range or unrepresentable poses before changing
+    /// any encoder. Saturating casts must never turn bad input into a valid angle.
+    pub fn set_pose(
+        &self,
+        calibration: &StarArmCalibration,
+        pose: &[f64],
+    ) -> Result<(), LeaderError> {
+        if pose.len() != JOINTS.len() {
+            return Err(LeaderError::Pose);
+        }
+        let mut degrees = [0.0; JOINTS.len()];
+        for (i, angle) in pose.iter().enumerate() {
+            // A whole turn outside the model is not a valid startup pose, even if
+            // startup turn selection would wrap that encoder back into range.
+            if !(LOWER[i]..=UPPER[i]).contains(angle) {
+                return Err(LeaderError::Pose);
+            }
+            degrees[i] = calibration.zero_deg[i] + angle.to_degrees() / calibration.scale[i];
+            let ticks = (degrees[i] * 10.0).round();
+            // Exact integer comparison after rounding to servo ticks.
+            #[allow(clippy::float_cmp)]
+            let sentinel = ticks == f64::from(NO_READING.0);
+            if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&ticks) || sentinel {
+                return Err(LeaderError::Pose);
+            }
+        }
+        lock(&self.0).degrees = degrees;
+        Ok(())
+    }
+
     pub fn set_degrees(&self, servo: usize, degrees: f64) {
         lock(&self.0).degrees[servo] = degrees;
     }

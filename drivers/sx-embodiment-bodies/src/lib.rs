@@ -61,7 +61,6 @@
 //! it; the vendor crate then sends every motor of that chain its disable before refusing, and
 //! names any whose disable could not be sent, which may still hold torque.
 
-#[cfg(feature = "replay")]
 pub mod leader;
 #[cfg(feature = "replay")]
 pub mod replay;
@@ -517,6 +516,7 @@ enum Wire {
 enum Part {
     Damiao(Vec<DamiaoAxis>),
     Feetech {
+        attended: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
         baud: u32,
         axes: Vec<BoundAxis>,
         setups: Vec<FeetechSetup>,
@@ -596,6 +596,7 @@ impl Part {
             }
             (
                 Self::Feetech {
+                    attended,
                     axes,
                     setups,
                     calibrations,
@@ -614,7 +615,11 @@ impl Part {
                         configuration: setup.configuration,
                     })
                     .collect();
-                OnBus::boxed(FeetechChain::open(link, servos)?, rails)
+                let chain = match attended {
+                    Some(cancelled) => FeetechChain::open_attended(link, servos, cancelled)?,
+                    None => FeetechChain::open(link, servos)?,
+                };
+                OnBus::boxed(chain, rails)
             }
             (
                 Self::Dynamixel {
@@ -1056,12 +1061,14 @@ impl Opener {
                 let ((axes, setups), (out, out_setups)) =
                     in_service(calibrated.into_iter().zip(setups), out_of_service);
                 read_only = (!out.is_empty()).then(|| Part::Feetech {
+                    attended: None,
                     baud: body.baud,
                     calibrations: supplied(&out),
                     axes: out,
                     setups: out_setups,
                 });
                 (!axes.is_empty()).then(|| Part::Feetech {
+                    attended: None,
                     baud: body.baud,
                     calibrations: supplied(&axes),
                     axes,
@@ -1345,6 +1352,14 @@ pub fn open_with(
     source: &mut dyn PortSource,
 ) -> Result<Body, OpenError> {
     let plan = plan(drive, commissioning, calibrations, options)?;
+    open_plan(plan, commissioning, source)
+}
+
+fn open_plan(
+    plan: Plan,
+    commissioning: &Commissioning,
+    source: &mut dyn PortSource,
+) -> Result<Body, OpenError> {
     if let Some(refused) = plan.parts.iter().find_map(|(port, part, _)| {
         part.uncalibrated(port)
             .or_else(|| part.over_rail(port, &commissioning.rails))
@@ -2330,9 +2345,8 @@ impl From<DynamixelChainError> for OpenError {
 /// What one bus's chain refused or failed, by its vendor's crate.
 #[derive(Debug, Error)]
 pub enum BusError {
-    #[cfg(feature = "replay")]
     #[error(transparent)]
-    Replay(#[from] replay::PiperChainError),
+    Piper(#[from] sx_piper_can::PiperChainError),
     #[error(transparent)]
     Damiao(#[from] DamiaoChainError),
     #[error(transparent)]
@@ -2344,8 +2358,7 @@ pub enum BusError {
 impl ChainError for BusError {
     fn failure(&self) -> ChainFailure {
         match self {
-            #[cfg(feature = "replay")]
-            Self::Replay(error) => error.failure(),
+            Self::Piper(error) => error.failure(),
             Self::Damiao(error) => error.failure(),
             Self::Feetech(error) => error.failure(),
             Self::Dynamixel(error) => error.failure(),
@@ -2354,8 +2367,7 @@ impl ChainError for BusError {
 
     fn motor_faults(&self) -> Vec<(u16, u8)> {
         match self {
-            #[cfg(feature = "replay")]
-            Self::Replay(error) => error.motor_faults(),
+            Self::Piper(error) => error.motor_faults(),
             Self::Damiao(error) => error.motor_faults(),
             Self::Feetech(error) => error.motor_faults(),
             Self::Dynamixel(error) => error.motor_faults(),

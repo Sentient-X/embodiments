@@ -55,10 +55,9 @@ impl ActuatorModel {
         self.0
     }
 
-    /// Virtual position channels of a simulated integrated controller. They grant no torque,
+    /// Position channels exposed by a whole-body controller, never an individual motor. They grant no torque,
     /// supply or brake capability and are never admitted by the hardware binding parser.
-    #[cfg(feature = "replay")]
-    pub const REPLAY: Self = Self("simulated_position");
+    pub const INTEGRATED_POSITION: Self = Self("integrated_position");
 
     /// The registry's `ACTUATOR_RATINGS` entry for this model, as `vocabulary.json` carries it.
     ///
@@ -68,8 +67,7 @@ impl ActuatorModel {
     /// `tests/vocabulary.rs` holds.
     #[must_use]
     pub fn rating(self) -> ActuatorRating {
-        #[cfg(feature = "replay")]
-        if self == Self::REPLAY {
+        if self == Self::INTEGRATED_POSITION {
             return ActuatorRating {
                 peak_torque_nm: 0.0,
                 supply_volts: None,

@@ -1,252 +1,411 @@
-//! Attended bench devices. The leader only reads. The follower sends nothing on open.
-//! Its guarded startup checks the actual enable state. The caller owns exclusive access,
-//! the independent stop and cadence.
+//! Commissioned and simulated demonstrations use the same body, limits and command path.
+//! The station provides the clock, cancellation and durable setup journal. Only a measured
+//! hold admitted by the station may start normal control. Preparation is a separate,
+//! explicit operation and never hands an enabled controller to a new session.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use sx_embodiment_drivers::Clock;
-use sx_fashionstar_uart::StarArmLeader;
-pub use sx_fashionstar_uart::{EncoderTurns, StarArmCalibration, leader::JOINTS as LEADER_JOINTS};
-pub use sx_piper_can::{DispatchPhase, PiperLimits, PiperRecovery, SetupDispatch, SetupKind};
-use sx_piper_can::{GuardedPiper, PiperError};
+use serde::Deserialize;
+use serde_json::Value;
+use sx_embodiment_drivers::{
+    ActuatorChain, AxisLimits, BodyBindings, Clock, InstanceDrive, fresh_positions,
+};
+use sx_feetech_serial::so101;
+pub use sx_piper_can::{DispatchPhase, SetupKind};
+use sx_piper_can::{GuardedPiper, PiperChain, PiperError, PiperLimits, PiperRecovery};
 use thiserror::Error;
 
-use crate::{OpenError, Port, PortSource, SerialLink};
+use crate::{
+    Body, Commissioning, OnBus, OpenError, OpenOptions, Part, Port, PortSource, ServoCalibrations,
+    open_plan, plan,
+};
 
-/// The registry's `embodiments["piper"].id`. This controller drives the whole
-/// body, so it has no individually commissioned joint buses.
-pub const PIPER_EMBODIMENT_ID: &str =
-    "eb64118e45f9f3b9a9a310d2d976d7d19b6e0377260b35767e6e4e55691d4782";
-/// `sx_actions.joint_position(embodiments["piper"], 10.0).id`.
-pub const PIPER_INTERFACE_10HZ: &str =
-    "aec8797806846985902fdb5df62e233faf9b0d979c74cc7db34cbce6cd24197c";
-/// Registry state order. The last coordinate is the jaw drive in metres.
-pub const PIPER_JOINTS: [&str; 7] = [
-    "arm/joint1",
-    "arm/joint2",
-    "arm/joint3",
-    "arm/joint4",
-    "arm/joint5",
-    "arm/joint6",
-    "gripper/joint7",
-];
-
-/// Reserve a full wire unit from each admission step before rounding.
-#[must_use]
-pub fn piper_wire_margin() -> [f64; 7] {
-    let joint = sx_piper_can::wire::millideg_to_rad(1);
-    [joint, joint, joint, joint, joint, joint, 0.000_001]
+/// A complete, disabled follower. Feed `chain` and `limits` into the station's governor.
+/// The optional type parameter carries a test probe only on simulated links.
+#[non_exhaustive]
+pub struct Follower<C = Body, Probe = ()> {
+    pub chain: C,
+    pub ever_enabled: Probe,
+    pub embodiment_id: String,
+    pub joints: Vec<String>,
+    pub period: Duration,
+    pub maximum_age: Duration,
+    pub maximum_step: Vec<f64>,
+    pub limits: Vec<AxisLimits>,
+    pub calibration: Value,
+    pub initial: Vec<f64>,
 }
 
-/// A refusal does not confer authority to take over another operator's arm.
+/// An internal controller setup target in native state order. Its receipt proves
+/// dispatch only. Keep both events separate from training actions.
+#[derive(Debug, Clone)]
+pub struct Setup {
+    pub at: Instant,
+    pub kind: SetupKind,
+    pub phase: DispatchPhase,
+    pub target: Vec<f64>,
+}
+
+/// The caller supplies a durable setup sink and a stop flag before the bridge opens.
+pub struct Session<F> {
+    pub cancelled: Arc<AtomicBool>,
+    pub record: F,
+}
+
 #[derive(Debug, Error)]
 pub enum BenchError {
     #[error(transparent)]
     Open(#[from] OpenError),
-    #[error("{0}")]
-    Leader(String),
-    #[error("{0}")]
-    Follower(String),
-    /// No startup frame was sent. Do not disable a pre-enabled arm.
-    #[error("{0}")]
-    AlreadyEnabled(String),
-    /// Startup failed before any enable request. Leave the controller alone.
-    #[error("{0}")]
-    NotAcquired(String),
-    /// A setup event could not be recorded or the evidence barrier outlasted
-    /// the feedback. A failed receipt leaves the target already dispatched.
-    #[error("setup evidence {phase:?}: {reason} (disable failure: {stop_failure:?})")]
-    Evidence {
-        phase: DispatchPhase,
-        reason: String,
-        stop_failure: Option<String>,
+    #[error("no registered bench follower for {0}")]
+    Unknown(String),
+    #[error("the drive, commissioning or ordered joints do not match the complete bench follower")]
+    Layout,
+    #[error("bench opening was cancelled")]
+    Cancelled,
+    #[error("the follower did not report a fresh initial position")]
+    Observation,
+    #[error(transparent)]
+    Document(#[from] serde_json::Error),
+    #[error(transparent)]
+    Bindings(#[from] sx_embodiment_drivers::BodyError),
+    #[error(transparent)]
+    Controller(#[from] PiperError),
+    #[error(
+        "bench preparation failed to establish a stop: {stop} (preparation error: {preparation:?})"
+    )]
+    Stop {
+        stop: PiperError,
+        preparation: Option<PiperError>,
     },
 }
 
-impl From<PiperError> for BenchError {
-    fn from(error: PiperError) -> Self {
-        match error {
-            PiperError::StartupEnabled { .. } => BenchError::AlreadyEnabled(error.to_string()),
-            _ => BenchError::Follower(error.to_string()),
-        }
-    }
-}
-
-impl From<sx_fashionstar_uart::LeaderError> for BenchError {
-    fn from(error: sx_fashionstar_uart::LeaderError) -> Self {
-        BenchError::Leader(error.to_string())
-    }
-}
-
-fn require_identity(serial: &str) -> Result<(), BenchError> {
+pub(crate) fn require_identity(serial: &str) -> Result<(), OpenError> {
     if serial.is_empty() || serial.chars().any(char::is_whitespace) {
-        return Err(OpenError::Document("expected a commissioned bridge identity".into()).into());
+        return Err(OpenError::Document(
+            "expected a commissioned bridge identity".into(),
+        ));
     }
     Ok(())
 }
 
-/// Read-only seven-coordinate leader. No raw transport escapes the body.
-pub struct StarArm<C: Clock>(StarArmLeader<SerialLink, C>);
+#[derive(Deserialize)]
+pub(crate) struct Layout {
+    pub id: String,
+    coordinates: Vec<Coordinate>,
+}
 
-impl<C: Clock> StarArm<C> {
-    /// Open the commissioned bridge after checking all calibration inputs.
+#[derive(Deserialize)]
+struct Coordinate {
+    component: String,
+    joint: String,
+    gripper: bool,
+}
+
+pub(crate) fn layouts() -> Result<BTreeMap<String, Layout>, BenchError> {
+    Ok(serde_json::from_str(include_str!(
+        "../bindings/bench.json"
+    ))?)
+}
+
+enum Controller {
+    Serial(ServoCalibrations),
+    Integrated(Box<PiperLimits>),
+}
+
+/// A validated binding of a specific unit to its controller. Parsing never opens a link.
+pub struct Profile<'a> {
+    drive: &'a InstanceDrive,
+    commissioning: &'a Commissioning,
+    serial: &'a str,
+    layout: Layout,
+    controller: Controller,
+    calibration: Value,
+    period: Duration,
+    maximum_age: Duration,
+}
+
+fn duration(seconds: f64) -> Result<Duration, BenchError> {
+    Duration::try_from_secs_f64(seconds)
+        .ok()
+        .filter(|d| !d.is_zero())
+        .ok_or(BenchError::Layout)
+}
+
+impl<'a> Profile<'a> {
+    /// Resolve a registered instance and its one commissioned controller, using the unit's
+    /// calibration document (`LeRobot` motor table or integrated controller limits).
     ///
     /// # Errors
-    /// Invalid calibration or read budget, or an unavailable port.
-    pub fn open(
-        ports: &mut dyn PortSource,
-        serial: &str,
-        clock: C,
-        calibration: StarArmCalibration,
-        maximum_read_s: f64,
+    /// Reject a partial, unknown or mismatched unit, invalid calibration or unavailable axes.
+    pub fn parse(
+        drive: &'a InstanceDrive,
+        commissioning: &'a Commissioning,
+        calibration: &str,
     ) -> Result<Self, BenchError> {
-        require_identity(serial)?;
-        let calibration = calibration.checked()?;
-        if !maximum_read_s.is_finite() || maximum_read_s <= 0.0 {
-            return Err(sx_fashionstar_uart::LeaderError::Budget.into());
+        if drive.instance != commissioning.instance
+            || !commissioning.out_of_service.is_empty()
+            || !commissioning.unidentified.is_empty()
+            || commissioning.ports.len() != 1
+        {
+            return Err(BenchError::Layout);
         }
-        let link = ports.open_serial(serial, sx_fashionstar_uart::leader::BAUD)?;
-        StarArmLeader::new(link, clock, calibration, maximum_read_s)
-            .map(Self)
-            .map_err(BenchError::from)
-    }
-
-    /// # Errors
-    /// A missing, late or out-of-range reading refuses the entire sample.
-    pub fn read(&mut self) -> Result<[f64; 7], BenchError> {
-        self.0
-            .read()
-            .map(|sample| sample.joints)
-            .map_err(BenchError::from)
-    }
-}
-
-/// Guarded whole-body follower, with a mandatory setup evidence barrier.
-pub struct Piper<C: Clock> {
-    arm: GuardedPiper<Port, C>,
-    clock: C,
-}
-
-impl<C: Clock + Clone> Piper<C> {
-    /// Check the envelope and open the commissioned bridge without writing.
-    /// The evidence callback must durably record each setup event before returning.
-    ///
-    /// # Errors
-    /// Invalid limits, missing bridge or a failed initial drain.
-    pub fn open(
-        ports: &mut dyn PortSource,
-        serial: &str,
-        clock: C,
-        limits: PiperLimits,
-        evidence: impl FnMut(&SetupDispatch) -> Result<(), String> + Send + 'static,
-    ) -> Result<Self, BenchError> {
-        require_identity(serial)?;
-        let limits = limits.checked()?;
-        let mut arm = GuardedPiper::new(ports.open(serial)?, clock.clone(), limits)?;
-        arm.try_observe_setup(evidence);
-        Ok(Self { arm, clock })
-    }
-
-    /// Bind the operator's stop flag before startup. After any enable
-    /// attempt the caller must still disable, including on cancellation.
-    pub fn set_cancellation(&mut self, flag: Arc<AtomicBool>) {
-        self.arm.set_cancellation(flag);
-    }
-
-    #[must_use]
-    pub fn now(&self) -> Instant {
-        self.clock.now()
-    }
-
-    /// # Errors
-    /// Missing, stale, skewed, unhealthy or out-of-envelope feedback.
-    pub fn measure(&mut self) -> Result<[f64; 7], BenchError> {
-        self.arm
-            .state()
-            .map(|pose| pose.map(f64::from))
-            .map_err(BenchError::from)
-    }
-
-    /// # Errors
-    /// As for [`Self::measure`], also refusing lost enable or control mode.
-    pub fn held(&mut self) -> Result<[f64; 7], BenchError> {
-        self.arm
-            .held_state()
-            .map(|pose| pose.map(f64::from))
-            .map_err(BenchError::from)
-    }
-
-    /// # Errors
-    /// Refuses an already enabled arm, an unhealthy startup or failed evidence.
-    pub fn enable(&mut self) -> Result<(), BenchError> {
-        let result = self.arm.enable();
-        self.finish_setup(result)
-    }
-
-    /// Only after the operator confirms the manufacturer's stopped-teaching zero pose.
-    ///
-    /// # Errors
-    /// The controller is active, in the wrong mode, moving or unhealthy.
-    pub fn prepare_standby(&mut self) -> Result<(), BenchError> {
-        let result = self.arm.prepare_standby();
-        self.finish_setup(result)
-    }
-
-    /// Apply an explicitly bounded correction and verify the recovered hold.
-    ///
-    /// # Errors
-    /// Invalid recovery limits, unsafe startup or failed evidence or feedback.
-    pub fn recover(
-        &mut self,
-        recovery: &PiperRecovery,
-        teaching_zero_pose_confirmed: bool,
-    ) -> Result<(), BenchError> {
-        let result = recovery.clone().checked().and_then(|recovery| {
-            recovery.require_limits(self.arm.limits())?;
-            self.arm.recover(&recovery, teaching_zero_pose_confirmed)
-        });
-        self.finish_setup(result)
-    }
-
-    fn finish_setup(&mut self, result: Result<(), PiperError>) -> Result<(), BenchError> {
-        match result {
-            Err(error) if !self.arm.enable_attempted() => match error {
-                PiperError::StartupEnabled { .. } => {
-                    Err(BenchError::AlreadyEnabled(error.to_string()))
+        require_identity(&drive.instance)?;
+        let (name, layout) = layouts()?
+            .into_iter()
+            .find(|(_, l)| l.id == drive.embodiment)
+            .ok_or_else(|| BenchError::Unknown(drive.embodiment.clone()))?;
+        let (port, controller, period, maximum_age) = match name.as_str() {
+            "so101" => {
+                let port = so101::SO101.port;
+                let bindings = BodyBindings::parse(so101::BINDINGS)?.calibrated(drive)?;
+                let motors = ServoCalibrations::new().with_lerobot(port, calibration)?;
+                if motors.0[port].len() != bindings.axes.len()
+                    || bindings
+                        .axes
+                        .iter()
+                        .any(|a| motors.of(port, a.binding.bus_id).is_none())
+                {
+                    return Err(BenchError::Layout);
                 }
-                _ => Err(BenchError::NotAcquired(error.to_string())),
-            },
-            // The enable handshake precedes either target. Never leave the
-            // controller enabled while the caller handles a failed journal.
-            Err(PiperError::SetupEvidence { phase, reason }) => Err(BenchError::Evidence {
-                phase,
-                reason,
-                stop_failure: self.arm.disable().err().map(|error| error.to_string()),
-            }),
-            other => other.map_err(|error| BenchError::Follower(error.to_string())),
+                (
+                    port,
+                    Controller::Serial(motors),
+                    duration(1.0 / 30.0)?,
+                    Duration::from_millis(250),
+                )
+            }
+            "piper" => {
+                // The integrated controller has no individually addressable motors.
+                if !drive.joints.is_empty() || !commissioning.rails.volts().is_empty() {
+                    return Err(BenchError::Layout);
+                }
+                let limits = serde_json::from_str::<PiperLimits>(calibration)?.checked()?;
+                let period = duration(limits.period_s())?;
+                let age = duration(limits.maximum_age_s)?;
+                ("can", Controller::Integrated(Box::new(limits)), period, age)
+            }
+            _ => return Err(BenchError::Unknown(name)),
+        };
+        let serial = commissioning.ports.get(port).ok_or(BenchError::Layout)?;
+        require_identity(serial)?;
+        Ok(Self {
+            drive,
+            commissioning,
+            serial,
+            layout,
+            controller,
+            calibration: serde_json::from_str(calibration)?,
+            period,
+            maximum_age,
+        })
+    }
+
+    /// Open with the commissioned bridges, leaving the body disabled. There is no automatic
+    /// recovery or teaching transition. The same operation opens the replay links.
+    ///
+    /// # Errors
+    /// Refuses a bad setup, failed read, missing bridge or an already enabled follower.
+    pub fn open<C, F>(
+        &self,
+        ports: &mut dyn PortSource,
+        clock: C,
+        session: Session<F>,
+    ) -> Result<Follower, BenchError>
+    where
+        C: Clock + Send + 'static,
+        F: FnMut(&Setup) -> Result<(), String> + Send + 'static,
+    {
+        self.open_with_probe(ports, clock, session, ())
+    }
+
+    pub(crate) fn open_with_probe<C, F, P>(
+        &self,
+        ports: &mut dyn PortSource,
+        clock: C,
+        session: Session<F>,
+        ever_enabled: P,
+    ) -> Result<Follower<Body, P>, BenchError>
+    where
+        C: Clock + Send + 'static,
+        F: FnMut(&Setup) -> Result<(), String> + Send + 'static,
+    {
+        if session.cancelled.load(Ordering::Acquire) {
+            return Err(BenchError::Cancelled);
         }
+        let (mut chain, maximum_step) = match &self.controller {
+            Controller::Serial(motors) => {
+                let mut plan = plan(
+                    self.drive,
+                    self.commissioning,
+                    motors,
+                    OpenOptions::default(),
+                )?;
+                let [(_, Part::Feetech { attended, .. }, _)] = plan.parts.as_mut_slice() else {
+                    return Err(BenchError::Layout);
+                };
+                *attended = Some(session.cancelled);
+                let body = open_plan(plan, self.commissioning, ports)?;
+                let steps = body
+                    .axes()
+                    .iter()
+                    .zip(body.commandable())
+                    .map(|(axis, range)| {
+                        if axis.gripper {
+                            0.02 * (range.upper - range.lower)
+                        } else {
+                            5_f64.to_radians()
+                        }
+                    })
+                    .collect();
+                (body, steps)
+            }
+            Controller::Integrated(limits) => {
+                let names: Vec<_> = self
+                    .layout
+                    .coordinates
+                    .iter()
+                    .map(|c| c.joint.clone())
+                    .collect();
+                let names = names.try_into().map_err(|_| BenchError::Layout)?;
+                let arm = integrated(ports, self.serial, clock, limits, session)?;
+                let chain = PiperChain::new(arm, self.serial, &names)?;
+                let steps = chain.maximum_step().to_vec();
+                (
+                    Body::new(vec![OnBus::boxed(chain, &self.commissioning.rails)]),
+                    steps,
+                )
+            }
+        };
+        let axes = chain.axes();
+        if axes.len() != self.layout.coordinates.len()
+            || axes.len() != maximum_step.len()
+            || axes
+                .iter()
+                .zip(&self.layout.coordinates)
+                .any(|(a, c)| a.joint != c.joint || a.gripper != c.gripper)
+        {
+            return Err(BenchError::Layout);
+        }
+        let limits = maximum_step
+            .iter()
+            .map(|&step| AxisLimits {
+                max_speed: step / self.period.as_secs_f64(),
+                max_tracking_error: step,
+                max_acceleration: None,
+                acceleration_rise_s: None,
+            })
+            .collect();
+        let initial = fresh_positions(&chain.read_positions()).ok_or(BenchError::Observation)?;
+        Ok(Follower {
+            chain,
+            initial,
+            limits,
+            ever_enabled,
+            embodiment_id: self.layout.id.clone(),
+            joints: self
+                .layout
+                .coordinates
+                .iter()
+                .map(|c| format!("{}/{}", c.component, c.joint))
+                .collect(),
+            period: self.period,
+            maximum_age: self.maximum_age,
+            maximum_step,
+            calibration: self.calibration.clone(),
+        })
     }
 
+    /// A separate, attended preparation. A correction requires explicit checked limits.
+    /// Always release an acquired controller before returning, even on a failed evidence write.
+    ///
     /// # Errors
-    /// Refuses inactive, stale, unhealthy, too-fast or out-of-bounds commands.
-    pub fn execute(&mut self, target: &[f64; 7]) -> Result<[f64; 7], BenchError> {
-        self.arm
-            .command(target)
-            .map(|pose| pose.map(f64::from))
-            .map_err(BenchError::from)
+    /// Unsupported, unconfirmed or failed preparation, including an unproven final disable.
+    pub fn prepare<C, F>(
+        &self,
+        ports: &mut dyn PortSource,
+        clock: C,
+        session: Session<F>,
+        preparation: Preparation<'_>,
+    ) -> Result<(), BenchError>
+    where
+        C: Clock,
+        F: FnMut(&Setup) -> Result<(), String> + Send + 'static,
+    {
+        let Controller::Integrated(limits) = &self.controller else {
+            return Err(BenchError::Layout);
+        };
+        let recovery = match preparation {
+            Preparation::Standby {
+                teaching_zero_confirmed: true,
+            } => None,
+            Preparation::Standby {
+                teaching_zero_confirmed: false,
+            } => return Err(BenchError::Layout),
+            Preparation::Recovery {
+                allowance,
+                teaching_zero_confirmed,
+            } => {
+                let settings = serde_json::from_str::<PiperRecovery>(allowance)?.checked()?;
+                settings.require_limits(limits)?;
+                Some((settings, teaching_zero_confirmed))
+            }
+        };
+        let mut arm = integrated(ports, self.serial, clock, limits, session)?;
+        arm.wait(sx_piper_can::guarded::POLL)?;
+        let result = match recovery {
+            Some((settings, confirmed)) => arm.recover(&settings, confirmed),
+            None => arm.prepare_standby(),
+        };
+        if arm.enable_attempted()
+            && let Err(stop) = arm.disable()
+        {
+            return Err(BenchError::Stop {
+                stop,
+                preparation: result.err(),
+            });
+        }
+        Ok(result?)
     }
+}
 
-    /// # Errors
-    /// A failed link drain while waiting.
-    pub fn wait(&mut self, duration: Duration) -> Result<(), BenchError> {
-        self.arm.wait(duration).map_err(BenchError::from)
-    }
+/// Never inferred from a failed open. The operator supplies the relevant acknowledgement.
+#[derive(Clone, Copy, Debug)]
+pub enum Preparation<'a> {
+    Standby {
+        teaching_zero_confirmed: bool,
+    },
+    Recovery {
+        allowance: &'a str,
+        teaching_zero_confirmed: bool,
+    },
+}
 
-    /// # Errors
-    /// Failed requests or unconfirmed disable. The independent stop remains essential.
-    pub fn disable(&mut self) -> Result<(), BenchError> {
-        self.arm.disable().map_err(BenchError::from)
+fn integrated<C: Clock, F>(
+    ports: &mut dyn PortSource,
+    serial: &str,
+    clock: C,
+    limits: &PiperLimits,
+    session: Session<F>,
+) -> Result<GuardedPiper<Port, C>, BenchError>
+where
+    F: FnMut(&Setup) -> Result<(), String> + Send + 'static,
+{
+    if session.cancelled.load(Ordering::Acquire) {
+        return Err(BenchError::Cancelled);
     }
+    let mut arm = GuardedPiper::new(ports.open(serial)?, clock, limits.clone())?;
+    let mut record = session.record;
+    arm.set_cancellation(session.cancelled);
+    arm.try_observe_setup(move |event| {
+        record(&Setup {
+            at: event.at,
+            kind: event.kind,
+            phase: event.phase,
+            target: event.target.iter().copied().map(f64::from).collect(),
+        })
+    });
+    Ok(arm)
 }

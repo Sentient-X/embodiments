@@ -1,187 +1,180 @@
-//! Real body openers on simulated bridges, including failure at both setup evidence barriers.
-
+//! The production opener over deterministic commissioned links. No hardware.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use serde_json::{Value, json};
 use sx_embodiment_bodies::bench::{
-    BenchError, DispatchPhase, EncoderTurns, PIPER_EMBODIMENT_ID, Piper, PiperLimits,
-    PiperRecovery, SetupDispatch, SetupKind, StarArm, StarArmCalibration,
+    BenchError, DispatchPhase, Follower, Preparation, Profile, Session, Setup, SetupKind,
 };
-use sx_embodiment_bodies::{OpenError, Port, PortSource, SerialLink};
-use sx_fashionstar_uart::sim::{self as leader, SimLeader};
-use sx_piper_can::limits::{PHYSICAL_LOWER, PHYSICAL_UPPER};
+use sx_embodiment_bodies::{COMMISSIONING_SCHEMA, Commissioning, OpenError, Port, PortSource};
+use sx_embodiment_drivers::{ActuatorChain, Governor, InstanceDrive, fresh_positions};
+use sx_piper_can::limits::example;
 use sx_piper_can::sim::{self, SimClock, SimPort};
-use sx_piper_can::wire;
+use sx_piper_can::{PiperError, wire};
 
-#[derive(Default)]
-struct Bridges {
-    arm: Option<SimPort>,
-    leader: Option<SimLeader>,
-}
+struct Bridge(SimPort);
 
-impl PortSource for Bridges {
+impl PortSource for Bridge {
     fn open(&mut self, serial: &str) -> Result<Port, OpenError> {
         assert_eq!(serial, "follower");
-        Ok(Box::new(self.arm.take().expect("one arm open")))
-    }
-
-    fn open_serial(&mut self, serial: &str, baud: u32) -> Result<SerialLink, OpenError> {
-        assert_eq!(serial, "leader");
-        assert_eq!(baud, sx_fashionstar_uart::leader::BAUD);
-        Ok(Box::new(self.leader.take().expect("one leader open")))
+        Ok(Box::new(self.0.clone()))
     }
 }
 
-fn limits() -> PiperLimits {
-    PiperLimits {
-        lower: PHYSICAL_LOWER,
-        upper: PHYSICAL_UPPER,
-        maximum_step: [0.025, 0.025, 0.025, 0.025, 0.025, 0.025, 0.0008],
-        measured_endpoint_tolerance: [0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.0002],
-        maximum_age_s: 0.1,
-        maximum_skew_s: 0.04,
-        startup_timeout_s: 2.0,
-        control_hz: 10.0,
-        speed_pct: 5,
-        gripper_effort: 1000,
-        gripper_aperture_feedback_offset_m: 0.0,
+fn drive_for(name: &str, port: &str) -> (InstanceDrive, Commissioning) {
+    let registry: Value = serde_json::from_str(include_str!(
+        "../../sx-embodiment-ik/tests/fixtures/registry.json"
+    ))
+    .unwrap();
+    let digest = &registry
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["embodiment"] == name)
+        .unwrap()["pack"]["embodiment_digest"];
+    let drive = InstanceDrive {
+        instance: "unit".into(),
+        embodiment: digest.as_str().unwrap().into(),
+        joints: vec![],
+    };
+    let commissioning = Commissioning::parse(
+        &json!({
+            "schema": COMMISSIONING_SCHEMA, "instance":"unit",
+            "pod_id":"bench", "pod_revision":1, "ports":{(port):"follower"}
+        })
+        .to_string(),
+        "unit",
+    )
+    .unwrap();
+    (drive, commissioning)
+}
+
+fn unit() -> (InstanceDrive, Commissioning) {
+    drive_for("piper", "can")
+}
+
+fn profile<'a>(drive: &'a InstanceDrive, commissioning: &'a Commissioning) -> Profile<'a> {
+    Profile::parse(
+        drive,
+        commissioning,
+        &serde_json::to_string(&example()).unwrap(),
+    )
+    .unwrap()
+}
+
+fn session<F: FnMut(&Setup) -> Result<(), String>>(record: F) -> Session<F> {
+    Session {
+        cancelled: Arc::new(AtomicBool::new(false)),
+        record,
     }
 }
 
-fn open(
-    evidence: impl FnMut(&SetupDispatch) -> Result<(), String> + Send + 'static,
-) -> (SimPort, Piper<SimClock>) {
+fn connect<F: FnMut(&Setup) -> Result<(), String> + Send + 'static>(
+    port: &SimPort,
+    clock: SimClock,
+    session: Session<F>,
+) -> Result<Follower, BenchError> {
+    let (drive, commissioning) = unit();
+    profile(&drive, &commissioning).open(&mut Bridge(port.clone()), clock, session)
+}
+
+fn opened<F: FnMut(&Setup) -> Result<(), String> + Send + 'static>(
+    record: F,
+) -> (SimPort, Follower) {
     let (port, clock) = sim::controller();
-    let mut ports = Bridges {
-        arm: Some(port.clone()),
-        leader: None,
-    };
-    let mut arm = Piper::open(&mut ports, "follower", clock, limits(), evidence).unwrap();
-    arm.wait(Duration::from_millis(20)).unwrap();
+    let body = connect(&port, clock, session(record)).unwrap();
     assert!(port.firmware().sent.is_empty());
-    (port, arm)
+    (port, body)
 }
 
 #[test]
-fn invalid_calibration_and_limits_refuse_before_open() {
-    let (_, clock) = sim::controller();
-    let mut limits = limits();
-    limits.lower[0] = f64::NAN;
-    assert!(
-        Piper::open(&mut Bridges::default(), "follower", clock, limits, |_| Ok(
-            ()
-        ))
-        .is_err()
-    );
-    let (_, clock) = leader::leader([0.0; 7]);
-    let invalid = StarArmCalibration {
-        zero_deg: [0.0; 7],
-        scale: [0.0; 7],
-        input_margin_deg: [0.0; 7],
-        encoder_turns: EncoderTurns::Calibrated,
-    };
-    assert!(StarArm::open(&mut Bridges::default(), "leader", clock, invalid, 0.1).is_err());
+fn wrong_unit_partial_drive_or_invalid_calibration_cannot_open() {
+    let (mut drive, mut commissioning) = unit();
+    let mut limits = example();
+    limits.maximum_skew_s = 0.0;
+    let invalid = serde_json::to_string(&limits).unwrap();
+    assert!(Profile::parse(&drive, &commissioning, &invalid).is_err());
+    let valid = serde_json::to_string(&example()).unwrap();
+    let mut extra = json!(example());
+    extra["unknown"] = true.into();
+    assert!(Profile::parse(&drive, &commissioning, &extra.to_string()).is_err());
+    commissioning.out_of_service.insert("joint1".into());
+    assert!(Profile::parse(&drive, &commissioning, &valid).is_err());
+    commissioning.out_of_service.clear();
+    drive.instance = "different".into();
+    assert!(Profile::parse(&drive, &commissioning, &valid).is_err());
+    drive.instance = commissioning.instance.clone();
+    drive.embodiment = "different".into();
+    assert!(matches!(
+        Profile::parse(&drive, &commissioning, &valid),
+        Err(BenchError::Unknown(_))
+    ));
 }
 
 #[test]
-fn calibrated_leader_refuses_an_incomplete_read() {
-    let (bus, clock) = leader::leader([0.0, 30.0, -30.0, 0.0, 20.0, 0.0, 0.0]);
-    let mut ports = Bridges {
-        arm: None,
-        leader: Some(bus.clone()),
-    };
-    let calibration = StarArmCalibration {
-        zero_deg: [0.0; 7],
-        scale: [1.0; 7],
-        input_margin_deg: [0.0; 7],
-        encoder_turns: EncoderTurns::StartupModelRange,
-    };
-    let mut arm = StarArm::open(&mut ports, "leader", clock, calibration, 0.02).unwrap();
-    assert!((arm.read().unwrap()[1] - 30.0_f64.to_radians()).abs() < 1e-6);
-    bus.silence(2);
-    assert!(arm.read().is_err());
-}
-
-#[test]
-fn startup_refusal_before_enable_does_not_claim_the_controller() {
+fn open_and_startup_stop_never_take_over_another_operators_arm() {
     for change in [
+        |state: &mut sim::Firmware| state.enabled[6] = true,
         |state: &mut sim::Firmware| state.motor_faults[0] = 1,
-        |state: &mut sim::Firmware| state.status.ctrl_mode = 2,
         |state: &mut sim::Firmware| state.silent.push(wire::MOTOR_FEEDBACK[0]),
     ] {
-        let (port, mut arm) = open(|_| panic!("no target"));
-        port.firmware().enabled = [true; 7];
+        let (port, clock) = sim::controller();
         change(&mut port.firmware());
-        arm.wait(Duration::from_millis(200)).unwrap();
-        assert!(matches!(arm.enable(), Err(BenchError::NotAcquired(_))));
+        assert!(connect(&port, clock, session(|_| panic!("no target"))).is_err());
         assert!(port.firmware().sent.is_empty());
     }
-}
-
-#[test]
-fn a_failed_enable_send_still_requires_a_confirmed_stop() {
-    let (port, mut arm) = open(|_| panic!("no target"));
-    port.firmware().refuse_sends = true;
-    assert!(matches!(arm.enable(), Err(BenchError::Follower(_))));
-    port.firmware().refuse_sends = false;
-    arm.disable().unwrap();
-    port.firmware().motor_faults[0] = 1;
-    arm.wait(Duration::from_millis(20)).unwrap();
-    assert!(matches!(arm.enable(), Err(BenchError::NotAcquired(_))));
-}
-
-#[test]
-fn pre_enabled_arm_is_neither_targeted_nor_disabled() {
-    let (port, mut arm) = open(|_| panic!("no target"));
+    let (port, mut body) = opened(|_| panic!("no target"));
     port.firmware().enabled = [true; 7];
-    arm.wait(Duration::from_millis(20)).unwrap();
-    assert!(matches!(arm.enable(), Err(BenchError::AlreadyEnabled(_))));
+    assert!(!body.chain.stop().is_proven());
+    assert!(body.chain.command(&body.initial).is_err());
     assert!(port.firmware().sent.is_empty());
 }
 
 #[test]
-fn setup_precedes_the_first_action_and_the_driver_checks_the_step() {
+fn governor_performs_measured_hold_before_motion_and_stop() {
     let events = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&events);
-    let (port, mut arm) = open(move |event| {
-        sink.lock().unwrap().push(*event);
+    let sink = events.clone();
+    let (port, body) = opened(move |event| {
+        sink.lock().unwrap().push(event.clone());
         Ok(())
     });
-    let pose = arm.measure().unwrap();
-    arm.enable().unwrap();
+    assert_eq!(body.joints[6], "gripper/joint7");
+    let mut chain = Governor::new(body.chain, body.limits).unwrap();
+    assert!(chain.stop().is_proven());
+    assert!(port.firmware().sent.is_empty());
+    let rest = fresh_positions(&chain.read_positions()).unwrap();
+    chain.command(&rest).unwrap();
     let events = events.lock().unwrap();
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].kind, SetupKind::Hold);
     assert_eq!(events[0].phase, DispatchPhase::Requested);
     assert_eq!(events[1].phase, DispatchPhase::Dispatched);
-    assert_eq!(
-        events[0].target.map(f32::to_bits),
-        events[1].target.map(f32::to_bits)
-    );
-    arm.wait(Duration::from_millis(120)).unwrap();
-    arm.held().unwrap();
-    arm.execute(&pose).unwrap();
-    let mut unsafe_step = pose;
-    unsafe_step[0] += 0.2;
-    arm.wait(Duration::from_millis(120)).unwrap();
-    assert!(arm.execute(&unsafe_step).is_err());
-    arm.disable().unwrap();
+    assert_eq!(events[0].target, events[1].target);
+    assert_eq!(events[0].target, body.initial);
+    drop(events);
+    port.run(body.period);
+    let measured = fresh_positions(&chain.read_positions()).unwrap();
+    chain.command(&measured).unwrap();
+    // The stop can land a full interval after the last read. Never use that
+    // interval's queued frames as proof of a post-disable observation.
+    port.run(body.period);
+    assert!(chain.stop().is_proven());
     assert_eq!(port.firmware().enabled, [false; 7]);
 }
 
 #[test]
-fn refusing_a_setup_intent_or_receipt_disables_and_preserves_which_it_was() {
+fn failure_on_either_side_of_setup_stops_and_keeps_the_error() {
     for phase in [DispatchPhase::Requested, DispatchPhase::Dispatched] {
-        let (port, mut arm) = open(move |event| {
+        let (port, mut body) = opened(move |event| {
             if event.phase == phase {
                 Err("disk full".into())
             } else {
                 Ok(())
             }
         });
-        assert!(
-            matches!(arm.enable(), Err(BenchError::Evidence { phase: got, reason, stop_failure: None }) if got == phase && reason == "disk full")
-        );
+        let err = body.chain.command(&body.initial).unwrap_err();
+        assert!(err.to_string().contains("disk full"));
         let firmware = port.firmware();
         assert_eq!(firmware.enabled, [false; 7]);
         assert_eq!(
@@ -195,136 +188,255 @@ fn refusing_a_setup_intent_or_receipt_disables_and_preserves_which_it_was() {
 }
 
 #[test]
-fn failed_disable_does_not_hide_the_journal_failure() {
-    let (port, mut arm) = open(|_| Err("no evidence".into()));
+fn interrupted_setup_never_claims_a_stop_it_cannot_prove() {
+    let (port, mut body) = opened(|_| Err("evidence failure".into()));
     port.firmware().ignore_disable = true;
-    assert!(
-        matches!(arm.enable(), Err(BenchError::Evidence { stop_failure: Some(_), reason, .. }) if reason == "no evidence")
-    );
+    let error = body.chain.command(&body.initial).unwrap_err().to_string();
+    assert!(error.contains("evidence failure"));
+    assert!(!body.chain.stop().is_proven());
+    port.firmware().ignore_disable = false;
+    assert!(body.chain.stop().is_proven());
 }
 
 #[test]
-fn a_recovery_intent_can_refuse_the_first_correction() {
-    let (port, mut arm) = open(|event| {
-        assert_eq!(event.kind, SetupKind::Recovery);
-        assert_eq!(event.phase, DispatchPhase::Requested);
-        Err("evidence refused".into())
-    });
-    port.firmware().joints_millideg[1] = -110;
-    arm.wait(Duration::from_millis(20)).unwrap();
-    let recovery = PiperRecovery {
-        maximum_correction: [0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.0002],
-        position_tolerance: [0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.0002],
-        speed_pct: 3,
-        timeout_s: 3.0,
-    };
-    assert!(matches!(
-        arm.recover(&recovery, false),
-        Err(BenchError::Evidence {
-            stop_failure: None,
-            ..
-        })
-    ));
-    let firmware = port.firmware();
-    assert!(
-        firmware
-            .sent
-            .iter()
-            .all(|f| !wire::JOINT_CTRL.contains(&f.id))
-    );
-    assert_eq!(firmware.enabled, [false; 7]);
-}
-
-#[test]
-fn piper_identity_matches_the_registry_render() {
-    let bodies: serde_json::Value = serde_json::from_str(include_str!(
-        "../../sx-embodiment-ik/tests/fixtures/registry.json"
-    ))
-    .unwrap();
-    let piper = bodies
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["embodiment"] == "piper")
-        .unwrap();
-    assert_eq!(piper["pack"]["embodiment_digest"], PIPER_EMBODIMENT_ID);
+fn cancellation_before_and_during_setup_is_terminal() {
+    for phase in [
+        None,
+        Some(DispatchPhase::Requested),
+        Some(DispatchPhase::Dispatched),
+    ] {
+        let (port, clock) = sim::controller();
+        let flag = Arc::new(AtomicBool::new(phase.is_none()));
+        let interrupt = flag.clone();
+        let hooks = Session {
+            cancelled: flag,
+            record: move |event: &Setup| {
+                if Some(event.phase) == phase {
+                    interrupt.store(true, Ordering::Release);
+                }
+                Ok(())
+            },
+        };
+        let result = connect(&port, clock, hooks);
+        if phase.is_none() {
+            assert!(matches!(result, Err(BenchError::Cancelled)));
+            assert!(port.firmware().sent.is_empty());
+        } else {
+            let mut body = result.unwrap();
+            assert!(body.chain.command(&body.initial).is_err());
+            assert_eq!(port.firmware().enabled, [false; 7]);
+            assert_eq!(
+                port.firmware()
+                    .sent
+                    .iter()
+                    .any(|f| wire::JOINT_CTRL.contains(&f.id)),
+                phase == Some(DispatchPhase::Dispatched)
+            );
+        }
+    }
 }
 
 #[test]
 fn pending_faults_during_the_evidence_write_cancel_the_target() {
     for change in [
         |state: &mut sim::Firmware| state.motor_faults[0] = 1,
-        |state: &mut sim::Firmware| state.enabled[2] = false,
         |state: &mut sim::Firmware| state.status.teach_status = 1,
         |state: &mut sim::Firmware| state.joints_millideg[0] += 5_000,
     ] {
         let (port, clock) = sim::controller();
-        let mut ports = Bridges {
-            arm: Some(port.clone()),
-            leader: None,
-        };
-        let during_write = port.clone();
-        let mut arm = Piper::open(&mut ports, "follower", clock, limits(), move |event| {
-            assert_eq!(event.phase, DispatchPhase::Requested);
-            change(&mut during_write.firmware());
-            during_write.run(Duration::from_millis(10));
-            Ok(())
-        })
+        let link = port.clone();
+        let mut body = connect(
+            &port,
+            clock,
+            session(move |event| {
+                assert_eq!(event.phase, DispatchPhase::Requested);
+                change(&mut link.firmware());
+                link.run(Duration::from_millis(10));
+                Ok(())
+            }),
+        )
         .unwrap();
-        arm.wait(Duration::from_millis(20)).unwrap();
-        assert!(matches!(
-            arm.enable(),
-            Err(BenchError::Evidence {
-                phase: DispatchPhase::Requested,
-                stop_failure: None,
-                ..
-            })
-        ));
+        assert!(body.chain.command(&body.initial).is_err());
         let firmware = port.firmware();
         assert_eq!(firmware.enabled, [false; 7]);
         assert!(
-            firmware
+            !firmware
                 .sent
                 .iter()
-                .all(|f| !wire::JOINT_CTRL.contains(&f.id))
+                .any(|f| wire::JOINT_CTRL.contains(&f.id))
         );
     }
 }
 
 #[test]
-fn cancellation_before_acquisition_preserves_the_previous_owner() {
-    let (port, mut arm) = open(|_| panic!("no target"));
-    port.firmware().enabled = [true; 7];
-    arm.set_cancellation(Arc::new(AtomicBool::new(true)));
-    assert!(matches!(
-        arm.prepare_standby(),
-        Err(BenchError::NotAcquired(_))
-    ));
-    assert!(matches!(arm.enable(), Err(BenchError::NotAcquired(_))));
-    assert!(port.firmware().sent.is_empty());
+fn recovery_requires_explicit_permission_and_releases_its_hold() {
+    let (drive, commissioning) = unit();
+    let profile = profile(&drive, &commissioning);
+    let allowance = json!({
+        "maximum_correction":[0.002,0.002,0.002,0.002,0.002,0.002,0.0002],
+        "position_tolerance":[0.002,0.002,0.002,0.002,0.002,0.002,0.0002],
+        "speed_pct":3,"timeout_s":3.0
+    })
+    .to_string();
+    for refuse in [true, false] {
+        let (port, clock) = sim::controller();
+        port.firmware().joints_millideg[1] = -110;
+        assert!(
+            connect(
+                &port,
+                clock.clone(),
+                session(|_| panic!("no implicit correction"))
+            )
+            .is_err()
+        );
+        assert!(port.firmware().sent.is_empty());
+        let result = profile.prepare(
+            &mut Bridge(port.clone()),
+            clock,
+            session(move |event| {
+                assert_eq!(event.kind, SetupKind::Recovery);
+                if refuse {
+                    Err("disk full".into())
+                } else {
+                    Ok(())
+                }
+            }),
+            Preparation::Recovery {
+                allowance: &allowance,
+                teaching_zero_confirmed: false,
+            },
+        );
+        if refuse {
+            assert!(matches!(
+                result,
+                Err(BenchError::Controller(PiperError::SetupEvidence {
+                    phase: DispatchPhase::Requested,
+                    ..
+                }))
+            ));
+            assert!(
+                !port
+                    .firmware()
+                    .sent
+                    .iter()
+                    .any(|f| wire::JOINT_CTRL.contains(&f.id))
+            );
+        } else {
+            result.unwrap();
+        }
+        assert_eq!(port.firmware().enabled, [false; 7]);
+    }
 }
 
-#[test]
-fn cancellation_during_evidence_respects_the_dispatch_boundary_and_allows_disable() {
-    for phase in [DispatchPhase::Requested, DispatchPhase::Dispatched] {
-        let flag = Arc::new(AtomicBool::new(false));
-        let interrupt = Arc::clone(&flag);
-        let (port, mut arm) = open(move |event| {
-            if event.phase == phase {
-                interrupt.store(true, Ordering::Release);
+mod serial {
+    use super::*;
+    use sx_embodiment_bodies::SerialLink;
+    use sx_embodiment_drivers::{BodyBindings, JointDrive, MonotonicClock};
+    use sx_feetech_serial::{MotorCalibration, sim::SimBus, so101};
+
+    struct Adapter(SimBus);
+    impl PortSource for Adapter {
+        fn open(&mut self, _: &str) -> Result<Port, OpenError> {
+            panic!("unexpected CAN port")
+        }
+        fn open_serial(&mut self, serial: &str, baud: u32) -> Result<SerialLink, OpenError> {
+            assert_eq!((serial, baud), ("follower", so101::LEROBOT_BAUD));
+            Ok(Box::new(self.0.clone()))
+        }
+    }
+
+    fn connected() -> (SimBus, Follower, Arc<AtomicBool>) {
+        let (mut drive, commission) = drive_for("so101", so101::SO101.port);
+        let mut table = serde_json::Map::new();
+        let motors =
+            BodyBindings::parse(so101::BINDINGS)
+                .unwrap()
+                .axes
+                .into_iter()
+                .map(|axis| {
+                    let id = u8::try_from(axis.binding.bus_id).unwrap();
+                    table.insert(axis.joint.clone(), json!({
+                "id":id,"drive_mode":0,"homing_offset":0,"range_min":800,"range_max":3200
+            }));
+                    drive.joints.push(JointDrive {
+                        joint: axis.joint,
+                        zero: axis.zero,
+                        direction: axis.direction,
+                        calibration: None,
+                    });
+                    (
+                        id,
+                        MotorCalibration {
+                            drive_mode: false,
+                            homing_offset: 0,
+                            range_min: 800,
+                            range_max: 3200,
+                        },
+                    )
+                })
+                .collect::<Vec<_>>();
+        let bus = SimBus::sts3215(&motors);
+        let session = session(|_| Ok(()));
+        let cancelled = session.cancelled.clone();
+        let body = Profile::parse(&drive, &commission, &Value::Object(table).to_string())
+            .unwrap()
+            .open(&mut Adapter(bus.clone()), MonotonicClock, session)
+            .unwrap();
+        (bus, body, cancelled)
+    }
+
+    #[test]
+    fn first_hold_requires_live_permission_and_the_fresh_rest_pose() {
+        for case in 0..3 {
+            let (bus, body, cancelled) = connected();
+            let mut chain = Governor::new(body.chain, body.limits).unwrap();
+            assert!(chain.stop().is_proven());
+            let mut rest = fresh_positions(&chain.read_positions()).unwrap();
+            match case {
+                0 => cancelled.store(true, Ordering::Release),
+                1 => rest[0] += 0.01,
+                _ => bus.rest_at(1, 2001),
             }
-            Ok(())
-        });
-        arm.set_cancellation(flag);
-        assert!(matches!(arm.enable(), Err(BenchError::Follower(_))));
-        assert_eq!(
-            port.firmware()
-                .sent
-                .iter()
-                .any(|f| wire::JOINT_CTRL.contains(&f.id)),
-            phase == DispatchPhase::Dispatched
-        );
-        arm.disable().unwrap();
-        assert_eq!(port.firmware().enabled, [false; 7]);
+            assert!(chain.command(&rest).is_err());
+            assert!(chain.stop().is_proven());
+            assert!(!bus.state().ever_enabled);
+        }
+    }
+
+    #[test]
+    fn neither_startup_nor_a_second_stop_disables_foreign_torque() {
+        for after_release in [false, true] {
+            let (bus, body, _) = connected();
+            let mut chain = Governor::new(body.chain, body.limits).unwrap();
+            if after_release {
+                assert!(chain.stop().is_proven());
+                chain.command(&body.initial).unwrap();
+                assert!(chain.stop().is_proven());
+            }
+            bus.state().servos.get_mut(&1).unwrap()[40] = 1;
+            bus.state().written.clear();
+            assert!(!chain.stop().is_proven());
+            assert!(chain.command(&body.initial).is_err());
+            let state = bus.state();
+            assert_eq!(state.torque(1), 1);
+            assert!(state.written.iter().all(|packet| packet[4] == 2));
+        }
+    }
+
+    #[test]
+    fn released_arm_requires_a_new_hold_and_cancellation_still_allows_release() {
+        let (bus, mut body, cancelled) = connected();
+        body.chain.command(&body.initial).unwrap();
+        assert!(body.chain.stop().is_proven());
+        let mut moving = body.initial.clone();
+        moving[0] += 0.01;
+        assert!(body.chain.command(&moving).is_err());
+        assert_eq!(bus.state().torque(1), 0);
+        body.chain.command(&body.initial).unwrap();
+        assert_eq!(bus.state().torque(1), 1);
+        cancelled.store(true, Ordering::Release);
+        assert!(body.chain.command(&moving).is_err());
+        assert!(body.chain.stop().is_proven());
+        assert_eq!(bus.state().torque(1), 0);
     }
 }

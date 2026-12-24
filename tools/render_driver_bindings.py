@@ -117,7 +117,7 @@ VOCABULARY = ROOT / "drivers/sx-embodiment-drivers/bindings/vocabulary.json"
 #: Every driven body's bindings, which ``sx-embodiment-bodies`` opens a body from when no
 #: driver crate composes it (each joint driven as its twin, ``of``, in one that does).
 REGISTRY = ROOT / "drivers/sx-embodiment-bodies/bindings/registry.json"
-REPLAY = ROOT / "drivers/sx-embodiment-bodies/bindings/replay.json"
+BENCH = ROOT / "drivers/sx-embodiment-bodies/bindings/bench.json"
 DRIVES = ROOT / "drivers/sx-damiao-can/tests/fixtures/drives.json"
 MEDIA = ROOT / "drivers/sx-embodiment-drivers/tests/fixtures/media-plans.json"
 REALSENSE_MEDIA = ROOT / "drivers/sx-realsense/tests/fixtures/media-plans.json"
@@ -314,7 +314,7 @@ def rendered() -> dict[Path, str]:
     files = {path: render(name) for path, name in BINDINGS.items()}
     files[VOCABULARY] = vocabulary()
     files[REGISTRY] = registry()
-    files[REPLAY] = replay()
+    files[BENCH] = bench()
     files[DRIVES] = drives()
     files[MEDIA] = media()
     files[REALSENSE_MEDIA] = realsense_media()
@@ -489,8 +489,8 @@ def render(name: str) -> str:
     return json.dumps(document(name), indent=2) + "\n"
 
 
-def replay() -> str:
-    """Native coordinates for replay, including bodies without direct motor bindings."""
+def bench() -> str:
+    """Native coordinates for commissioned and simulated benches, including bodies without direct motor bindings."""
     records = {}
     for name in ("piper", "so101"):
         robot = registered(name)

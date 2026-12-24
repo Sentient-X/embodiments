@@ -69,6 +69,16 @@ pub struct MeasuredState {
 
 type Observer = Box<dyn FnMut(&SetupDispatch) -> Result<(), String> + Send>;
 
+/// A disabled broadcast cannot distinguish a superseded request from one
+/// still awaiting execution. Only fresh enabled feedback from all seven
+/// drivers acknowledges acquisition, before sending any position target.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Acquisition {
+    Released,
+    Pending,
+    Acknowledged,
+}
+
 /// One PiPER behind its CAN link, under the bench limits.
 pub struct GuardedPiper<P: CanPort, C: Clock> {
     port: P,
@@ -76,7 +86,7 @@ pub struct GuardedPiper<P: CanPort, C: Clock> {
     feedback: Feedback,
     limits: PiperLimits,
     active: bool,
-    enable_attempted: bool,
+    acquisition: Acquisition,
     recovery_ready: bool,
     last_write: Option<Instant>,
     observer: Option<Observer>,
@@ -90,15 +100,15 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
     ///
     /// # Errors
     ///
-    /// The link's error.
+    /// Invalid limits or the link's error.
     pub fn new(port: P, clock: C, limits: PiperLimits) -> Result<Self, PiperError> {
         let mut piper = Self {
             port,
             clock,
             feedback: Feedback::new(),
-            limits,
+            limits: limits.checked()?,
             active: false,
-            enable_attempted: false,
+            acquisition: Acquisition::Released,
             recovery_ready: false,
             last_write: None,
             observer: None,
@@ -229,7 +239,7 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
     fn request_enable(&mut self) -> Result<(), PiperError> {
         self.check_cancellation()?;
         // An attempted send can have taken effect even on link failure.
-        self.enable_attempted = true;
+        self.acquisition = Acquisition::Pending;
         self.port.send(&wire::enable_all())?;
         Ok(())
     }
@@ -335,14 +345,57 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
             return Err(PiperError::NotActive);
         }
         let frames = self.snapshot()?;
-        Self::healthy(&frames)?;
+        self.held_position(&frames)
+    }
+
+    fn held_position(&self, frames: &Snapshot) -> Result<Position, PiperError> {
+        Self::healthy(frames)?;
         if frames.status().ctrl_mode != CtrlMode::Can as u8 {
             return Err(PiperError::NotCanMode);
         }
-        if !Self::all_enabled(&frames) {
+        if !Self::all_enabled(frames) {
             return Err(PiperError::LostEnable);
         }
-        self.position(&frames)
+        self.position(frames)
+    }
+
+    /// One observation for the actuator chain. Frames queued between ticks and
+    /// before a dispatch cannot stand in for a reply to this poll. While idle,
+    /// even a single enabled motor means the controller is not ours to stop.
+    pub(crate) fn poll(&mut self, budget: Duration) -> Result<MeasuredState, PiperError> {
+        if !self.active && self.enable_attempted() {
+            return Err(PiperError::DisableUnconfirmed);
+        }
+        self.feedback = Feedback::new();
+        self.drain()?;
+        let started = self.clock.now();
+        let mut remaining = budget;
+        let frames = loop {
+            self.port.sleep(POLL.min(remaining));
+            let snapshot = self.snapshot();
+            let elapsed = self.clock.now().saturating_duration_since(started);
+            remaining = budget.saturating_sub(elapsed);
+            match snapshot {
+                Err(PiperError::MissingFeedback(_)) if !remaining.is_zero() => {}
+                Ok(_) if elapsed > budget => {
+                    return Err(PiperError::Startup("feedback poll timed out"));
+                }
+                other => break other?,
+            }
+        };
+        let position = if self.active {
+            self.held_position(&frames)?
+        } else {
+            Self::require_disabled(&frames)?;
+            Self::healthy(&frames)?;
+            self.position(&frames)?
+        };
+        let (oldest, newest) = frames.state_span();
+        Ok(MeasuredState {
+            position,
+            oldest,
+            newest,
+        })
     }
 
     /// The fresh position, active or not (`guarded.py:496-497`).
@@ -388,7 +441,7 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
     /// last confirmed disable. A send error alone cannot prove it did not.
     #[must_use]
     pub const fn enable_attempted(&self) -> bool {
-        self.enable_attempted
+        !matches!(self.acquisition, Acquisition::Released)
     }
 
     /// Enable and hold the measured pose; after [`Self::recover`], reissue the recovered pose
@@ -421,6 +474,9 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
             return Err(PiperError::Startup(
                 "cannot prepare standby during active control",
             ));
+        }
+        if self.enable_attempted() {
+            return Err(PiperError::DisableUnconfirmed);
         }
         let frames = self.snapshot()?;
         Self::healthy(&frames)?;
@@ -469,6 +525,9 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
         if self.active {
             return Err(PiperError::AlreadyActive);
         }
+        if self.enable_attempted() {
+            return Err(PiperError::DisableUnconfirmed);
+        }
         let mut frames = self.snapshot()?;
         Self::healthy(&frames)?;
         let status = frames.status();
@@ -505,6 +564,11 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
         }
         let mut started = self.clock.now();
         let mut since = self.mark()?;
+        // The mark drains again. No request may follow a contradictory
+        // status that arrived during the preflight.
+        let latest = self.feedback.snapshot(&self.limits, self.clock.now())?;
+        Self::healthy(&latest)?;
+        Self::require_disabled(&latest)?;
         // Native enable can enable the gripper too: no target and no mode change until fresh
         // feedback confirms all seven drivers enabled and healthy.
         self.request_enable()?;
@@ -602,10 +666,12 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
                 // An enable is a request, not a handshake: repeat it only before any target,
                 // after fresh healthy feedback, within the same deadline.
                 self.request_enable()?;
+                since = self.mark()?;
                 last_enable_request = self.clock.now();
             }
             if frames.all_after(since) && enabled {
                 if !hold_requested {
+                    self.acquisition = Acquisition::Acknowledged;
                     // Refresh the bounded measured target; never a home pose.
                     let requested = if recovery.is_some() { target } else { current };
                     if recovery.is_none()
@@ -962,8 +1028,9 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
     /// # Errors
     ///
     /// [`PiperError::DisableRequestsFailed`] when a request could not be written;
-    /// [`PiperError::DisableUnconfirmed`] when the drivers did not report disabled in time. The
-    /// arm's physical state is then unknown: the caller reaches for the independent stop.
+    /// [`PiperError::DisableUnconfirmed`] if the enable request was never acknowledged
+    /// or the drivers did not report disabled in time. The arm's physical state is
+    /// then unknown and the caller needs the independent stop.
     pub fn disable(&mut self) -> Result<(), PiperError> {
         self.active = false;
         self.recovery_ready = false;
@@ -983,7 +1050,10 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
         }
         let started = self.clock.now();
         let since = self.mark()?;
+        // The mark discarded the age of queued traffic, which can span an entire
+        // command interval. Only post-request broadcasts can confirm a stop.
         loop {
+            self.port.sleep(POLL);
             if self.elapsed_s(started) >= self.limits.startup_timeout_s {
                 return Err(PiperError::DisableUnconfirmed);
             }
@@ -995,10 +1065,15 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
                 .chain(&[GRIPPER_FEEDBACK])
                 .all(|id| frames.after(*id, since));
             if fresh && !Self::any_enabled(&frames) {
-                self.enable_attempted = false;
+                // Without acknowledgement there is no proof these frames
+                // follow the enable transition. Further stops still send both
+                // disable requests but cannot erase that uncertainty.
+                if self.acquisition == Acquisition::Pending {
+                    return Err(PiperError::DisableUnconfirmed);
+                }
+                self.acquisition = Acquisition::Released;
                 return Ok(());
             }
-            self.port.sleep(POLL);
         }
     }
 }
