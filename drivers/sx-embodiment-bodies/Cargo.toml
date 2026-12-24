@@ -9,7 +9,7 @@ publish.workspace = true
 
 [features]
 # Open the bench's simulated controllers through the same actuator chain as any body.
-replay = ["dep:sx-piper-can", "dep:sx-fashionstar-uart", "sx-feetech-serial/sim", "sx-embodiment-drivers/replay"]
+replay = ["sx-piper-can/replay", "sx-fashionstar-uart/sim", "sx-feetech-serial/sim", "sx-embodiment-drivers/replay"]
 # Open commissioned USB serial bridges (Damiao's USB2CAN, and Feetech and Dynamixel servo
 # adapters) on Linux, found by their USB serial
 # number in sysfs. Without it the crate builds anywhere and a port source is the caller's.
@@ -22,8 +22,6 @@ socketcan = ["dep:sx-socketcan"]
 zlg = ["dep:sx-zlg-usbcanfd"]
 
 [dependencies]
-sx-piper-can = { path = "../sx-piper-can", features = ["replay"], optional = true }
-sx-fashionstar-uart = { path = "../sx-fashionstar-uart", features = ["sim"], optional = true }
 sx-embodiment-drivers.workspace = true
 sx-realtime.workspace = true
 sx-damiao-can = { path = "../sx-damiao-can" }
