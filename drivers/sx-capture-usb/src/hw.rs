@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use sx_yubi::camera::ExposureConfig;
 use sx_yubi::identity::{ENCODER_MODEL, encoder_identity, flash_uid};
-use sx_yubi::model::{WristCameraModel, wrist_camera_model};
+use sx_yubi::model::{SONIX_9230, WristCameraModel, wrist_camera_model};
 
 use crate::cdc::{self, AcmInterfaces};
 use crate::source::{CameraSource, EncoderSource, ExposureControl, Kind, Port};
@@ -20,11 +20,93 @@ use crate::usb::Control;
 use crate::usb::descriptor::{self, Descriptors};
 use crate::usb::usbfs::{Device, disconnected};
 use crate::uvc::controls::{self, Entities, ExtensionUnit};
-use crate::uvc::descriptors::{FormatKind, UvcCamera};
+use crate::uvc::descriptors::{FormatKind, StreamingAlt, UvcCamera};
 use crate::uvc::probe;
-use crate::uvc::stream::Engine;
+use crate::uvc::stream::{Admission, Engine};
 
+const SOURCE_INTERVAL_100NS: u32 = SONIX_9230.source.interval_100ns;
+
+// Additional qualification for the Sonix only.
+// Populate from a full-rig qualification, never from another camera's alternate number.
+struct WristBandwidth {
+    capacities: &'static [u32],
+    committed_payload_bytes: u32,
+    peak_jpeg_bytes: u32,
+    max_header_bytes: u8,
+    selected_bytes: u32,
+}
+
+const QUALIFIED_WRIST: Option<WristBandwidth> = None;
 const USB_SPEED_HIGH: i32 = 3;
+
+// Screen candidates using whole high-speed service slots per source frame.
+// Budget 25% above a measured peak and a header in every slot. A passing
+// estimate alone cannot qualify a setting against bursts or controller limits.
+fn required_payload(peak: u32, header: u8, interval_100ns: u32) -> Option<u32> {
+    let slots = u64::from(interval_100ns) / 1_250;
+    if peak == 0 || header < 2 || slots == 0 {
+        return None;
+    }
+    let bytes = (u64::from(peak) * 5).div_ceil(4 * slots) + u64::from(header);
+    u32::try_from(bytes).ok()
+}
+
+fn wrist_payload(
+    model: &WristCameraModel,
+    camera: &UvcCamera,
+    probe: &probe::Probe,
+    speed: i32,
+    qualified: Option<&WristBandwidth>,
+) -> u32 {
+    let committed = probe.max_payload_transfer_size;
+    if let Some(budget) = model.payload_per_interval {
+        return budget.min(committed);
+    }
+    if model.usb == SONIX_9230.usb
+        && let Some(alt) = wrist_alt(camera, probe, speed, qualified)
+    {
+        return alt.endpoint.bytes_per_interval();
+    }
+    committed
+}
+
+fn wrist_alt<'a>(
+    camera: &'a UvcCamera,
+    probe: &probe::Probe,
+    speed: i32,
+    qualified: Option<&WristBandwidth>,
+) -> Option<&'a StreamingAlt> {
+    let profile = qualified?;
+    camera.alt_for(probe.max_payload_transfer_size)?;
+    if speed != USB_SPEED_HIGH
+        || probe.frame_interval != SOURCE_INTERVAL_100NS
+        || camera.mode(FormatKind::Mjpeg, SONIX_9230.source.width, SONIX_9230.source.height, SOURCE_INTERVAL_100NS)
+            != Some((probe.format_index, probe.frame_index, probe.frame_interval))
+        || profile.committed_payload_bytes != probe.max_payload_transfer_size
+        || profile.selected_bytes >= 3_000 // Two identical reservations must total below 6,000.
+        || profile.selected_bytes >= probe.max_payload_transfer_size
+        || camera.iso_alts.iter().any(|alt| alt.endpoint.interval != 1)
+        || !camera
+            .iso_alts
+            .iter()
+            .map(|alt| alt.endpoint.bytes_per_interval())
+            .eq(profile.capacities.iter().copied())
+    {
+        return None;
+    }
+    let minimum = required_payload(
+        profile.peak_jpeg_bytes,
+        profile.max_header_bytes,
+        probe.frame_interval,
+    )?;
+    // A smaller arithmetic fit may have failed the full-rig burst test.
+    if profile.selected_bytes < minimum {
+        return None;
+    }
+    camera
+        .alt_for(profile.selected_bytes)
+        .filter(|alt| alt.endpoint.bytes_per_interval() == profile.selected_bytes)
+}
 
 pub struct UsbfsPort {
     device: Device,
@@ -236,6 +318,15 @@ impl Port for UsbfsPort {
     }
 
     fn open_camera(&self, config: ExposureConfig) -> Result<Box<dyn CameraSource>, String> {
+        self.open_camera_observed(config, &mut Admission::default())
+    }
+
+    fn open_camera_observed(
+        &self,
+        config: ExposureConfig,
+        admission: &mut Admission,
+    ) -> Result<Box<dyn CameraSource>, String> {
+        *admission = Admission::default();
         let (camera, entities, model) = self.camera.as_ref().ok_or("not a camera")?;
         self.claim(camera.control_interface)?;
         self.claim(camera.streaming_interface)?;
@@ -262,6 +353,7 @@ impl Port for UsbfsPort {
             interval,
         )
         .map_err(|e| format!("probe/commit: {}", io_detail(e)))?;
+        admission.committed_payload_bytes = Some(committed.max_payload_transfer_size);
         // Turn the firmware's auto white balance on once before streaming, start the bounded
         // manual exposure the rig's controller steers, and write the one fleet colour set.
         // Nothing locks white balance or exposure: a camera fixed to one room's exposure and
@@ -278,21 +370,17 @@ impl Port for UsbfsPort {
                 held.exposure_100us, held.gain
             ));
         }
-        let high_speed = self.device.speed().map_err(io_detail)? >= USB_SPEED_HIGH;
-        // The isochronous reservation: the model's budget when it has one (never more than
-        // the camera committed), else what the camera asked for.
-        let payload = model
-            .payload_per_interval
-            .map_or(committed.max_payload_transfer_size, |budget| {
-                budget.min(committed.max_payload_transfer_size)
-            });
-        let engine = Engine::start(
+        let speed = self.device.speed().map_err(io_detail)?;
+        let high_speed = speed >= USB_SPEED_HIGH;
+        let payload = wrist_payload(model, camera, &committed, speed, QUALIFIED_WRIST.as_ref());
+        let engine = Engine::start_observed(
             self.device,
             camera,
             &committed,
             high_speed,
             self.clock,
             payload,
+            admission,
         )
         .map_err(|e| format!("streaming: {}", io_detail(e)))?;
         let device = self.device;
@@ -482,6 +570,153 @@ mod tests {
         assert!(camera.alt_for(3073).is_none());
     }
 
+    #[test]
+    fn sunplusit_preserves_the_model_budget_and_commit_ceiling() {
+        use sx_yubi::model::SUNPLUSIT_0234;
+        let d = descriptor::parse(&crate::usb::fixtures::gs_camera()).unwrap();
+        let camera = UvcCamera::parse(d.active().unwrap()).unwrap();
+        for (request, expected) in [(3060, 1280), (1280, 1280), (640, 640)] {
+            let probe = probe::Probe {
+                max_payload_transfer_size: request,
+                ..Default::default()
+            };
+            let payload = wrist_payload(&SUNPLUSIT_0234, &camera, &probe, USB_SPEED_HIGH, None);
+            assert_eq!(payload, expected);
+            assert_eq!(
+                camera
+                    .alt_for(payload)
+                    .unwrap()
+                    .endpoint
+                    .bytes_per_interval(),
+                expected
+            );
+        }
+    }
+
+    fn sonix_fixture() -> (UvcCamera, probe::Probe, WristBandwidth) {
+        let parsed = descriptor::parse(&crate::usb::fixtures::yubi_camera()).unwrap();
+        let camera = UvcCamera::parse(parsed.active().unwrap()).unwrap();
+        let probe = probe::Probe {
+            format_index: 1,
+            frame_index: 1,
+            frame_interval: SOURCE_INTERVAL_100NS,
+            max_payload_transfer_size: 3072,
+            ..Default::default()
+        };
+        let profile = WristBandwidth {
+            capacities: &[128, 1024, 3072],
+            committed_payload_bytes: 3072,
+            peak_jpeg_bytes: 40_000,
+            max_header_bytes: 12,
+            selected_bytes: 1024,
+        };
+        (camera, probe, profile)
+    }
+
+    #[test]
+    fn only_the_qualified_wrist_mode_can_use_a_smaller_setting() {
+        let (mut camera, mut probe, mut profile) = sonix_fixture();
+        let bytes = |camera: &UvcCamera,
+                     probe: &probe::Probe,
+                     speed,
+                     qualification: Option<&WristBandwidth>| {
+            camera
+                .alt_for(wrist_payload(
+                    &SONIX_9230,
+                    camera,
+                    probe,
+                    speed,
+                    qualification,
+                ))
+                .map(|alt| alt.endpoint.bytes_per_interval())
+        };
+        assert_eq!(bytes(&camera, &probe, 3, None), Some(3072));
+        assert_eq!(bytes(&camera, &probe, 3, Some(&profile)), Some(1024));
+        assert_eq!(bytes(&camera, &probe, 2, Some(&profile)), Some(3072));
+        assert_eq!(bytes(&camera, &probe, 5, Some(&profile)), Some(3072));
+        // 66 complete slots, 1,012 bytes of JPEG per slot after headers.
+        profile.peak_jpeg_bytes = 53_433;
+        assert_eq!(bytes(&camera, &probe, 3, Some(&profile)), Some(1024));
+        profile.peak_jpeg_bytes += 1;
+        assert_eq!(bytes(&camera, &probe, 3, Some(&profile)), Some(3072));
+        profile.peak_jpeg_bytes = 40_000;
+        probe.frame_index = 2;
+        assert_eq!(bytes(&camera, &probe, 3, Some(&profile)), Some(3072));
+        probe.frame_index = 1;
+        probe.format_index = 2;
+        assert_eq!(bytes(&camera, &probe, 3, Some(&profile)), Some(3072));
+        probe.format_index = 1;
+        profile.selected_bytes = 900;
+        assert_eq!(bytes(&camera, &probe, 3, Some(&profile)), Some(3072));
+        profile.selected_bytes = 1024;
+        probe.max_payload_transfer_size = 128;
+        assert_eq!(bytes(&camera, &probe, 3, Some(&profile)), Some(128));
+        probe.max_payload_transfer_size = 3073;
+        assert_eq!(bytes(&camera, &probe, 3, Some(&profile)), None);
+        probe.max_payload_transfer_size = 3072;
+        probe.frame_interval = 333_333;
+        assert_eq!(bytes(&camera, &probe, 3, Some(&profile)), Some(3072));
+        probe.frame_interval = SOURCE_INTERVAL_100NS;
+        camera.iso_alts[1].endpoint.interval = 2;
+        assert_eq!(bytes(&camera, &probe, 3, Some(&profile)), Some(3072));
+        camera.iso_alts.remove(1);
+        assert_eq!(bytes(&camera, &probe, 3, Some(&profile)), Some(3072));
+    }
+
+    #[test]
+    fn wrist_override_requires_an_exact_capacity_strictly_below_the_request() {
+        let (mut camera, mut probe, mut profile) = sonix_fixture();
+        // The capacity, not the alternate number, is the qualification.
+        camera.iso_alts[1].alternate = 7;
+        for requested in (0..=3073).chain([u32::MAX]) {
+            probe.max_payload_transfer_size = requested;
+            let chosen = wrist_alt(&camera, &probe, USB_SPEED_HIGH, Some(&profile));
+            assert_eq!(
+                chosen.map(|alt| alt.alternate),
+                (requested == 3072).then_some(7),
+                "requested {requested}"
+            );
+        }
+        for requested in [0, 1023, 1024, 1025, 3073, u32::MAX] {
+            profile.committed_payload_bytes = requested;
+            probe.max_payload_transfer_size = requested;
+            assert_eq!(
+                wrist_alt(&camera, &probe, USB_SPEED_HIGH, Some(&profile)).is_some(),
+                requested == 1025
+            );
+        }
+        profile.committed_payload_bytes = 3072;
+        probe.max_payload_transfer_size = 3072;
+        for capacity in [0, 127, 129, 1023, 1025, 3071, 3072, 3073, u32::MAX] {
+            profile.selected_bytes = capacity;
+            assert!(wrist_alt(&camera, &probe, USB_SPEED_HIGH, Some(&profile)).is_none());
+        }
+        profile.selected_bytes = 1024;
+        camera.iso_alts.remove(0); // Still offers 1024, but its descriptor set changed.
+        assert!(wrist_alt(&camera, &probe, USB_SPEED_HIGH, Some(&profile)).is_none());
+        camera.iso_alts.clear();
+        assert!(wrist_alt(&camera, &probe, USB_SPEED_HIGH, Some(&profile)).is_none());
+    }
+
+    #[test]
+    fn payload_budget_uses_whole_slots_and_rounds_up() {
+        for (peak, header, interval) in [
+            (0, 12, 83_263),
+            (1, 1, 83_263),
+            (1, 12, 1249),
+            (u32::MAX, 12, 1250),
+        ] {
+            assert_eq!(required_payload(peak, header, interval), None);
+        }
+        assert_eq!(required_payload(1, 12, 1250), Some(14));
+        // Approximate peaks from the 0234 laptop runs, not a wrist qualification.
+        let capacities = [640, 1280, 1984, 3060];
+        for (peak, expected) in [(125_000, 640), (316_000, 1984)] {
+            let need = required_payload(peak, 12, 333_333).unwrap();
+            assert_eq!(capacities.into_iter().find(|&n| n >= need), Some(expected));
+        }
+    }
+
     fn kind_of(bytes: &[u8]) -> &'static str {
         match classify(&descriptor::parse(bytes).unwrap()).unwrap() {
             Classified::Camera(..) => "camera",
@@ -518,5 +753,45 @@ mod tests {
         // idProduct, little-endian at bytes 10..12 of the device descriptor.
         other[10] ^= 0x01;
         assert_eq!(kind_of(&other), "other");
+    }
+
+    #[test]
+    fn bench_approved_capacity_can_exceed_minimum() {
+        let (mut camera, probe, mut profile) = sonix_fixture();
+        let mut middle = camera.iso_alts[1].clone();
+        middle.alternate = 5;
+        middle.endpoint.max_packet_size = 1024 | (1 << 11);
+        assert_eq!(middle.endpoint.bytes_per_interval(), 2048);
+        camera.iso_alts.insert(2, middle);
+        profile.capacities = &[128, 1024, 2048, 3072];
+        profile.selected_bytes = 2048;
+        let choose = |q: Option<&WristBandwidth>| {
+            camera
+                .alt_for(wrist_payload(
+                    &SONIX_9230,
+                    &camera,
+                    &probe,
+                    USB_SPEED_HIGH,
+                    q,
+                ))
+                .unwrap()
+                .endpoint
+                .bytes_per_interval()
+        };
+        assert_eq!(choose(None), 3072);
+        assert_eq!(
+            required_payload(40_000, 12, SOURCE_INTERVAL_100NS),
+            Some(770)
+        );
+        assert_eq!(choose(Some(&profile)), 2048, "only 2048 was qualified");
+        profile.selected_bytes = 1024;
+        assert_eq!(choose(Some(&profile)), 1024);
+        profile.selected_bytes = 128;
+        assert_eq!(choose(Some(&profile)), 3072);
+        profile.selected_bytes = 1536;
+        assert_eq!(choose(Some(&profile)), 3072);
+        profile.selected_bytes = 2048;
+        profile.peak_jpeg_bytes = 110_000;
+        assert_eq!(choose(Some(&profile)), 3072);
     }
 }

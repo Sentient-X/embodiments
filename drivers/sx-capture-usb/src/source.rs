@@ -71,6 +71,15 @@ pub trait Port: Send + Sync {
         Err("this device reports no port path".to_owned())
     }
     fn open_camera(&self, config: ExposureConfig) -> Result<Box<dyn CameraSource>, String>;
+    /// Capture USB admission before a failed open loses access to the stream report.
+    fn open_camera_observed(
+        &self,
+        config: ExposureConfig,
+        admission: &mut crate::uvc::stream::Admission,
+    ) -> Result<Box<dyn CameraSource>, String> {
+        *admission = Default::default();
+        self.open_camera(config)
+    }
     fn open_encoder(&self) -> Result<Box<dyn EncoderSource>, String>;
     /// Called while the device's fd is still the rig's (detach, rig close): an encoder's
     /// link lowers its control lines, as `cdc_acm`'s close does.

@@ -22,6 +22,26 @@ pub struct Bandwidth {
     pub service_interval_ns: i64,
 }
 
+/// Host bounds around a USB call. Overlap leaves controller order unknown.
+#[derive(Debug, Serialize)]
+pub struct UsbTiming {
+    pub started_mono_ns: Option<i64>,
+    pub finished_mono_ns: Option<i64>,
+}
+
+/// Facts known at each step of a USB camera open, even if no stream is returned.
+/// A missing cleanup result means no partial submission had to be released.
+#[derive(Debug, Default, Serialize)]
+pub struct Admission {
+    pub committed_payload_bytes: Option<u32>,
+    pub bandwidth: Option<Bandwidth>,
+    pub set_interface: Option<UsbTiming>,
+    pub initial_submit: Option<UsbTiming>,
+    pub failed_operation: Option<&'static str>,
+    pub errno: Option<i32>,
+    pub cleanup_ok: Option<bool>,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct StreamStats {
     pub transfers: u64,
@@ -234,6 +254,37 @@ mod engine {
     use crate::uvc::probe::Probe;
     use std::io;
 
+    // Clock failures must never change USB results or trigger a retry.
+    fn timed<T>(
+        clock: crate::source::MonotonicClock,
+        timing: &mut Option<UsbTiming>,
+        call: impl FnOnce() -> T,
+    ) -> T {
+        let started_mono_ns = clock().ok();
+        let result = call();
+        *timing = Some(UsbTiming {
+            started_mono_ns,
+            finished_mono_ns: clock().ok(),
+        });
+        result
+    }
+
+    #[test]
+    fn usb_timing_preserves_the_original_failure_without_a_clock() {
+        let mut timing = None;
+        let result = timed(
+            || Err(io::Error::other("clock unavailable")),
+            &mut timing,
+            || Err::<(), _>(io::Error::from_raw_os_error(libc::ENOSPC)),
+        );
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+        let window = timing.unwrap();
+        assert_eq!(
+            (window.started_mono_ns, window.finished_mono_ns),
+            (None, None)
+        );
+    }
+
     pub struct Engine {
         device: Device,
         clock: crate::source::MonotonicClock,
@@ -389,6 +440,30 @@ mod engine {
             clock: crate::source::MonotonicClock,
             payload: u32,
         ) -> io::Result<Self> {
+            Self::start_observed(
+                device,
+                camera,
+                probe,
+                high_speed,
+                clock,
+                payload,
+                &mut Admission::default(),
+            )
+        }
+
+        pub(crate) fn start_observed(
+            device: Device,
+            camera: &UvcCamera,
+            probe: &Probe,
+            high_speed: bool,
+            clock: crate::source::MonotonicClock,
+            payload: u32,
+            admission: &mut Admission,
+        ) -> io::Result<Self> {
+            *admission = Admission {
+                committed_payload_bytes: Some(probe.max_payload_transfer_size),
+                ..Default::default()
+            };
             let Some(alt) = camera.alt_for(payload) else {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
@@ -407,9 +482,6 @@ mod engine {
                 ));
             }
             let max_frame = probe.max_video_frame_size as usize;
-            device
-                .set_interface(camera.streaming_interface, alt.alternate)
-                .map_err(|e| admission_error("SET_INTERFACE", alt.alternate, e, None))?;
             let size = alt.endpoint.bytes_per_interval() as usize;
             // bInterval is 2^(n-1) frames (full speed: 1 ms) or microframes (high speed).
             let unit = if high_speed { MICROFRAME_NS } else { 1_000_000 };
@@ -419,6 +491,15 @@ mod engine {
                 bytes_per_interval: size,
                 service_interval_ns,
             };
+            admission.bandwidth = Some(bandwidth);
+            timed(clock, &mut admission.set_interface, || {
+                device.set_interface(camera.streaming_interface, alt.alternate)
+            })
+            .map_err(|error| {
+                admission.failed_operation = Some("SET_INTERFACE");
+                admission.errno = error.raw_os_error();
+                admission_error("SET_INTERFACE", alt.alternate, error, None)
+            })?;
             let transfers = (0..URBS)
                 .map(|i| Transfer::isochronous(alt.endpoint.address, PACKETS, size, i))
                 .collect();
@@ -433,7 +514,18 @@ mod engine {
                 in_flight: in_flight(size, service_interval_ns),
                 priority: PumpPriority::default(),
             };
-            finish_submission(engine.pool.submit_all(), alt.alternate, || engine.release())?;
+            let submitted = timed(clock, &mut admission.initial_submit, || {
+                engine.pool.submit_all()
+            });
+            if let Err(error) = &submitted {
+                admission.failed_operation = Some("initial submit");
+                admission.errno = error.raw_os_error();
+            }
+            finish_submission(submitted, alt.alternate, || {
+                let result = engine.release();
+                admission.cleanup_ok = Some(result.is_ok());
+                result
+            })?;
             Ok(engine)
         }
 
