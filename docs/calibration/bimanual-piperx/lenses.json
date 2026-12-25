@@ -1,0 +1,122 @@
+[
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "camera_unit",
+    "unit": "bimanual-piperx/left-wrist-camera",
+    "width": 1280,
+    "height": 720,
+    "image_from_camera": [
+      654.8643381584263,
+      0.0,
+      628.7558803503562,
+      0.0,
+      654.6431577514394,
+      366.32692776459567,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "distortion_model": "plumb_bob",
+    "distortion_coefficients": [
+      -0.050592255264601003,
+      0.06070064598891428,
+      -0.00033024990883561176,
+      0.0010130732499153351,
+      0.0
+    ],
+    "measurement": {
+      "method": "charuco",
+      "measured_at": "2026-12-23T06:13:12Z",
+      "residual": {
+        "value": 0.0999,
+        "unit": "pixel"
+      },
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "4e291bfcd2d71c10dadf8b596f07dc125081aec58f18f1de078db53c1f0ef4e6"
+        }
+      ]
+    }
+  },
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "camera_unit",
+    "unit": "bimanual-piperx/right-wrist-camera",
+    "width": 1280,
+    "height": 720,
+    "image_from_camera": [
+      652.2697799162496,
+      0.0,
+      632.4337513320752,
+      0.0,
+      652.247680992738,
+      351.91254093283027,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "distortion_model": "plumb_bob",
+    "distortion_coefficients": [
+      -0.057311244093141554,
+      0.0812505533634138,
+      0.0005567277783446124,
+      0.00018663232422399804,
+      0.0
+    ],
+    "measurement": {
+      "method": "charuco",
+      "measured_at": "2026-12-23T06:48:23Z",
+      "residual": {
+        "value": 0.0965,
+        "unit": "pixel"
+      },
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "1cb1c7180f84a6b70ee5fa63ad259c6fa6d7da1067e7967d022193baa762ce11"
+        }
+      ]
+    }
+  },
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "camera_unit",
+    "unit": "bimanual-piperx/overhead-camera",
+    "width": 1280,
+    "height": 800,
+    "image_from_camera": [
+      570.7130279672788,
+      0.0,
+      646.0704883436929,
+      0.0,
+      570.4271258581321,
+      386.8363801737086,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "distortion_model": "rational_polynomial",
+    "distortion_coefficients": [
+      0.363798796862437,
+      -0.06601956707439978,
+      -0.00023105755724190196,
+      3.840912948632432e-05,
+      -0.0029073643824616786,
+      0.7022201791033735,
+      -0.03476797945383111,
+      -0.016638679253793955
+    ],
+    "measurement": {
+      "method": "vendor_factory",
+      "measured_at": null,
+      "residual": null,
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "6be91708b4c23aecddcc9ae894399c6a4de3eea0d4ca092be57c1323d6eaed40"
+        }
+      ]
+    }
+  }
+]

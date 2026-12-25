@@ -1,0 +1,565 @@
+[
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "rigid",
+    "parent_frame": "cell_origin",
+    "child_frame": "left_base_link",
+    "parent_from_child": [
+      0.9999988750002109,
+      -0.0014999994375000632,
+      0.0,
+      0.0012,
+      0.0014999994375000632,
+      0.9999988750002109,
+      0.0,
+      0.4012,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "reference": "absolute",
+    "description_sha256": null,
+    "units": [
+      "bimanual-piperx/left-arm"
+    ],
+    "measurement": {
+      "method": "hand_eye",
+      "measured_at": "2026-12-23T07:25:58Z",
+      "residual": null,
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "e9987dc99c40ded9ba0fafdbc5b0d141a1191bef3e5865b8ed407a05cdf19c0a"
+        },
+        {
+          "kind": "sealed_document",
+          "reference": "7836ee280ae89a20d117b6d158d2b59523f5651341a093aff7101a5c754fe1c4"
+        }
+      ]
+    }
+  },
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "rigid",
+    "parent_frame": "left_gripper_base",
+    "child_frame": "left_wrist_camera_color_optical_frame",
+    "parent_from_child": [
+      0.01576886525833064,
+      0.9613563013760323,
+      0.27485524316094084,
+      -0.0704,
+      -0.9998749320558508,
+      0.014828824108038426,
+      0.005497837927824535,
+      0.0098,
+      0.0012096010798525417,
+      -0.2749075622462361,
+      0.9614699002491235,
+      0.0722,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "reference": "absolute",
+    "description_sha256": null,
+    "units": [
+      "bimanual-piperx/left-arm",
+      "bimanual-piperx/left-wrist-camera"
+    ],
+    "measurement": {
+      "method": "hand_eye",
+      "measured_at": "2026-12-23T06:13:12Z",
+      "residual": {
+        "value": 4.6762,
+        "unit": "pixel"
+      },
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "4e291bfcd2d71c10dadf8b596f07dc125081aec58f18f1de078db53c1f0ef4e6"
+        }
+      ]
+    }
+  },
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "rigid",
+    "parent_frame": "left_link1",
+    "child_frame": "left_link2",
+    "parent_from_child": [
+      0.9999999390765166,
+      0.00034906584331009674,
+      0.0,
+      0.0,
+      -0.00034906584331009674,
+      0.9999999390765166,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "reference": "description",
+    "description_sha256": "cec8040a7eec36a99f20e2eee46e29669ca5e8ea5e9f947751288b66ec89d649",
+    "units": [
+      "bimanual-piperx/left-arm"
+    ],
+    "measurement": {
+      "method": "hand_eye",
+      "measured_at": "2026-12-23T06:13:12Z",
+      "residual": {
+        "value": 4.6762,
+        "unit": "pixel"
+      },
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "4e291bfcd2d71c10dadf8b596f07dc125081aec58f18f1de078db53c1f0ef4e6"
+        }
+      ]
+    }
+  },
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "rigid",
+    "parent_frame": "left_link2",
+    "child_frame": "left_link3",
+    "parent_from_child": [
+      0.9994617283920728,
+      -0.032806302436123154,
+      0.0,
+      0.0,
+      0.032806302436123154,
+      0.9994617283920728,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "reference": "description",
+    "description_sha256": "cec8040a7eec36a99f20e2eee46e29669ca5e8ea5e9f947751288b66ec89d649",
+    "units": [
+      "bimanual-piperx/left-arm"
+    ],
+    "measurement": {
+      "method": "hand_eye",
+      "measured_at": "2026-12-23T06:13:12Z",
+      "residual": {
+        "value": 4.6762,
+        "unit": "pixel"
+      },
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "4e291bfcd2d71c10dadf8b596f07dc125081aec58f18f1de078db53c1f0ef4e6"
+        }
+      ]
+    }
+  },
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "rigid",
+    "parent_frame": "left_link3",
+    "child_frame": "left_link4",
+    "parent_from_child": [
+      0.9999188357864599,
+      0.012740558835888214,
+      0.0,
+      0.0,
+      -0.012740558835888214,
+      0.9999188357864599,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "reference": "description",
+    "description_sha256": "cec8040a7eec36a99f20e2eee46e29669ca5e8ea5e9f947751288b66ec89d649",
+    "units": [
+      "bimanual-piperx/left-arm"
+    ],
+    "measurement": {
+      "method": "hand_eye",
+      "measured_at": "2026-12-23T06:13:12Z",
+      "residual": {
+        "value": 4.6762,
+        "unit": "pixel"
+      },
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "4e291bfcd2d71c10dadf8b596f07dc125081aec58f18f1de078db53c1f0ef4e6"
+        }
+      ]
+    }
+  },
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "rigid",
+    "parent_frame": "left_link4",
+    "child_frame": "left_link5",
+    "parent_from_child": [
+      0.9999295732792147,
+      0.011867960298537237,
+      0.0,
+      0.0,
+      -0.011867960298537237,
+      0.9999295732792147,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "reference": "description",
+    "description_sha256": "cec8040a7eec36a99f20e2eee46e29669ca5e8ea5e9f947751288b66ec89d649",
+    "units": [
+      "bimanual-piperx/left-arm"
+    ],
+    "measurement": {
+      "method": "hand_eye",
+      "measured_at": "2026-12-23T06:13:12Z",
+      "residual": {
+        "value": 4.6762,
+        "unit": "pixel"
+      },
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "4e291bfcd2d71c10dadf8b596f07dc125081aec58f18f1de078db53c1f0ef4e6"
+        }
+      ]
+    }
+  },
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "rigid",
+    "parent_frame": "cell_origin",
+    "child_frame": "right_base_link",
+    "parent_from_child": [
+      0.999993155007809,
+      -0.0036999915578391123,
+      0.0,
+      -0.0012,
+      0.0036999915578391123,
+      0.999993155007809,
+      0.0,
+      -0.4012,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "reference": "absolute",
+    "description_sha256": null,
+    "units": [
+      "bimanual-piperx/right-arm"
+    ],
+    "measurement": {
+      "method": "hand_eye",
+      "measured_at": "2026-12-23T07:25:58Z",
+      "residual": null,
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "e9987dc99c40ded9ba0fafdbc5b0d141a1191bef3e5865b8ed407a05cdf19c0a"
+        },
+        {
+          "kind": "sealed_document",
+          "reference": "7836ee280ae89a20d117b6d158d2b59523f5651341a093aff7101a5c754fe1c4"
+        }
+      ]
+    }
+  },
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "rigid",
+    "parent_frame": "right_gripper_base",
+    "child_frame": "right_wrist_camera_color_optical_frame",
+    "parent_from_child": [
+      -0.02814165995861251,
+      0.9623536316117169,
+      0.2703396654183651,
+      -0.0709,
+      -0.9995410324729579,
+      -0.024057049926530454,
+      -0.018411484234733884,
+      0.0132,
+      -0.011214783888566875,
+      -0.2707337180193339,
+      0.9625889478639158,
+      0.0693,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "reference": "absolute",
+    "description_sha256": null,
+    "units": [
+      "bimanual-piperx/right-arm",
+      "bimanual-piperx/right-wrist-camera"
+    ],
+    "measurement": {
+      "method": "hand_eye",
+      "measured_at": "2026-12-23T06:48:23Z",
+      "residual": {
+        "value": 5.2421,
+        "unit": "pixel"
+      },
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "1cb1c7180f84a6b70ee5fa63ad259c6fa6d7da1067e7967d022193baa762ce11"
+        }
+      ]
+    }
+  },
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "rigid",
+    "parent_frame": "right_link1",
+    "child_frame": "right_link2",
+    "parent_from_child": [
+      0.999841542203216,
+      -0.01780141805291354,
+      0.0,
+      0.0,
+      0.01780141805291354,
+      0.999841542203216,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "reference": "description",
+    "description_sha256": "cec8040a7eec36a99f20e2eee46e29669ca5e8ea5e9f947751288b66ec89d649",
+    "units": [
+      "bimanual-piperx/right-arm"
+    ],
+    "measurement": {
+      "method": "hand_eye",
+      "measured_at": "2026-12-23T06:48:23Z",
+      "residual": {
+        "value": 5.2421,
+        "unit": "pixel"
+      },
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "1cb1c7180f84a6b70ee5fa63ad259c6fa6d7da1067e7967d022193baa762ce11"
+        }
+      ]
+    }
+  },
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "rigid",
+    "parent_frame": "right_link2",
+    "child_frame": "right_link3",
+    "parent_from_child": [
+      0.9999965730559848,
+      -0.0026179908874179934,
+      0.0,
+      0.0,
+      0.0026179908874179934,
+      0.9999965730559848,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "reference": "description",
+    "description_sha256": "cec8040a7eec36a99f20e2eee46e29669ca5e8ea5e9f947751288b66ec89d649",
+    "units": [
+      "bimanual-piperx/right-arm"
+    ],
+    "measurement": {
+      "method": "hand_eye",
+      "measured_at": "2026-12-23T06:48:23Z",
+      "residual": {
+        "value": 5.2421,
+        "unit": "pixel"
+      },
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "1cb1c7180f84a6b70ee5fa63ad259c6fa6d7da1067e7967d022193baa762ce11"
+        }
+      ]
+    }
+  },
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "rigid",
+    "parent_frame": "right_link3",
+    "child_frame": "right_link4",
+    "parent_from_child": [
+      0.9992629164106211,
+      -0.038387809087519945,
+      0.0,
+      0.0,
+      0.038387809087519945,
+      0.9992629164106211,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "reference": "description",
+    "description_sha256": "cec8040a7eec36a99f20e2eee46e29669ca5e8ea5e9f947751288b66ec89d649",
+    "units": [
+      "bimanual-piperx/right-arm"
+    ],
+    "measurement": {
+      "method": "hand_eye",
+      "measured_at": "2026-12-23T06:48:23Z",
+      "residual": {
+        "value": 5.2421,
+        "unit": "pixel"
+      },
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "1cb1c7180f84a6b70ee5fa63ad259c6fa6d7da1067e7967d022193baa762ce11"
+        }
+      ]
+    }
+  },
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "rigid",
+    "parent_frame": "right_link4",
+    "child_frame": "right_link5",
+    "parent_from_child": [
+      0.9999522363688097,
+      0.009773688199249033,
+      0.0,
+      0.0,
+      -0.009773688199249033,
+      0.9999522363688097,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "reference": "description",
+    "description_sha256": "cec8040a7eec36a99f20e2eee46e29669ca5e8ea5e9f947751288b66ec89d649",
+    "units": [
+      "bimanual-piperx/right-arm"
+    ],
+    "measurement": {
+      "method": "hand_eye",
+      "measured_at": "2026-12-23T06:48:23Z",
+      "residual": {
+        "value": 5.2421,
+        "unit": "pixel"
+      },
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "1cb1c7180f84a6b70ee5fa63ad259c6fa6d7da1067e7967d022193baa762ce11"
+        }
+      ]
+    }
+  },
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "rigid",
+    "parent_frame": "cell_origin",
+    "child_frame": "overhead_camera_color_optical_frame",
+    "parent_from_child": [
+      -0.01704461665287454,
+      -0.9986395268156555,
+      0.04928058973429875,
+      -0.0702,
+      -0.9993855040810486,
+      0.015506090414399374,
+      -0.031435257160215106,
+      -0.0478,
+      0.030628341055710703,
+      -0.049786108920703905,
+      -0.998290162268822,
+      0.8275,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "reference": "absolute",
+    "description_sha256": null,
+    "units": [
+      "bimanual-piperx/overhead-camera"
+    ],
+    "measurement": {
+      "method": "charuco",
+      "measured_at": "2026-12-23T11:05:00Z",
+      "residual": {
+        "value": 0.3029,
+        "unit": "pixel"
+      },
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "6be91708b4c23aecddcc9ae894399c6a4de3eea0d4ca092be57c1323d6eaed40"
+        }
+      ]
+    }
+  }
+]

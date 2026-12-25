@@ -32,6 +32,7 @@ from .insta360 import INSTA360_UMI_SPEC
 from .panda import FRANKA_SPEC, PANDA_OMRON_SPEC
 from .piper import PIPER_SPEC
 from .piper_umi import PIPER_UMI_SPEC
+from .piper_x import BIMANUAL_PIPER_X_SPEC
 from .rby1 import RBY1_SPEC
 from .sentient_rwh import SENTIENT_RWH_SPEC
 from .so101 import BIMANUAL_SO101_SPEC, SO101_SPEC
@@ -110,6 +111,10 @@ DEVELOPMENT_EMBODIMENTS: Final[Mapping[EmbodimentName, DevelopmentEmbodiment]] =
     ),
     PIPERX_STATION_SPEC.name: DevelopmentEmbodiment(
         spec=PIPERX_STATION_SPEC,
+        reason=DevelopmentReason.MISSING_CAMERA_INSTALLATION,
+    ),
+    BIMANUAL_PIPER_X_SPEC.name: DevelopmentEmbodiment(
+        spec=BIMANUAL_PIPER_X_SPEC,
         reason=DevelopmentReason.MISSING_CAMERA_INSTALLATION,
     ),
     B601_DM_STATION_SPEC.name: DevelopmentEmbodiment(
