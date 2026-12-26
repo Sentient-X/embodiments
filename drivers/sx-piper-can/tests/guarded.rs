@@ -963,10 +963,55 @@ fn cancellation_in_standby_refuses_before_enable() {
 }
 
 #[test]
-fn cancellation_stops_enable_retries_and_allows_disable_confirmation() {
+fn cancellation_stops_enable_retries_but_cannot_confirm_a_pending_transition() {
     let (port, mut piper) = bench();
     port.firmware().enable_delay = Duration::from_millis(200);
     cancel_after(&port, &mut piper, 50);
+    assert!(matches!(piper.enable(), Err(PiperError::Cancelled)));
+    assert!(piper.enable_attempted());
+    assert_eq!(sent(&port), [wire::enable_all()]);
+    assert!(matches!(
+        piper.disable(),
+        Err(PiperError::DisableUnconfirmed)
+    ));
+    assert!(piper.enable_attempted());
+    assert_eq!(sent(&port).last(), Some(&wire::disable_all()));
+    // Fresh disabled feedback, a new authorization and even a full timeout
+    // cannot acknowledge the earlier request.
+    port.run(Duration::from_secs(3));
+    piper.set_cancellation(Arc::new(AtomicBool::new(false)));
+    assert!(matches!(
+        piper.disable(),
+        Err(PiperError::DisableUnconfirmed)
+    ));
+    assert!(matches!(
+        piper.enable(),
+        Err(PiperError::DisableUnconfirmed)
+    ));
+    assert!(matches!(
+        piper.prepare_standby(),
+        Err(PiperError::DisableUnconfirmed)
+    ));
+    assert!(matches!(
+        piper.recover(&recovery(), false),
+        Err(PiperError::DisableUnconfirmed)
+    ));
+    assert_eq!(
+        sent(&port)
+            .iter()
+            .filter(|&&f| f == wire::enable_all())
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn cancellation_after_enable_acknowledgement_allows_disable_confirmation() {
+    let (port, mut piper) = bench();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    piper.set_cancellation(cancelled.clone());
+    // A setup target is attempted only once all seven enabled bits arrived.
+    piper.observe_setup(move |_| cancelled.store(true, Ordering::Release));
     assert!(matches!(piper.enable(), Err(PiperError::Cancelled)));
     assert!(piper.enable_attempted());
     assert_eq!(sent(&port), [wire::enable_all()]);

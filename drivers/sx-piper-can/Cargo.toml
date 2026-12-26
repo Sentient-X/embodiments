@@ -11,11 +11,11 @@ publish.workspace = true
 [features]
 # A simulated PiPER controller answering as its firmware's CAN protocol does, for the suites of
 # every crate that drives a PiPER (`sim`).
-sim = ["dep:serde"]
-replay = ["sim", "sx-embodiment-drivers/replay"]
+sim = []
+replay = ["sim"]
 
 [dependencies]
-serde = { workspace = true, optional = true }
+serde.workspace = true
 sx-embodiment-drivers.workspace = true
 thiserror.workspace = true
 

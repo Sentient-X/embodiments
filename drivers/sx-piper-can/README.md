@@ -3,12 +3,12 @@
 The AgileX PiPER arm over CAN, translated from AgileX's `piper_sdk` 0.6.1 (MIT, see
 `LICENSE-THIRD-PARTY`; wheel sha256 `743557e1…d65c`, the hash the sx `uv.lock` pins), and the
 bench's guarded joint control of it, ported rule for rule from the bench recorder's
-`GuardedPiperArm` (`fleet/human-demonstrations/station_demonstrations/drivers/piper/guarded.py`
-in sx, retired by the station's leader-follower session).
+`GuardedPiperArm` (`capture/human-demonstrations/station_demonstrations/drivers/piper/guarded.py`
+in sx).
 
-Consumer: the sx station's leader-follower bench session. Not yet qualified on hardware: the
-person-run StarArm→Piper start, align, stop and capture bring-up in sx's `robot-bench` skill is
-what qualifies it.
+The station consumes `sx-embodiment-bodies`. Its commissioned and replay links both
+run `PiperChain` through the same `ActuatorChain` interface. The attended Python recorder
+remains in use pending physical start, alignment, stop and capture qualification.
 
 ## Surface
 
@@ -17,9 +17,19 @@ what qualifies it.
 | Frames | `wire`: `enable_all`, `disable_all`, `motion_ctrl_2`, `joint_ctrl`, `gripper_ctrl`; `Status::decode`, `joint_pair`, `gripper_travel_um`, `motor_status`. Only MOVE-J joint and gripper targets: no Cartesian, MIT, teaching, parameter-write, zero-set or reset frame exists here. Each layout cites the SDK line it was read from |
 | Limits | `PiperLimits::checked` (the bench envelope, step, freshness, skew, timeout, rate, speed, effort, aperture offset) and `PiperRecovery::checked` (a bounded endpoint correction, not homing) |
 | Control | `GuardedPiper::new(port, clock, limits)` over any `CanPort` and `Clock`; `enable` (measured hold), `prepare_standby`, `recover`, `held_state`, `state`, `measured_state`, `command`, `wait`, `disable`; `observe_setup` reports each hold or recovery target before and after it is written |
-| Simulation | `sim::controller()` (feature `sim`): a controller on virtual time, with faults, silence, stray motion and timed events for suites |
+| Actuator chain | `PiperChain::new` consumes the guarded controller, the commissioned port identity and ordered joint names. Its seven position channels grant no torque, supply or brake capability. |
+| Simulation | `sim::controller()` gives tests manual virtual time. With `replay`, `sim::paced_controller(period)` advances firmware by a period on the final target frame. |
 
 ## What it guarantees, and what it does not
+
+Opening the chain and stopping before an enable attempt are read-only operations. They
+require fresh, healthy, disabled feedback from all seven axes. A failed setup after an
+enable attempt triggers disable even if the attempt itself returned a link error.
+A failed disable retains the setup error and leaves the stop unproven. A controller
+that never acknowledged enable can still act on that request later. Even repeated fresh
+disabled broadcasts cannot prove that stop. The handle refuses further startup and
+requires independent intervention. Explicit recovery
+and standby preparation belong to the guarded controller before the chain opens.
 
 Every state read and every target is checked against one fresh snapshot of all eleven required
 frames: no frame older than `maximum_age_s`, joint and gripper frames within `maximum_skew_s`,
@@ -35,8 +45,10 @@ deadman and the independent stop. A dispatch proves frames were written, never a
 Freshness is stamped at drain time: a frame read in one drain arrived somewhere between the
 previous drain and this one. Age is measured from the interval's start and skew across the widest
 span the joint and gripper frames' intervals allow, so both are overstated, never understated.
-`GuardedPiper::new` drains once and discards everything already queued (of unknown age). A caller
-must drain (any call, or `wait`) at least every `maximum_skew_s` or the next snapshot refuses.
+`GuardedPiper::new` drains once and discards everything already queued (of unknown age). A chain poll discards
+inter-tick frames and waits for all eleven broadcasts again within the shorter of one
+period and `maximum_age_s`. Low-level callers keeping a continuous snapshot must drain
+at least every `maximum_skew_s`.
 
 ## Departures from the recorder
 
@@ -46,12 +58,8 @@ must drain (any call, or `wait`) at least every `maximum_skew_s` or the next sna
 - A gripper drive outside the envelope is refused; the recorder clamped it into the travel first.
 - No kernel timestamps (a `CanPort` carries none): one monotonic clock stamps every frame, so the
   recorder's "non-increasing kernel timestamp" refusal has no counterpart.
-- A `CanPort` frame carries no length and no extended or remote flag (`sx_embodiment_drivers::
-  can::CanFrame`; `sx-socketcan` zero-fills a short frame and folds a 29-bit id into `id`). The
-  recorder dropped extended, remote and error frames and latched a fault on a frame shorter than
-  eight bytes; here a short 0x2A1 would read as healthy zeros. The PiPER sends only eight-byte
-  standard frames, so this needs a second device on the bus to matter, and it is a layer gap to
-  close in `CanFrame` (a length and an extended flag), not in this crate.
+- The `CanPort` contract admits only exact eight-byte data frames. The PiPER decoders
+  consume only their standard IDs. The link owns discards and transport diagnostics.
 - Two recorder refusals are unreachable there and here, kept for parity: "startup target exceeds
   fresh-position step limits" (the ordinary hold target is the current position) and "recovery
   requires confirmed MOVE-J mode" (the corridor's MOVE-J check fires first). Disable's "frames
@@ -61,6 +69,6 @@ must drain (any call, or `wait`) at least every `maximum_skew_s` or the next sna
 ## Checks
 
 ```bash
-CARGO_TARGET_DIR=<per-slice dir> cargo test -p sx-piper-can
-CARGO_TARGET_DIR=<per-slice dir> cargo clippy -p sx-piper-can --all-targets
+cargo test --locked --offline -p sx-piper-can --features replay
+cargo clippy --locked --offline -p sx-piper-can --features replay --all-targets -- -D warnings
 ```

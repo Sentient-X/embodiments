@@ -10,16 +10,16 @@
 //! Consumer: the sx station's leader-follower bench session. The arm is reached only through
 //! this crate; nothing above it names a CAN id.
 
+mod chain;
 pub mod error;
 pub mod feedback;
 pub mod guarded;
 pub mod limits;
-#[cfg(feature = "replay")]
-pub mod replay;
 #[cfg(any(test, feature = "sim"))]
 pub mod sim;
 pub mod wire;
 
+pub use chain::{PiperChain, PiperChainError};
 pub use error::PiperError;
 pub use guarded::{DispatchPhase, GuardedPiper, MeasuredState, SetupDispatch, SetupKind};
 pub use limits::{PiperLimits, PiperRecovery, Position};

@@ -56,6 +56,7 @@ pub struct Firmware {
     pub ignore_mode: bool,
     events: Vec<(Duration, Event)>,
     next_broadcast: Duration,
+    dispatch_period: Duration,
     queue: VecDeque<CanFrame>,
 }
 
@@ -81,6 +82,7 @@ impl Firmware {
             ignore_mode: false,
             events: Vec::new(),
             next_broadcast: Duration::ZERO,
+            dispatch_period: Duration::ZERO,
             queue: VecDeque::new(),
         }
     }
@@ -231,6 +233,17 @@ pub fn controller() -> (SimPort, SimClock) {
     (port, clock)
 }
 
+/// A replay advances its virtual controller between complete targets without
+/// sleeping the host. The last frame of each target is the gripper setpoint.
+/// Use [`controller`] to test the real cadence guard with a manually driven clock.
+#[cfg(any(test, feature = "replay"))]
+#[must_use]
+pub fn paced_controller(period: Duration) -> (SimPort, SimClock) {
+    let (port, clock) = controller();
+    port.firmware().dispatch_period = period;
+    (port, clock)
+}
+
 fn lock(firmware: &Mutex<Firmware>) -> MutexGuard<'_, Firmware> {
     firmware
         .lock()
@@ -241,6 +254,12 @@ impl SimPort {
     /// The controller, to inspect or to change.
     pub fn firmware(&self) -> MutexGuard<'_, Firmware> {
         lock(&self.0)
+    }
+
+    /// Whether this link ever received an enable request, even if a stop followed.
+    #[must_use]
+    pub fn ever_enabled(&self) -> bool {
+        self.firmware().sent.contains(&wire::enable_all())
     }
 
     /// Change the controller `after` from now, whatever the host is doing then.
@@ -267,6 +286,11 @@ impl CanPort for SimPort {
             return Err(io::Error::other("simulated send failure"));
         }
         firmware.receive(frame);
+        if frame.id == GRIPPER_CTRL && frame.data[6] != 0 {
+            let period = firmware.dispatch_period;
+            drop(firmware);
+            self.run(period);
+        }
         Ok(())
     }
 
