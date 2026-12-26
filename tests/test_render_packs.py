@@ -208,3 +208,40 @@ def test_pieces_follow_a_concave_part_and_cover_its_surface() -> None:
 
     for vertex in shape.reshape(-1, 3):
         assert any(covers(piece, vertex) for piece in found), vertex
+
+
+@pytest.mark.parametrize("name", ["sentient-static-upper-body", "yubi"])
+def test_packaged_viewer_checks_each_file_and_the_body(name: str, tmp_path: Path) -> None:
+    import base64
+
+    from sx_embodiments.render_pack import RenderPackError, _read_pack
+
+    directory = ROOT / "render_packs" / name
+    body = _tool().body(name)
+    files = {p.name: p.read_bytes() for p in directory.iterdir()}
+    records = {
+        f"sx_embodiments/_render_packs/{name}/{filename}": base64.urlsafe_b64encode(
+            hashlib.sha256(data).digest()
+        )
+        .rstrip(b"=")
+        .decode()
+        for filename, data in files.items()
+    }
+    assert _read_pack(directory, records, body).files == files
+    for filename, data in files.items():
+        (tmp_path / filename).write_bytes(data)
+    for filename, data in files.items():
+        path = tmp_path / filename
+        path.write_bytes(data[:-1])
+        with pytest.raises(RenderPackError, match="unverified"):
+            _read_pack(tmp_path, records, body)
+        path.write_bytes(data)
+    manifest = json.loads(files["pack.json"])
+    manifest["embodiment_digest"] = "0" * 64
+    stale = json.dumps(manifest).encode()
+    (tmp_path / "pack.json").write_bytes(stale)
+    records[f"sx_embodiments/_render_packs/{name}/pack.json"] = (
+        base64.urlsafe_b64encode(hashlib.sha256(stale).digest()).rstrip(b"=").decode()
+    )
+    with pytest.raises(RenderPackError, match="stale"):
+        _read_pack(tmp_path, records, body)
