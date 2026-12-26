@@ -1033,3 +1033,84 @@ fn cancellation_during_a_command_inhibits_the_remaining_frames() {
     piper.disable().unwrap();
     assert_eq!(port.firmware().enabled, [false; 7]);
 }
+
+fn gripper_bench(
+    mut cfg: sx_piper_can::PiperLimits,
+    um: i32,
+    offset: f64,
+) -> (SimPort, GuardedPiper<SimPort, SimClock>) {
+    let (port, clock) = sim::controller();
+    port.firmware().gripper_um = um;
+    cfg.gripper_aperture_feedback_offset_m = offset;
+    let piper = GuardedPiper::new(port.clone(), clock, cfg).expect("open");
+    port.run(Duration::from_millis(20));
+    (port, piper)
+}
+
+#[test]
+fn fully_open_command_accepts_the_limit_but_no_more() {
+    let (port, mut piper) = gripper_bench(limits(), 70_000, 0.0);
+    piper.enable().expect("fully open startup");
+    piper.wait(Duration::from_millis(200)).expect("idle");
+    let mut target = as_target(piper.held_state().expect("held"));
+    let before = sent(&port).len();
+    target[6] = 0.035_f64.next_up();
+    assert!(matches!(
+        piper.command(&target),
+        Err(PiperError::OutsideEnvelope(_))
+    ));
+    assert_eq!(sent(&port).len(), before);
+    target[6] = 0.035;
+    let proposal = piper.command(&target).expect("exact endpoint");
+    assert!(f64::from(proposal[6]) <= target[6]);
+    assert_eq!(
+        sent(&port)[before + 4],
+        wire::gripper_ctrl(70_000, 1000, wire::GripperCode::Enable)
+    );
+}
+
+#[test]
+fn calibrated_gripper_holds_and_commands_round_inside_both_bounds() {
+    for (um, offset, endpoint) in [
+        (69_999, 0.65e-6, 0.069_999_7 / 2.0),
+        (10_001, -0.65e-6, 0.010_000_3 / 2.0),
+    ] {
+        let mut cfg = limits();
+        if offset > 0.0 {
+            cfg.upper[6] = endpoint;
+        } else {
+            cfg.lower[6] = endpoint;
+        }
+        let (port, mut piper) = gripper_bench(cfg, um, offset);
+        piper.enable().expect("calibrated hold");
+        piper.wait(Duration::from_millis(200)).expect("idle");
+        let mut target = as_target(piper.held_state().expect("held"));
+        target[6] = endpoint;
+        piper.command(&target).expect("calibrated endpoint");
+        let frames: Vec<_> = sent(&port)
+            .into_iter()
+            .filter(|f| f.id == wire::GRIPPER_CTRL)
+            .collect();
+        assert_eq!(
+            frames,
+            vec![wire::gripper_ctrl(um, 1000, wire::GripperCode::Enable); 2]
+        );
+    }
+}
+
+#[test]
+fn no_aperture_integer_refuses_before_enable() {
+    let mut cfg = limits();
+    cfg.lower[6] = 0.069_999_2 / 2.0;
+    cfg.upper[6] = 0.069_999_8 / 2.0;
+    let (port, mut piper) = gripper_bench(cfg, 69_999, 0.5e-6);
+    assert!(matches!(piper.enable(), Err(PiperError::Unrepresentable)));
+    assert!(sent(&port).is_empty());
+}
+
+#[test]
+fn recovery_can_hold_a_fully_open_gripper() {
+    let (port, mut piper) = gripper_bench(limits(), 70_000, 0.0);
+    piper.recover(&recovery(), false).expect("recovered");
+    assert!(sent(&port).contains(&wire::gripper_ctrl(70_000, 1000, wire::GripperCode::Enable)));
+}
