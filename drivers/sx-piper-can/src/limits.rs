@@ -26,19 +26,13 @@ pub const APERTURE_TRAVEL_M: (f64, f64) = (0.0, 0.07);
 /// Aperture from drive, clamped to the travel (`GripperSpec.aperture_from_drive`).
 #[must_use]
 pub fn aperture_from_drive(drive: f64) -> f64 {
-    let (lo, hi) = (PHYSICAL_LOWER[6], PHYSICAL_UPPER[6]);
-    let (closed, opened) = APERTURE_TRAVEL_M;
-    let clamped = drive.clamp(lo, hi);
-    closed + (clamped - lo) / (hi - lo) * (opened - closed)
+    2.0 * drive.clamp(PHYSICAL_LOWER[6], PHYSICAL_UPPER[6])
 }
 
 /// Drive from aperture, clamped to the travel (`GripperSpec.drive_from_aperture`).
 #[must_use]
 pub fn drive_from_aperture(aperture: f64) -> f64 {
-    let (lo, hi) = (PHYSICAL_LOWER[6], PHYSICAL_UPPER[6]);
-    let (closed, opened) = APERTURE_TRAVEL_M;
-    let clamped = aperture.clamp(closed, opened);
-    lo + (clamped - closed) / (opened - closed) * (hi - lo)
+    aperture.clamp(APERTURE_TRAVEL_M.0, APERTURE_TRAVEL_M.1) / 2.0
 }
 
 /// Explicit bench limits and gripper feedback calibration; no hardware defaults.
@@ -174,6 +168,43 @@ impl PiperLimits {
         self.require_position(&widen(&normalized))?;
         Ok(normalized)
     }
+
+    /// Reject the original request first. Only the cast may be rounded inward.
+    pub(crate) fn narrow_target(&self, target: &[f64; 7]) -> Result<Position, PiperError> {
+        self.require_position(target)?;
+        let mut proposal = target.map(narrow);
+        for (i, value) in proposal.iter_mut().enumerate() {
+            if f64::from(*value) > self.upper[i] {
+                *value = narrow_inside_upper(self.upper[i]);
+            } else if f64::from(*value) < self.lower[i] {
+                *value = narrow_inside_lower(self.lower[i]);
+            }
+        }
+        self.require_position(&widen(&proposal))?;
+        Ok(proposal)
+    }
+
+    /// One aperture micron is half a drive micron. Compare the actual grid point
+    /// without clamping it through the physical travel conversion.
+    pub(crate) fn wire_gripper(&self, drive: f64) -> Result<(i32, f64), PiperError> {
+        if !(self.lower[6] <= drive && drive <= self.upper[6]) {
+            return Err(PiperError::Unrepresentable);
+        }
+        let decode = |um: i32| f64::from(um) / MICRON_PER_METER / 2.0;
+        let mut um = meters_to_micron(aperture_from_drive(drive))
+            .map_err(|_| PiperError::Unrepresentable)?;
+        if decode(um) > self.upper[6] {
+            um -= 1;
+        } else if decode(um) < self.lower[6] {
+            um += 1;
+        }
+        let sent = decode(um);
+        if !(self.lower[6] <= sent && sent <= self.upper[6]) {
+            return Err(PiperError::Unrepresentable);
+        }
+        Ok((um, sent))
+    }
+
     /// The joints' 0.001-degree integers for `joints`, never past a bound the joint is inside.
     ///
     /// Nearest rounding takes a joint within half a unit of a bound off the grid past it:
@@ -294,18 +325,12 @@ impl PiperRecovery {
         limits: &PiperLimits,
     ) -> Result<Position, PiperError> {
         self.require_feedback(position, limits)?;
-        let mut wire_lower = [0.0; 7];
-        let mut wire_upper = [0.0; 7];
+        let mut wire_lower = limits.lower;
+        let mut wire_upper = limits.upper;
         for i in 0..6 {
             wire_lower[i] = (limits.lower[i] * MILLIDEG_PER_RAD).ceil() / MILLIDEG_PER_RAD;
             wire_upper[i] = (limits.upper[i] * MILLIDEG_PER_RAD).floor() / MILLIDEG_PER_RAD;
         }
-        wire_lower[6] = drive_from_aperture(
-            (aperture_from_drive(limits.lower[6]) * MICRON_PER_METER).ceil() / MICRON_PER_METER,
-        );
-        wire_upper[6] = drive_from_aperture(
-            (aperture_from_drive(limits.upper[6]) * MICRON_PER_METER).floor() / MICRON_PER_METER,
-        );
         if (0..7).any(|i| wire_lower[i] > wire_upper[i]) {
             return Err(PiperError::Recovery(
                 "recovery envelope contains no representable wire target",
@@ -321,9 +346,10 @@ impl PiperRecovery {
                 .map_err(|_| PiperError::Recovery("recovery target is not representable"))?;
             *value = millideg_to_rad(millideg);
         }
-        let micron = meters_to_micron(aperture_from_drive(target[6]))
-            .map_err(|_| PiperError::Recovery("recovery target is not representable"))?;
-        target[6] = drive_from_aperture(f64::from(micron) / MICRON_PER_METER);
+        target[6] = limits
+            .wire_gripper(target[6])
+            .map_err(|_| PiperError::Recovery("recovery target is not representable"))?
+            .1;
         limits.require_position(&target)?;
         if (0..7).any(|i| {
             (target[i] - f64::from(position[i])).abs()
@@ -333,9 +359,7 @@ impl PiperRecovery {
                 "recovery target exceeds correction allowance",
             ));
         }
-        let result = target.map(narrow);
-        limits.require_position(&widen(&result))?;
-        Ok(result)
+        limits.narrow_target(&target)
     }
 }
 
