@@ -1114,3 +1114,28 @@ fn recovery_can_hold_a_fully_open_gripper() {
     piper.recover(&recovery(), false).expect("recovered");
     assert!(sent(&port).contains(&wire::gripper_ctrl(70_000, 1000, wire::GripperCode::Enable)));
 }
+
+#[test]
+fn exact_lower_aperture_survives_startup_and_command_feedback() {
+    for (lower_um, initial_um) in [(69_999, 69_999), (69_984, 70_000)] {
+        let mut cfg = limits();
+        let lower = f64::from(lower_um) / 2_000_000.0;
+        cfg.lower[6] = lower;
+        let (port, mut piper) = gripper_bench(cfg, initial_um, 0.0);
+        piper.enable().expect("exact startup");
+        piper.wait(Duration::from_millis(200)).expect("idle");
+        let mut target = as_target(piper.held_state().expect("held"));
+        target[6] = lower;
+        piper.command(&target).expect("exact lower bound");
+        assert_eq!(
+            sent(&port).last(),
+            Some(&wire::gripper_ctrl(
+                lower_um,
+                1000,
+                wire::GripperCode::Enable
+            ))
+        );
+        piper.wait(Duration::from_millis(200)).expect("settled");
+        piper.held_state().expect("accept the command's feedback");
+    }
+}

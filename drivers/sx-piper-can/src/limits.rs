@@ -26,19 +26,13 @@ pub const APERTURE_TRAVEL_M: (f64, f64) = (0.0, 0.07);
 /// Aperture from drive, clamped to the travel (`GripperSpec.aperture_from_drive`).
 #[must_use]
 pub fn aperture_from_drive(drive: f64) -> f64 {
-    let (lo, hi) = (PHYSICAL_LOWER[6], PHYSICAL_UPPER[6]);
-    let (closed, opened) = APERTURE_TRAVEL_M;
-    let clamped = drive.clamp(lo, hi);
-    closed + (clamped - lo) / (hi - lo) * (opened - closed)
+    2.0 * drive.clamp(PHYSICAL_LOWER[6], PHYSICAL_UPPER[6])
 }
 
 /// Drive from aperture, clamped to the travel (`GripperSpec.drive_from_aperture`).
 #[must_use]
 pub fn drive_from_aperture(aperture: f64) -> f64 {
-    let (lo, hi) = (PHYSICAL_LOWER[6], PHYSICAL_UPPER[6]);
-    let (closed, opened) = APERTURE_TRAVEL_M;
-    let clamped = aperture.clamp(closed, opened);
-    lo + (clamped - closed) / (opened - closed) * (hi - lo)
+    aperture.clamp(APERTURE_TRAVEL_M.0, APERTURE_TRAVEL_M.1) / 2.0
 }
 
 /// Explicit bench limits and gripper feedback calibration; no hardware defaults.
@@ -196,7 +190,7 @@ impl PiperLimits {
         if !(self.lower[6] <= drive && drive <= self.upper[6]) {
             return Err(PiperError::Unrepresentable);
         }
-        let decode = |um: i32| f64::from(um) / (2.0 * MICRON_PER_METER);
+        let decode = |um: i32| f64::from(um) / MICRON_PER_METER / 2.0;
         let mut um = meters_to_micron(aperture_from_drive(drive))
             .map_err(|_| PiperError::Unrepresentable)?;
         if decode(um) > self.upper[6] {

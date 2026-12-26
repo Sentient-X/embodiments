@@ -232,7 +232,7 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
     }
 
     fn feedback_aperture(&self, frames: &Snapshot) -> f64 {
-        f64::from(wire::gripper_travel_um(frames.data(GRIPPER_FEEDBACK))) * 1e-6
+        f64::from(wire::gripper_travel_um(frames.data(GRIPPER_FEEDBACK))) / wire::MICRON_PER_METER
             + self.limits.gripper_aperture_feedback_offset_m
     }
 
@@ -244,10 +244,8 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
             position[pair * 2] = narrow(millideg_to_rad(a));
             position[pair * 2 + 1] = narrow(millideg_to_rad(b));
         }
-        let aperture = self.feedback_aperture(frames);
-        let (lo, hi) = (self.limits.lower[6], self.limits.upper[6]);
-        let (closed, opened) = (aperture_from_drive(lo), aperture_from_drive(hi));
-        position[6] = narrow(lo + (aperture - closed) * (hi - lo) / (opened - closed));
+        // Keep excursions visible to recovery. Each jaw travels half the aperture.
+        position[6] = narrow(self.feedback_aperture(frames) / 2.0);
         position
     }
 
