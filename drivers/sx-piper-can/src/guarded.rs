@@ -21,13 +21,10 @@ use sx_embodiment_drivers::can::CanPort;
 
 use crate::error::PiperError;
 use crate::feedback::{Feedback, Snapshot};
-use crate::limits::{
-    PiperLimits, PiperRecovery, Position, aperture_from_drive, drive_from_aperture, narrow, widen,
-};
+use crate::limits::{PiperLimits, PiperRecovery, Position, aperture_from_drive, narrow, widen};
 use crate::wire::{
     self, CtrlMode, DRIVER_ENABLED, GRIPPER_FAULT, GRIPPER_FEEDBACK, GripperCode, JOINT_FEEDBACK,
-    MICRON_PER_METER, MOTOR_FEEDBACK, MOTOR_PROTECTION, Status, joint_pair, meters_to_micron,
-    millideg_to_rad,
+    MOTOR_FEEDBACK, MOTOR_PROTECTION, Status, joint_pair, millideg_to_rad,
 };
 
 /// How long a startup or disable loop waits between snapshots (`guarded.py:770`, `time.sleep(0.01)`).
@@ -235,7 +232,7 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
     }
 
     fn feedback_aperture(&self, frames: &Snapshot) -> f64 {
-        f64::from(wire::gripper_travel_um(frames.data(GRIPPER_FEEDBACK))) * 1e-6
+        f64::from(wire::gripper_travel_um(frames.data(GRIPPER_FEEDBACK))) / wire::MICRON_PER_METER
             + self.limits.gripper_aperture_feedback_offset_m
     }
 
@@ -247,10 +244,8 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
             position[pair * 2] = narrow(millideg_to_rad(a));
             position[pair * 2 + 1] = narrow(millideg_to_rad(b));
         }
-        let aperture = self.feedback_aperture(frames);
-        let (lo, hi) = (self.limits.lower[6], self.limits.upper[6]);
-        let (closed, opened) = (aperture_from_drive(lo), aperture_from_drive(hi));
-        position[6] = narrow(lo + (aperture - closed) * (hi - lo) / (opened - closed));
+        // Keep excursions visible to recovery. Each jaw travels half the aperture.
+        position[6] = narrow(self.feedback_aperture(frames) / 2.0);
         position
     }
 
@@ -503,6 +498,8 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
                 ));
             }
         }
+        // A measured hold can be legal in metres but have no legal wire integer.
+        self.wire(&target)?;
         let mut started = self.clock.now();
         let mut since = self.mark()?;
         // Native enable can enable the gripper too: no target and no mode change until fresh
@@ -869,8 +866,10 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
     /// The joints' 0.001-degree and the aperture's 0.001-mm integers for `target`.
     fn wire(&self, target: &Position) -> Result<([i32; 6], i32), PiperError> {
         let millideg = self.limits.wire_joints(&target[..6])?;
-        let aperture_um = meters_to_micron(aperture_from_drive(f64::from(target[6])))
-            .map_err(|_| PiperError::Unrepresentable)?;
+        let (aperture_um, sent) = self.limits.wire_gripper(f64::from(target[6]))?;
+        if (sent - f64::from(target[6])).abs() > self.limits.maximum_step[6] {
+            return Err(PiperError::QuantizedStepExceeded);
+        }
         Ok((millideg, aperture_um))
     }
 
@@ -910,17 +909,11 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
         let measured = self.held_state()?;
         // Stricter than the recorder, which clamped an out-of-travel gripper drive into the
         // travel before checking it: a target outside the envelope is refused as given.
-        self.limits.require_position(target)?;
-        let aperture = aperture_from_drive(target[6]);
-        self.require_aperture(aperture)?;
-        let mut proposal = [0.0f32; 7];
-        for i in 0..6 {
-            proposal[i] = narrow(target[i]);
-        }
-        proposal[6] = narrow(drive_from_aperture(aperture));
-        self.limits.require_position(&widen(&proposal))?;
+        let proposal = self.limits.narrow_target(target)?;
         if (0..7).any(|i| {
-            (f64::from(proposal[i]) - f64::from(measured[i])).abs() > self.limits.maximum_step[i]
+            (target[i] - f64::from(measured[i])).abs() > self.limits.maximum_step[i]
+                || (f64::from(proposal[i]) - f64::from(measured[i])).abs()
+                    > self.limits.maximum_step[i]
         }) {
             return Err(PiperError::StepExceeded);
         }
@@ -930,8 +923,8 @@ impl<P: CanPort, C: Clock> GuardedPiper<P, C> {
         for i in 0..6 {
             wire_target[i] = millideg_to_rad(millideg[i]);
         }
-        let wire_aperture = meters_to_micron(aperture).map_err(|_| PiperError::Unrepresentable)?;
-        wire_target[6] = drive_from_aperture(f64::from(wire_aperture) / MICRON_PER_METER);
+        let (wire_aperture, drive) = self.limits.wire_gripper(target[6])?;
+        wire_target[6] = drive;
         self.limits.require_position(&wire_target)?;
         if (0..7)
             .any(|i| (wire_target[i] - f64::from(measured[i])).abs() > self.limits.maximum_step[i])
