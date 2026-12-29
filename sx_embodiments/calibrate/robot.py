@@ -30,7 +30,7 @@ from ..calibration import (
     UnitSerial,
 )
 from ..embodiment import Embodiment
-from ..instance import InstanceError, RobotInstance, Slot, SlotKind, resolve
+from ..instance import InstanceError, RobotConfiguration, Slot, SlotKind, resolve
 from ..kinematics import Kinematics
 from ..parts import CameraBinding
 from . import _rigid
@@ -47,7 +47,7 @@ def _camera(embodiment: Embodiment, name: str) -> CameraBinding:
     return found
 
 
-def _unit(instance: RobotInstance, camera: str) -> UnitSerial:
+def _unit(instance: RobotConfiguration, camera: str) -> UnitSerial:
     unit = instance.unit_in(Slot(SlotKind.CAMERA, camera))
     if unit is None:
         raise InstanceError(f"the instance places no unit in camera slot {camera!r}")
@@ -56,7 +56,7 @@ def _unit(instance: RobotInstance, camera: str) -> UnitSerial:
 
 def measure_intrinsics(
     embodiment: Embodiment,
-    instance: RobotInstance,
+    instance: RobotConfiguration,
     camera: str,
     target: Target,
     views: Sequence[View],
@@ -116,7 +116,7 @@ def carrier_of(kinematics: Kinematics, frame: str) -> str:
 
 def measure_mount(
     embodiment: Embodiment,
-    instance: RobotInstance,
+    instance: RobotConfiguration,
     calibrations: Iterable[Calibration],
     camera: str,
     *,

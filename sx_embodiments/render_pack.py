@@ -46,13 +46,16 @@ NumPy is this module's only dependency beyond the registry (the ``render`` extra
 
 from __future__ import annotations
 
+import base64
 import functools
 import hashlib
+import json
 import math
 import struct
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
 from dataclasses import dataclass
+from importlib.metadata import distribution
 from pathlib import Path, PurePosixPath
 from typing import Final, cast
 
@@ -67,7 +70,7 @@ from .embodiment import Embodiment
 from .errors import EmbodimentError
 from .frames import body_frames, sides
 from .kinematics import Kinematics, Transform, from_xyz_rpy
-from .known import tool_points_checked_of
+from .known import tool_points_checked_of, viewing_of
 from .materialize import materialize
 from .tool_frames import Jaws, ToolFrame, tool_frames, tool_grips
 from .tool_points import tool_chain
@@ -1056,3 +1059,59 @@ def build(
     from .collision_proxies import proxies
 
     return RenderPack(key, urdf, glb, canonical_bytes(document), proxies(embodiment, name=key))
+
+
+@functools.cache
+def _pack_records() -> dict[str, str]:
+    """Use the installed wheel's RECORD, including the manifest and collision file."""
+    return {
+        str(item): item.hash.value
+        for item in distribution("sx-embodiments").files or ()
+        if str(item).startswith("sx_embodiments/_render_packs/")
+        and item.hash is not None
+        and item.hash.mode == "sha256"
+    }
+
+
+def _read_pack(directory: Path, records: dict[str, str], body: Embodiment) -> RenderPack:
+    name = str(body.name)
+
+    def read(filename: str) -> bytes:
+        try:
+            data = (directory / filename).read_bytes()
+        except OSError as exc:
+            raise RenderPackError(f"unreadable packaged {name}/{filename}") from exc
+        digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+        if records.get(f"sx_embodiments/_render_packs/{name}/{filename}") != digest:
+            raise RenderPackError(f"unverified packaged {name}/{filename}")
+        return data
+
+    document = read(JSON_FILE)
+    urdf, glb = read(URDF_FILE), read(GLB_FILE)
+    meta = json.loads(document)
+    if (
+        meta["schema"] != SCHEMA
+        or meta["embodiment_id"] != name
+        or meta["embodiment_digest"] != str(body.id)
+        or urdf != body.urdf_bytes
+        or meta["urdf_sha256"] != hashlib.sha256(urdf).hexdigest()
+        or meta["glb_sha256"] != hashlib.sha256(glb).hexdigest()
+    ):
+        raise RenderPackError(f"stale packaged rendering of {name}")
+    collision = (
+        read(COLLISION_FILE)
+        if f"sx_embodiments/_render_packs/{name}/{COLLISION_FILE}" in records
+        else None
+    )
+    return RenderPack(name, urdf, glb, document, collision)
+
+
+def for_viewer(body: Embodiment) -> RenderPack:
+    """Default registry rendering only. Custom budgets and views always use build()."""
+    name = str(body.name)
+    root = Path(__file__).parent / "_render_packs"
+    if root.is_dir() and name not in ("", ".", "..") and Path(name).name == name:
+        records = _pack_records()
+        if (root / name).is_dir() or f"sx_embodiments/_render_packs/{name}/{JSON_FILE}" in records:
+            return _read_pack(root / name, records, body)
+    return build(body, name=name, viewing=viewing_of(name))

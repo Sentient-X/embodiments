@@ -52,6 +52,8 @@ pub struct SimState {
     pub inbox: VecDeque<u8>,
     /// Every packet written, in order.
     pub written: Vec<Vec<u8>>,
+    /// Latched across stops, so a replay can disprove that it stayed disabled.
+    pub ever_enabled: bool,
     /// Every byte the host has read.
     pub read: usize,
     /// (servo, address) pairs whose writes the firmware does not take.
@@ -370,6 +372,12 @@ impl SerialPort for SimBus {
         let mut state = self.state();
         state.written.push(packet.to_vec());
         state.answer(packet);
+        if !state.ever_enabled {
+            state.ever_enabled = state
+                .servos
+                .values()
+                .any(|r| r[usize::from(SMS_STS_TORQUE_ENABLE)] != 0);
+        }
         Ok(packet.len())
     }
 

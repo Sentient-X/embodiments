@@ -25,7 +25,9 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use sx_damiao_can::chain::{MotorFeedback, MotorState};
-use sx_embodiment_drivers::{ActuatorChain, AtEnd, Clock, Ending, Governor};
+use sx_embodiment_drivers::{
+    ActuatorChain, AtEnd, Clock, Ending, Feedforward, FeedforwardFn, Governor,
+};
 
 /// The most axes a [`TickRecord`] holds.
 pub const MAX_AXES: usize = 32;
@@ -299,12 +301,16 @@ pub struct Ended {
 /// Run `steps` on `governor` every `period`, `pace` waiting out each period (a test advances
 /// its clock instead), until the steps end or `stop` is set. Steps that finish end as `at_end`
 /// says ([`Governor::end`], `stop` aborting a return); a failure or `stop` during the steps
-/// stops the body where it is.
+/// stops the body where it is. `feedforward`, when given, is written every tick for the pose
+/// the governor last sent (where the body rested, before the first) and sent with the target,
+/// and carries the return as well ([`crate::gravity::GravitySupport`]); a stop keeps holding
+/// the gravity torque its last command carried.
 ///
 /// # Errors
 ///
 /// Refuses before any command a body wider than [`MAX_AXES`], a body that reports no rest,
 /// and a move of an axis the body does not have.
+#[allow(clippy::too_many_arguments)] // One run: the body, its steps, its clock and what each end carries.
 pub fn run<C, K>(
     governor: &mut Governor<C, K>,
     steps: &[Step],
@@ -312,6 +318,7 @@ pub fn run<C, K>(
     stop: &AtomicBool,
     log: Option<&TickLog>,
     at_end: AtEnd,
+    mut feedforward: Option<&mut FeedforwardFn<'_>>,
     pace: &mut dyn FnMut(),
 ) -> Result<Ended, String>
 where
@@ -331,6 +338,8 @@ where
     }) {
         return Err(format!("axis {axis} is not in this body of {width}"));
     }
+    let rest = target;
+    let mut support = [Feedforward::default(); MAX_AXES];
     let mut record = TickRecord::new(width);
     let mut tick: u32 = 0;
     let mut failure = None;
@@ -375,7 +384,14 @@ where
             record.t = period.as_secs_f64() * f64::from(tick);
             tick = tick.saturating_add(1);
             TickRecord::fill(&mut record.requested, Some(&target));
-            let result = governor.command(&target);
+            let result = match feedforward.as_deref_mut() {
+                Some(write) => {
+                    support.fill(Feedforward::default());
+                    write(governor.sent().unwrap_or(&rest), &mut support[..width]);
+                    governor.command_with(&target, &support[..width])
+                }
+                None => governor.command(&target),
+            };
             TickRecord::fill(&mut record.commanded, governor.sent());
             let receipt = result.as_ref().ok();
             TickRecord::fill(
@@ -403,8 +419,10 @@ where
             stop: governor.hold(),
         }
     } else {
-        // The moves carried no feed-forward, so neither does the return.
-        governor.end(at_end, &[], None, pace, &|| stop.load(Ordering::SeqCst))
+        // The return carries what the moves carried.
+        governor.end(at_end, &[], feedforward, pace, &|| {
+            stop.load(Ordering::SeqCst)
+        })
     };
     Ok(Ended { failure, ending })
 }

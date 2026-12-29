@@ -175,7 +175,7 @@ sits under the right pitch's R_y(pi)), so one range serves both legs; the arm mo
 zero is its forward stop (forearm level, 90 deg bent, the static upper body's Ready comment),
 and its range swings the forearm through straight to about 80 deg behind; the left upper-arm
 yaw's -293.53..46.24 deg against the right's -138.72..158.12 is the joint-limit donor's, as
-`source/allisa_bot_integration.md` lists, with hardware zeros still unproven. The arm limits
+`source/static_upper_body_integration.md` lists, with hardware zeros still unproven. The arm limits
 are the table robot's commandable ranges, so they change only with bench evidence.
 Training promotion is held pending human engineering review; full-body dynamics, bus compatibility and physical operation remain
 unqualified. The separate table-mounted upper body retains its own SO-101/ZED head.
@@ -184,7 +184,7 @@ unqualified. The separate table-mounted upper body retains its own SO-101/ZED he
 arms, parallel grippers and an SO-101 neck carrying a ZED camera, clamped to a table edge
 (`MountKind.CLAMP_EDGE`): it faces out from the table, so the table ends at its clamp plate's
 front (`SupportEdge(POS_X, 0.0549)`) and lies behind it. Its description is `tools/compose_static_upper_body_urdf.py`'s
-rendering of `allisa_bot.urdf`, the description its operator selected, kept under `source/`
+rendering of `source/static_upper_body.urdf`, the description its operator selected, kept under `source/`
 with `humanoid_pkg`'s hardware profile. That profile (models, CAN ids and signs for the arms)
 is the body's actuator bindings, and `tests/test_static_upper_body.py` holds the two equal; the
 rendering keeps the source's limits (both wrists' in their motors' coordinates), estimates mass
@@ -346,10 +346,30 @@ and never driven (`tests/test_tool_points.py`; the bench procedure is the `robot
 front its geometry agrees with (two tools part along its left; a camera not on a tool looks
 ahead, upright), every camera to be a `view` on an `RDF` frame and every tool a `tool` frame.
 
-A `RobotInstance` (`sx_embodiments.instance`, `sx.robot-instance/v1`) is one physical robot:
-a content-addressed body, the serial unit in each of its slots (each non-camera component,
-each directly driven joint, each encoder-read joint, each declared camera) and the
-calibrations selected for those units. `resolve(body, instance, calibrations)` binds them,
+A `RobotInstance` is one labelled physical asset. Commission its UUID once and read it back
+when its body, gripper, camera, compute host or measurements change. A `RobotConfiguration`
+places serials into an immutable body and selects exact calibration documents. Fleet keeps
+the binding and the configuration in every named directory. Two robots may share a
+configuration. Historical `sx.robot-instance/v1` bytes still identify the driver configuration.
+There is no way to infer a physical identity from them.
+
+```python
+from sx_embodiments.instance import RobotInstance, RobotConfiguration, resolve
+
+robot = RobotInstance.commission()
+configuration = RobotConfiguration.of(body.id, placements, measurements)
+resolved = resolve(body, configuration, measurements)
+binding = robot.binding(resolved.instance)
+assert RobotInstance.from_binding(binding, configuration) == robot
+```
+
+The registry owns placement, endpoint binding, camera resolution, rigid frames, dynamics
+checks and the hand-root pivot to TCP correction. A TCP point supplies translation alone.
+Only the caller with verified unit provenance can associate it with an encoder.
+`measurement_sources` compares input observations across serials. `measured_values`
+compares model values independently of the serial and time. Neither is a certificate.
+
+`resolve(body, configuration, measurements)` checks the selected records,
 refusing a unit in a slot the body lacks, a calibration of a unit the instance does not place,
 two calibrations of one slot, a frame that is not a link of the description, or a correction
 of another description; every slot left unmeasured resolves to the design, labelled nominal.
@@ -475,6 +495,8 @@ carries them.
 | Crate | Bus | Vendor driver it translates | Consumer |
 |---|---|---|---|
 | `sx-damiao-can` | `damiao_can` | Damiao's `DM_CAN.py` ([kit-miao/motor-sdk](https://gitee.com/kit-miao/motor-sdk) `fb0e9fc5`; by cmjang, MIT) | `sx-embodiment-bodies`, over `b601::open_b601` and `body::DamiaoBody::open` (a body's Damiao axes on one bus: the humanoid and static upper bodies) |
+| `sx-piper-can` | AgileX PiPER CAN | AgileX's `piper_sdk` 0.6.1 (MIT) frame layouts | `sx-embodiment-bodies` through `PiperChain` and `GuardedPiper` for commissioned and simulated links |
+| `sx-fashionstar-uart` | FashionStar UART, read only | `fashionstar-uart-sdk` 1.3.12 (MIT) packet layout | `sx-embodiment-bodies` through `Leader` and `StarArmLeader` (the StarArm102-LD leader: fresh, complete, calibrated reads; no write is encodable) |
 | `sx-embodiment-bodies` | any of these | none: it opens a registered body from its `InstanceDrive`, the station's `sx.station-commissioning/v1` (port name to the bridge's USB serial, or a board CAN interface's name) and, for serial servos, their `ServoCalibrations`. The B601-DM keeps its own opener; every other body is split into one bus per port and each bus opened by its vendor's crate (`DamiaoBody`, `FeetechBody`, `DynamixelBody`), composed as one `Chains`. A port the registry marks provisional (`ActuatorBinding.provisional`: the static upper body's neck and grippers) is left closed unless a supervised bring-up opts in through `open_with` and `OpenOptions::allow_provisional`. Two CAN ports on one serial share a bridge; a serial bus shares none. Feature `usb-serial` finds USB2CAN bridges and serial-servo adapters by serial in sysfs (through [`serialport`](https://github.com/serialport/serialport-rs), MPL-2.0), feature `socketcan` finds `SocketCAN` interfaces by their adapter's serial, feature `zlg` opens ZLG USBCANFD channels named `<USB serial>:<channel>` in userspace; `system::SystemPorts` looks a commissioned identity up across every transport compiled in, opens the one bridge carrying it and refuses two (`OpenError::Ambiguous`), so the station names no transport. One process owns a bus, enforced here, not by whoever runs a tool: every transport opens its device exclusively (a tty by `TIOCEXCL` plus an exclusive `flock` through `usb_serial::open_exclusive`, the one serial opener the bench tools share; a ZLG adapter by its USB interface claim; a `SocketCAN` interface by `sx-socketcan`'s lock), and a device another process holds is refused as `OpenError::Busy`, naming the holder (`sx_embodiment_drivers::holder`: on Linux the pids with the device node open, from `/proc/<pid>/fd`; on macOS a ZLG interface's `UsbExclusiveOwner`; otherwise "held by another process") | the `sx` station's `StationRobot::open_actuator`, over `SystemPorts::system()` |
 | `sx-embodiment-commission` | any of the above, read-only | none: it enumerates every USB device (through [`nusb`](https://github.com/kevinmehall/nusb), Apache-2.0 or MIT; ttys through `serialport`, `SocketCAN` through sysfs), scans each bus with its vendor crate's read-only `scan`, and matches each port a body's bindings declare to the one bridge its units answer on | a person or agent commissioning a station, through the `sx-commission` binary |
 | `sx-socketcan` | any CAN bus | none: Linux `SocketCAN` (`CAN_RAW`) as a `can::CanPort`, through `libc`: reads CAN FD and the controller's error frames (bus-off, no-ack, error-passive as typed `LinkError`s and counts), drains the socket with one `recvmmsg` into buffers allocated at open, sleeps in `ppoll`, records kernel/hardware receive stamps; holds a per-interface `flock` so a second of our processes cannot open the bus (`SocketCanError::Busy`, naming the holder on Linux; `SocketCAN` itself is shared by design, so a foreign driver or `candump` is not excluded); `unsafe` only in its socket and lock modules. For any kernel-driven adapter (`gs_usb`, `peak_usb`) or board controller (`mttcan` on Jetson/Thor, `rockchip_canfd`, `m_can`) | `sx-embodiment-bodies`'s `socketcan::SocketCanPorts` and `system::SystemPorts` |
@@ -525,6 +547,39 @@ cargo test -p sx-stereolabs-sensors --features hid --test hardware -- --ignored
 
 Nothing in this repository runs those checks: it has no workflow. The `sx` superproject's
 `just check-rust` runs them on the pinned commit, and that is the only enforcement.
+
+### Demonstration bodies
+
+A station supplies the commissioned devices and a durable journal. The body owns the choice
+of driver. `sx_embodiment_bodies::leader::Leader::open` opens the commissioned read-only
+bridge. Its `read()` returns a complete calibrated joint sample and elapsed read time.
+`Leader::simulated` supplies the same reader and a separate encoder input. Only the simulated
+input accepts a pose.
+
+For a follower, `bench::Profile::parse` takes the resolved `InstanceDrive`, its
+`Commissioning` and the unit's calibration document. It checks the unit and registry before
+opening a bridge. The SO-101 takes its `serial` bridge and per-motor LeRobot calibration through
+`open_calibrated`. PiPER takes its `can` bridge and reviewed controller limits. Its drive has
+no individually bound joints. The seven position channels expose no motor torque authority.
+A missing calibration, incomplete body or unknown controller is a refusal.
+
+`Profile::open` takes a port source, clock and `bench::Session` with cancellation and a
+fallible setup journal. `replay::open` supplies simulated links and example documents to the
+same opener. Both return a `bench::Follower` with the registry's ordered coordinates, measured
+initial state, timing and per-axis limits. Give its `chain` and `limits` to the existing
+station actuator. Journal intent before the first measured hold and every later dispatch.
+A setup receipt proves a dispatch only. The station must still prove its final stop.
+
+Before acquisition the integrated controller's stop only observes. An already-enabled or
+unconfirmed arm confers no authority to send a disable. After an enable attempt, failed
+setup triggers a disable and reports any failure to confirm it. `Profile::prepare` is a
+separate attended operation for explicitly authorized standby or bounded recovery. It never
+runs as a fallback from a refused open. Require an independent stop and measured unit limits
+before any powered qualification.
+
+Run `cargo test --locked -p sx-embodiment-bodies --features replay` and
+`cargo test --locked -p sx-piper-can --features replay` for the simulated links, including the
+commissioned opener. These tests do not qualify physical devices or a live station recorder.
 
 ## Shared pod hardware
 
@@ -920,3 +975,17 @@ materialized visual meshes. The IK penalizes unallowed contacts near the boundar
 a larger tracking residual. Empty or incomplete collision geometry leaves the check
 unqualified. These endpoint checks do not measure swept volume, contact with the scene,
 force, balance or physical safety.
+
+### Fisheye calibration and tracking
+
+Install the calibrate extra for target detection and solving. The equidistant solver fits
+zero through four radial terms to the same detected views, with unused coefficients zero.
+It rejects folds before the farthest pixel and requires front-facing board observations.
+Among valid models the Bayesian information criterion penalizes extra radial terms.
+`sx_embodiments.fisheye.incidence_angle` returns no angle outside the connected branch.
+Full raster inversion does not imply every ray is front-facing or measured. Keep independent
+views out of the fit and validate the usable field on the installed unit.
+
+Install the render extra for `sx_embodiments.yubi_tracking`. Its surfaces and marker locations
+are design geometry. Use the sealed description of the recorded unit and retain provenance
+for the lens and controller correction. The package root does not load optional tracking code.

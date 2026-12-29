@@ -46,9 +46,9 @@ it on an SO-101's serial adapter once a serial device binding exists there.
   corrupt or unreachable servo is `Missing` with its reason, one reporting error flags is
   `Faulted` with the code, and every other servo's reading stands. It writes no register: it
   never enables torque or sends a goal.
-- **Open the arm at rest.** Open disables torque on every servo before configuring it, so an
-  arm holding a pose slumps under gravity. `LeRobot` assumes the same: `SOFollower.connect`
-  expects the arm "in a rest position" when torque is disabled (`so_follower.py:91-96`).
+- **Open the arm at rest.** After checking calibration, open reads every servo's
+  `Torque_Enable` on the same link. An enabled servo, missing reply or fault refuses the
+  whole chain before any register write. A held load must stay with its previous owner.
 - **Wire values.** The binding's drive map gives the actuator coordinate. That coordinate is
   degrees for the arm and percent of the declared range for the gripper, and the servo's
   calibrated range takes it to ticks as `MotorsBus._unnormalize` does. Targets are admitted

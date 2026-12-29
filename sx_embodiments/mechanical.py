@@ -152,24 +152,24 @@ MECHANICAL_INTERFACES: Final[Mapping[InterfaceId, MechanicalInterface]] = {
             "TheRobotStudio/SO-ARM100 SO-101 base, the plate the arm is clamped or screwed by",
         ),
         MechanicalInterface(
-            InterfaceId("sentient-allisa-shoulder"),
+            InterfaceId("sentient-static-upper-body-shoulder"),
             "Sentient corrected arm shoulder seat",
-            "Sentient-X/humanoid_pkg allisa_bot, *_shoulder_pitch_joint",
+            "Sentient-X/humanoid_pkg static upper body CAD, *_shoulder_pitch_joint",
         ),
         MechanicalInterface(
-            InterfaceId("sentient-allisa-fixed-shoulder-mount"),
+            InterfaceId("sentient-static-upper-body-fixed-shoulder-mount"),
             "Sentient fixed shoulder motor, stop and holder seat on the chest",
-            "Sentient-X/humanoid_pkg allisa_bot, *_shoulder_mount_joint",
+            "Sentient-X/humanoid_pkg static upper body CAD, *_shoulder_mount_joint",
         ),
         MechanicalInterface(
-            InterfaceId("sentient-allisa-wrist"),
+            InterfaceId("sentient-static-upper-body-wrist"),
             "Sentient corrected arm gripper seat",
-            "Sentient-X/humanoid_pkg allisa_bot, *_gripper_mount_joint",
+            "Sentient-X/humanoid_pkg static upper body CAD, *_gripper_mount_joint",
         ),
         MechanicalInterface(
-            InterfaceId("sentient-allisa-neck"),
+            InterfaceId("sentient-static-upper-body-neck"),
             "Sentient corrected SO-101 neck seat",
-            "Sentient-X/humanoid_pkg allisa_bot, so101_mount_joint",
+            "Sentient-X/humanoid_pkg static upper body CAD, so101_mount_joint",
         ),
         MechanicalInterface(
             InterfaceId("sentient-humanoid-wrist"),

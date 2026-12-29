@@ -26,6 +26,7 @@ pub mod bench;
 pub mod bridges;
 pub mod calibrate;
 pub mod declared;
+pub mod gravity;
 pub mod host;
 pub mod jog;
 pub mod matching;

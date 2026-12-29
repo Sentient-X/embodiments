@@ -55,6 +55,7 @@ pub mod layout;
 pub mod lerobot;
 pub mod masked;
 pub mod media;
+pub mod pairing;
 pub mod rail;
 pub mod rest;
 pub mod serial;

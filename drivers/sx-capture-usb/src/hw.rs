@@ -1,8 +1,8 @@
 //! The production [`Port`]: one usbfs device fd handed over by Kotlin.
 //!
 //! Attach reads the descriptors the kernel cached (no bus traffic) and classifies the device:
-//! a wrist camera is 32e4:9230 *and* carries the Sonix extension unit, an encoder is
-//! 303a:1001 *and* has CDC-ACM interfaces;
+//! a wrist camera is one of the supported models (`sx_yubi::model::MODELS`) *and* carries
+//! that model's vendor extension unit, an encoder is 303a:1001 *and* has CDC-ACM interfaces;
 //! anything else is listed and never opened. Interfaces are claimed when first used and
 //! released when the port is dropped.
 
@@ -10,28 +10,28 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use sx_yubi::camera::ExposureConfig;
-use sx_yubi::identity::{CAMERA_MODEL, CAMERA_XU_GUID, ENCODER_MODEL, encoder_identity, flash_uid};
+use sx_yubi::identity::{ENCODER_MODEL, encoder_identity, flash_uid};
+use sx_yubi::model::{WristCameraModel, wrist_camera_model};
 
 use crate::cdc::{self, AcmInterfaces};
 use crate::source::{CameraSource, EncoderSource, ExposureControl, Kind, Port};
 use crate::source::{MonotonicClock, SourceFrame};
 use crate::usb::Control;
 use crate::usb::descriptor::{self, Descriptors};
-use crate::usb::usbfs::Device;
+use crate::usb::usbfs::{Device, disconnected};
 use crate::uvc::controls::{self, Entities, ExtensionUnit};
 use crate::uvc::descriptors::{FormatKind, UvcCamera};
 use crate::uvc::probe;
 use crate::uvc::stream::Engine;
 
-/// 640×480 MJPEG at the camera's ~120.1 Hz (interval 513/61612 s in 100 ns units).
-pub const SOURCE_INTERVAL_100NS: u32 = 83_263;
+const USB_SPEED_HIGH: i32 = 3;
 
 pub struct UsbfsPort {
     device: Device,
     clock: MonotonicClock,
     descriptors: Descriptors,
     kind: Kind,
-    camera: Option<(UvcCamera, Entities)>,
+    camera: Option<(UvcCamera, Entities, &'static WristCameraModel)>,
     acm: Option<AcmInterfaces>,
     /// An encoder's serial link: configured once, its bulk IN read by one reader for as long
     /// as the device is attached.
@@ -72,8 +72,8 @@ impl UsbfsPort {
             claimed: Mutex::new(Vec::new()),
         };
         match classify(&descriptors)? {
-            Classified::Camera(camera, entities) => {
-                port.camera = Some((camera, entities));
+            Classified::Camera(camera, entities, model) => {
+                port.camera = Some((camera, entities, model));
                 port.kind = Kind::Camera;
             }
             Classified::Encoder(acm) => {
@@ -104,19 +104,19 @@ impl UsbfsPort {
 
 /// What a device is to the rig, from its descriptors alone.
 pub enum Classified {
-    Camera(UvcCamera, Entities),
+    Camera(UvcCamera, Entities, &'static WristCameraModel),
     Encoder(AcmInterfaces),
     Other,
 }
 
-/// Classify a device: the YUBI wrist camera (32e4:9230 with the Sonix extension unit) and
-/// the YUBI encoder (303a:1001 with CDC-ACM), nothing else.
+/// Classify a device: a supported wrist camera model carrying its vendor extension unit
+/// (`sx_yubi::model::MODELS`) and the YUBI encoder (303a:1001 with CDC-ACM), nothing else.
 pub fn classify(descriptors: &Descriptors) -> Result<Classified, String> {
     let model = (descriptors.device.vendor_id, descriptors.device.product_id);
     let configuration = descriptors.active().map_err(|e| e.to_string())?;
-    if model == CAMERA_MODEL
+    if let Some(wrist) = wrist_camera_model(model.0, model.1)
         && let Ok(camera) = UvcCamera::parse(configuration)
-        && let Some(extension_unit) = camera.extension_unit(&CAMERA_XU_GUID)
+        && let Some(extension_unit) = camera.extension_unit(&wrist.extension_unit)
     {
         let entities = Entities {
             interface: camera.control_interface,
@@ -128,7 +128,7 @@ pub fn classify(descriptors: &Descriptors) -> Result<Classified, String> {
                 .ok_or("camera has no processing unit")?,
             extension_unit,
         };
-        return Ok(Classified::Camera(camera, entities));
+        return Ok(Classified::Camera(camera, entities, wrist));
     }
     if model == ENCODER_MODEL
         && let Ok(acm) = AcmInterfaces::find(configuration)
@@ -151,11 +151,6 @@ impl Drop for UsbfsPort {
             let _ = self.device.release(interface);
         }
     }
-}
-
-fn disconnected(error: &std::io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(libc::ENODEV | libc::ESHUTDOWN))
-        || error.kind() == std::io::ErrorKind::NotConnected
 }
 
 fn source_error(error: std::io::Error) -> crate::source::SourceError {
@@ -199,7 +194,8 @@ impl Port for UsbfsPort {
             "usb_version": format!("{:x}.{:02x}", device.usb_version >> 8, device.usb_version & 0xff),
             "class": device.class,
             "interfaces": interfaces,
-            "uvc": self.camera.as_ref().map(|(c, _)| json!({
+            "model": self.camera.as_ref().map(|(_, _, model)| model.name),
+            "uvc": self.camera.as_ref().map(|(c, _, _)| json!({
                 "version": format!("{:x}.{:02x}", c.uvc_version >> 8, c.uvc_version & 0xff),
                 "clock_frequency_hz": c.clock_frequency_hz,
                 "iso_alternates": c.iso_alts.len(),
@@ -210,13 +206,13 @@ impl Port for UsbfsPort {
     fn identify(&self) -> Result<String, String> {
         match self.kind {
             Kind::Camera => {
-                let (_, entities) = self.camera.as_ref().ok_or("not a camera")?;
+                let (_, entities, model) = self.camera.as_ref().ok_or("not a camera")?;
                 self.claim(entities.interface)?;
                 let unit = ExtensionUnit {
                     control: &self.device,
                     entities: *entities,
                 };
-                flash_uid(&unit).map_err(|e| e.0)
+                flash_uid(model.flash, &unit).map_err(|e| e.0)
             }
             Kind::Encoder => {
                 let serial = self
@@ -240,12 +236,23 @@ impl Port for UsbfsPort {
     }
 
     fn open_camera(&self, config: ExposureConfig) -> Result<Box<dyn CameraSource>, String> {
-        let (camera, entities) = self.camera.as_ref().ok_or("not a camera")?;
+        let (camera, entities, model) = self.camera.as_ref().ok_or("not a camera")?;
         self.claim(camera.control_interface)?;
         self.claim(camera.streaming_interface)?;
+        let source = model.source;
         let (format, frame, interval) = camera
-            .mode(FormatKind::Mjpeg, 640, 480, SOURCE_INTERVAL_100NS)
-            .ok_or("camera offers no 640x480 MJPEG mode")?;
+            .mode(
+                FormatKind::Mjpeg,
+                source.width,
+                source.height,
+                source.interval_100ns,
+            )
+            .ok_or_else(|| {
+                format!(
+                    "camera offers no {}x{} MJPEG mode",
+                    source.width, source.height
+                )
+            })?;
         let committed = probe::negotiate(
             &self.device,
             camera.streaming_interface,
@@ -271,9 +278,23 @@ impl Port for UsbfsPort {
                 held.exposure_100us, held.gain
             ));
         }
-        let high_speed = self.device.speed().map_err(io_detail)? >= 3;
-        let engine = Engine::start(self.device, camera, &committed, high_speed, self.clock)
-            .map_err(|e| format!("streaming: {}", io_detail(e)))?;
+        let high_speed = self.device.speed().map_err(io_detail)? >= USB_SPEED_HIGH;
+        // The isochronous reservation: the model's budget when it has one (never more than
+        // the camera committed), else what the camera asked for.
+        let payload = model
+            .payload_per_interval
+            .map_or(committed.max_payload_transfer_size, |budget| {
+                budget.min(committed.max_payload_transfer_size)
+            });
+        let engine = Engine::start(
+            self.device,
+            camera,
+            &committed,
+            high_speed,
+            self.clock,
+            payload,
+        )
+        .map_err(|e| format!("streaming: {}", io_detail(e)))?;
         let device = self.device;
         let entities = *entities;
         Ok(Box::new(UsbfsCamera {
@@ -282,11 +303,14 @@ impl Port for UsbfsPort {
                 controls::apply_exposure(&device, &entities, config, setting, manual)
             }),
             negotiated: json!({
+                "model": model.name,
                 "format_index": format,
                 "frame_index": frame,
                 "frame_interval_100ns": committed.frame_interval,
+                "min_source_fps": model.min_source_fps,
                 "max_video_frame_size": committed.max_video_frame_size,
                 "max_payload_transfer_size": committed.max_payload_transfer_size,
+                "payload_per_interval": payload,
                 "high_speed": high_speed,
             }),
             auto_white_balance,
@@ -370,9 +394,20 @@ impl CameraSource for UsbfsCamera {
         report
     }
 
-    fn close(mut self: Box<Self>) {
-        if let Some(engine) = self.engine.take() {
-            engine.stop();
+    fn close(self: Box<Self>) {
+        drop(self);
+    }
+}
+
+// A sink or worker can fail to start after USB admission, before anyone calls close.
+impl Drop for UsbfsCamera {
+    fn drop(&mut self) {
+        if let Some(engine) = self.engine.take()
+            && let Err(error) = engine.stop()
+        {
+            // Drop cannot return an error or replace the failure that brought us here.
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "USB camera release failed: {error}");
         }
     }
 }
@@ -424,6 +459,29 @@ impl EncoderSource for UsbfsEncoder {
 mod tests {
     use super::*;
 
+    #[test]
+    fn wrist_stream_uses_the_smallest_sufficient_advertised_capacity() {
+        let parsed = descriptor::parse(&crate::usb::fixtures::yubi_camera()).unwrap();
+        let camera = UvcCamera::parse(parsed.active().unwrap()).unwrap();
+        for (payload, expected) in [
+            (128, 128),
+            (129, 1024),
+            (1024, 1024),
+            (1025, 3072),
+            (3072, 3072),
+        ] {
+            let alt = camera.alt_for(payload).unwrap();
+            assert_eq!(alt.endpoint.bytes_per_interval(), expected);
+        }
+    }
+
+    #[test]
+    fn wrist_stream_cannot_exceed_the_largest_advertised_capacity() {
+        let parsed = descriptor::parse(&crate::usb::fixtures::yubi_camera()).unwrap();
+        let camera = UvcCamera::parse(parsed.active().unwrap()).unwrap();
+        assert!(camera.alt_for(3073).is_none());
+    }
+
     fn kind_of(bytes: &[u8]) -> &'static str {
         match classify(&descriptor::parse(bytes).unwrap()).unwrap() {
             Classified::Camera(..) => "camera",
@@ -441,11 +499,19 @@ mod tests {
         .unwrap()
     }
 
-    /// The YUBI wrist camera and the YUBI encoder (the real ESP32-C6's descriptors) are
+    /// Both wrist camera models and the YUBI encoder (the real ESP32-C6's descriptors) are
     /// parts; the same encoder under another Espressif product id is not.
     #[test]
     fn only_yubi_parts_attach() {
         assert_eq!(kind_of(&crate::usb::fixtures::yubi_camera()), "camera");
+        assert_eq!(kind_of(&crate::usb::fixtures::gs_camera()), "camera");
+        let Classified::Camera(_, entities, model) =
+            classify(&descriptor::parse(&crate::usb::fixtures::gs_camera()).unwrap()).unwrap()
+        else {
+            panic!("the SunplusIT camera classifies as a camera");
+        };
+        // Its flash reader sits on its second extension unit, not the first.
+        assert_eq!((entities.extension_unit, model.name), (4, "32e4:0234"));
         let encoder = fixture("esp32c6_303a_1001.bin");
         assert_eq!(kind_of(&encoder), "encoder");
         let mut other = encoder.clone();

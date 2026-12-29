@@ -7,25 +7,25 @@ pitch and roll, each ending in a two-finger gripper with a ``*_gripper_tcp`` fra
 SO-101 arm on the chest used as a six-joint neck whose last joint tilts a ZED camera.
 
 The description is ``tools/compose_static_upper_body_urdf.py``'s rendering of
-``source/allisa_bot.urdf``, Subraj's ``humanoid_pkg`` ``urdf/allisa_bot.urdf`` of 2026-10-25,
-byte for byte, with the package's display meshes. It replaces the ``allisa_feedback``
+``source/static_upper_body.urdf``, Subraj's ``humanoid_pkg`` ``urdf/allisa_bot.urdf`` of 2026-10-25,
+byte for byte, with the package's display meshes. It replaces the feedback
 description this body was first registered from (``source/received.urdf`` until 2026-10-26, in
 git history): "The operator rejected the feedback geometry and selected
 ``urdf/allisa_bot.urdf`` instead. The feedback model is a joint-limit donor only"
-(``source/allisa_bot_integration.md``). allisa_bot is that CAD export with the donor's limits
-copied onto its 25 movable joints by name (``source/allisa_bot_model_provenance.json``). The
-two agree on every link, visual and joint origin; allisa_bot reverses both wrist axes on each
+(``source/static_upper_body_integration.md``). The CAD export is that file with the donor's limits
+copied onto its 25 movable joints by name (``source/static_upper_body_model_provenance.json``). The
+two agree on every link, visual and joint origin; the CAD export reverses both wrist axes on each
 arm, has no collision geometry, and carries a ``zed2i_left_optical_frame`` where the feedback
 file had a ``ZED_camera``. Both are Sentient's own CAD (``LicenseRef-Sentient-Proprietary``;
 the package ships no licence of its own).
 
 The bindings are humanoid_pkg's hardware profile for it
-(``source/humanoid_allisa_bot_hardware.json``): per arm joint the Damiao model, CAN send and
+(``source/static_upper_body_hardware.json``): per arm joint the Damiao model, CAN send and
 answer ids (answer = send + 0x20, deployed on ``can0``), MIT gains and a sign. It repeats the
 feedback file's motor table, whose limits, mapping and directions were flagged confirmed on the
-robot, exactly, except that both wrists' motors read with sign -1, because allisa_bot turns
+robot, exactly, except that both wrists' motors read with sign -1, because the CAD export turns
 those axes against them. Their confirmed limits are motor coordinates, so the rendering
-negates them onto allisa_bot's axes (the package copies them by name unnegated, and says
+negates them onto the CAD export's axes (the package copies them by name unnegated, and says
 hardware signs still need evidence). The profile has no torso entry, so the torso's binding
 (at 0x1F) is the superseded table's. The torso and the four shoulder motors are DM-J8009P-2EC
 (``ActuatorModel.DAMIAO_DM8009P``, as the meshes are), which the tables wrote as "DM8009": the
@@ -72,7 +72,7 @@ baud): six Feetech STS3215s (model number 777) at ids 1..6 in SO-101 order, the 
 camera tilt where the SO-101's gripper servo was, configured by LeRobot. They are bound here on
 a serial bus named ``neck``, identity drive map, each read in LeRobot's degree normalization.
 
-**The neck is not allisa_bot's.** allisa_bot's SO-101 is the CAD export the feedback file had:
+**The neck is not the CAD export's.** The CAD export's SO-101 is the one the feedback file had:
 arbitrary joint zeros, links 15..29 mm off along their pitch axes, a base mounted facing the
 wrong way, and at its own zero pose it penetrates the robot (9 mm into ``base_link``, 41 mm
 for the camera); the owner, watching it live, reported it breaking apart. From
@@ -81,8 +81,8 @@ for the camera); the owner, watching it live, reported it breaking apart. From
 are the public ``so101`` package's, the same bytes) under our names: joint origins, axes and
 limits, inertials and meshes. Its zeros are LeRobot's calibrated mid-range, so the readings
 are the joint angles with no offset.
-allisa_bot's base, its custom holder for the camera servo, the camera bracket and the ZED 2i
-meshes ride on it, placed by registering each official part onto allisa_bot's CAD. The base is
+the CAD export's base, its custom holder for the camera servo, the camera bracket and the ZED 2i
+meshes ride on it, placed by registering each official part onto the CAD export. The base is
 turned half a turn, as the robot is built: with it, a recording taken at the side photo of
 2026-10-25 reproduces that photo and the front and rear ones with zero offsets. How the bracket
 sits on the tilt servo's horn is fitted to the side photo (about 15 deg), so the camera tilt
@@ -94,7 +94,7 @@ open.
 
 *The grippers.* Each finger has its own Feetech STS3215 (model 777), each gripper's two on a USB
 serial bus of their own (a CH343, 1,000,000 baud). humanoid_pkg's Feetech record
-(``source/allisa_bot_feetech.json``) confirms the sides by board serial: ``right_gripper`` is
+(``source/static_upper_body_feetech.json``) confirms the sides by board serial: ``right_gripper`` is
 the board answering at ids 1 (left finger) and 2 (right), ``left_gripper`` at 3 (left) and 4
 (right). It records each finger's closed and open ticks (operator-confirmed closed,
 2026-10-23); each finger's declared range is the description's limit.
@@ -189,7 +189,7 @@ _ARM_IDS: Final = {
 STATIC_UPPER_BODY_MASTER_ID_OFFSET: Final = 0x20
 
 
-#: Each arm's motor signs in ``_ARM_JOINTS`` order: allisa_bot turns both wrist axes against
+#: Each arm's motor signs in ``_ARM_JOINTS`` order: the CAD export turns both wrist axes against
 #: their motors, which the hardware profile reads with sign -1.
 _ARM_SIGNS: Final = (1, 1, 1, 1, 1, -1, -1)
 
@@ -393,15 +393,15 @@ STATIC_UPPER_BODY_SITES: Final = (
 #: Corrected upper-body parts are fitted modules of the accepted description. Their
 #: subtrees retain the same mesh, inertial, limit and joint bytes when used by another body.
 #: These interfaces name the CAD seats; they do not assert compatibility with the old pelvis.
-_SHOULDER: Final = InterfaceId("sentient-allisa-shoulder")
-_SHOULDER_MOUNT: Final = InterfaceId("sentient-allisa-fixed-shoulder-mount")
-_WRIST: Final = InterfaceId("sentient-allisa-wrist")
-_NECK: Final = InterfaceId("sentient-allisa-neck")
+_SHOULDER: Final = InterfaceId("sentient-static-upper-body-shoulder")
+_SHOULDER_MOUNT: Final = InterfaceId("sentient-static-upper-body-fixed-shoulder-mount")
+_WRIST: Final = InterfaceId("sentient-static-upper-body-wrist")
+_NECK: Final = InterfaceId("sentient-static-upper-body-neck")
 
 
 def _gripper_module(side: str, gripper: GripperSpec) -> Module:
     return Module(
-        module_id=ModuleId(f"sentient-allisa-{side}-gripper"),
+        module_id=ModuleId(f"sentient-static-upper-body-{side}-gripper"),
         label=f"Sentient {side} parallel gripper",
         description=Subtree(STATIC_UPPER_BODY_URDF, below=f"{side}_gripper_mount_joint"),
         plug=_WRIST,
@@ -424,7 +424,7 @@ STATIC_UPPER_BODY_RIGHT_GRIPPER_MODULE: Final = _gripper_module(
 
 def _arm_module(side: str, arm: ChainSpec, gripper: Module) -> Module:
     return Module(
-        module_id=ModuleId(f"sentient-allisa-{side}-arm"),
+        module_id=ModuleId(f"sentient-static-upper-body-{side}-arm"),
         label=f"Sentient {side} seven-joint arm",
         description=Subtree(STATIC_UPPER_BODY_URDF, below=f"{side}_shoulder_pitch_joint"),
         plug=_SHOULDER,
@@ -457,7 +457,7 @@ STATIC_UPPER_BODY_RIGHT_ARM_MODULE: Final = _arm_module(
 def _shoulder_mount_module(side: str, arm: Module) -> Module:
     """The source's fixed pitch motor, stop and holders, before the moving arm."""
     return Module(
-        module_id=ModuleId(f"sentient-allisa-{side}-shoulder-mount"),
+        module_id=ModuleId(f"sentient-static-upper-body-{side}-shoulder-mount"),
         label=f"Sentient {side} fixed shoulder motor and mount",
         description=Subtree(STATIC_UPPER_BODY_URDF, below=f"{side}_shoulder_mount_joint"),
         plug=_SHOULDER_MOUNT,
@@ -474,7 +474,7 @@ STATIC_UPPER_BODY_RIGHT_SHOULDER_MODULE: Final = _shoulder_mount_module(
 
 
 STATIC_UPPER_BODY_HEAD_MODULE: Final = Module(
-    module_id=ModuleId("sentient-allisa-head"),
+    module_id=ModuleId("sentient-static-upper-body-head"),
     label="Sentient SO-101 neck and ZED 2i head",
     description=Subtree(STATIC_UPPER_BODY_URDF, below="so101_mount_joint"),
     plug=_NECK,

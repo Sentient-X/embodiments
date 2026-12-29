@@ -55,6 +55,10 @@ impl ActuatorModel {
         self.0
     }
 
+    /// Position channels exposed by a whole-body controller, never an individual motor. They grant no torque,
+    /// supply or brake capability and are never admitted by the hardware binding parser.
+    pub const INTEGRATED_POSITION: Self = Self("integrated_position");
+
     /// The registry's `ACTUATOR_RATINGS` entry for this model, as `vocabulary.json` carries it.
     ///
     /// # Panics
@@ -63,6 +67,16 @@ impl ActuatorModel {
     /// `tests/vocabulary.rs` holds.
     #[must_use]
     pub fn rating(self) -> ActuatorRating {
+        if self == Self::INTEGRATED_POSITION {
+            return ActuatorRating {
+                peak_torque_nm: 0.0,
+                supply_volts: None,
+                rated_speed_rad_s: None,
+                rated_torque_nm: None,
+                holding_brake: false,
+                thermal_limit_celsius: None,
+            };
+        }
         *ratings()
             .get(self.0)
             .unwrap_or_else(|| panic!("the registry rates no actuator model {:?}", self.0))

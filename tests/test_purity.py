@@ -5,7 +5,8 @@ serial port, ``calibrate`` lets the solvers under ``calibrate/`` use NumPy, SciP
 and ``render`` lets ``render_pack.py`` use NumPy and the frames kernel ``sx_geometry`` (its
 root rotation computed from axes, #246), the ``collision_proxies.py`` it fits
 use NumPy and SciPy (its convex pieces), as ``tool_frames.py`` reading the jaws from that
-geometry uses NumPy and ``frames.py`` (each frame's axes and roles) the frames kernel,
+geometry uses NumPy. The optional visual tracking meshes in ``yubi_tracking.py`` use NumPy
+from the render extra, and ``frames.py`` (each frame's axes and roles) the frames kernel,
 ``sx_geometry``. Nothing else in the package may import them,
 so the registry stays importable bare. The offline ego retargeter has its own NumPy
 and MuJoCo extra.
@@ -31,6 +32,7 @@ _EXTRAS = {
     "_ego_collision.py": frozenset({"numpy", "mujoco"}),
     "encoder_serial.py": frozenset({"serial"}),
     "calibrate": frozenset({"numpy", "scipy", "cv2"}),
+    "yubi_tracking.py": frozenset({"numpy"}),
     "render_pack.py": frozenset({"numpy", "sx_geometry"}),
     "collision_proxies.py": frozenset({"numpy", "scipy"}),
     "tool_frames.py": frozenset({"numpy"}),

@@ -1,23 +1,22 @@
-"""One physical robot: a content-addressed body, the unit in each slot, its calibrations.
+"""A physical robot keeps its assigned UUID as its configuration changes.
 
-An embodiment is a design. A robot instance places serial units into the design's slots
-(the actuator driving each joint, the encoder reading it, each declared camera) and selects
-the calibrations measured on those units. :func:`resolve` binds the two and returns what
-the hardware actually is: measured where a calibration was selected, the nominal design,
-labelled nominal, everywhere else. Neither moves the embodiment's id.
+The persisted sx.robot-instance/v1 bytes identify the exact configuration
+used by the driver and old recordings. Their digest is never an asset label.
 """
 
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final, Literal, cast
+from uuid import UUID, uuid4
 
 from sx_contracts import Sha256Digest
 from sx_contracts.identity import JsonValue, content_digest
 
+from .buses import driven_axes
 from .calibration import (
     UNCALIBRATED_ZERO,
     Calibration,
@@ -29,7 +28,9 @@ from .calibration import (
     RigidCalibration,
     RigidReference,
     UnitSerial,
+    calibration_from_dict,
     calibration_id,
+    certified_together,
 )
 from .embodiment import Embodiment
 from .identity import EmbodimentId
@@ -86,14 +87,16 @@ class PlacedUnit:
 
 
 @dataclass(frozen=True, slots=True)
-class RobotInstance:
-    """A body, the unit in each filled slot and the calibrations selected for them."""
+class RobotConfiguration:
+    """Immutable driver input. Multiple physical robots can share these facts."""
 
     embodiment: EmbodimentId
     units: tuple[PlacedUnit, ...]
     calibrations: tuple[CalibrationId, ...]
 
     def __post_init__(self) -> None:
+        if any(not e.slot.name.strip() or not e.unit.strip() for e in self.units):
+            raise InstanceError("a placement requires a named slot and unit")
         placed = [entry.slot for entry in self.units]
         if placed != sorted(placed) or len(set(placed)) != len(placed):
             raise InstanceError("an instance fills each slot once, in slot order")
@@ -109,12 +112,15 @@ class RobotInstance:
         embodiment: EmbodimentId,
         units: Mapping[Slot, UnitSerial],
         calibrations: Iterable[Calibration],
-    ) -> RobotInstance:
+    ) -> RobotConfiguration:
         return cls(
             embodiment,
             tuple(PlacedUnit(slot, units[slot]) for slot in sorted(units)),
             tuple(sorted({calibration_id(item) for item in calibrations})),
         )
+
+    def placements(self, kind: SlotKind) -> dict[str, str]:
+        return {entry.slot.name: str(entry.unit) for entry in self.units if entry.slot.kind is kind}
 
     def unit_in(self, slot: Slot) -> UnitSerial | None:
         return next((entry.unit for entry in self.units if entry.slot == slot), None)
@@ -135,7 +141,7 @@ class RobotInstance:
         return content_digest(self.to_dict())
 
     @classmethod
-    def from_dict(cls, document: Mapping[str, object]) -> RobotInstance:
+    def from_dict(cls, document: Mapping[str, object]) -> RobotConfiguration:
         if set(document) != {"schema", "embodiment", "units", "calibrations"}:
             raise InstanceError("a robot instance has exactly its four fields")
         if document["schema"] != INSTANCE_SCHEMA:
@@ -169,6 +175,54 @@ class RobotInstance:
                 for item in cast("list[object]", selected)
             ),
         )
+
+
+PHYSICAL_FILE: Final = "physical-instance.json"
+CONFIGURATION_FILE: Final = "robot-configuration.json"
+
+
+@dataclass(frozen=True, slots=True)
+class RobotInstance:
+    """The physical asset. Fleet records the binding in each immutable directory."""
+
+    id: UUID
+
+    def __post_init__(self) -> None:
+        if type(self.id) is not UUID or not self.id.int:
+            raise InstanceError("a robot needs a non-nil UUID")
+
+    @classmethod
+    def commission(cls) -> RobotInstance:
+        return cls(uuid4())
+
+    @classmethod
+    def named(cls, identity: object) -> RobotInstance:
+        if not isinstance(identity, str):
+            raise InstanceError("physical instance id must be a UUID")
+        try:
+            robot = cls(UUID(identity))
+        except ValueError as error:
+            raise InstanceError("invalid physical instance UUID") from error
+        if str(robot.id) != identity:
+            raise InstanceError("use a canonical lowercase UUID for a physical instance")
+        return robot
+
+    def binding(self, configuration: RobotConfiguration) -> dict[str, JsonValue]:
+        return {
+            "schema": "sx.physical-instance/v1",
+            "physical_instance_id": str(self.id),
+            "instance": str(configuration.id),
+            "embodiment": str(configuration.embodiment),
+        }
+
+    @classmethod
+    def from_binding(
+        cls, document: Mapping[str, object], configuration: RobotConfiguration
+    ) -> RobotInstance:
+        robot = cls.named(document.get("physical_instance_id"))
+        if document != robot.binding(configuration):
+            raise InstanceError("physical binding differs from the recorded configuration")
+        return robot
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,7 +262,7 @@ class ResolvedDynamics:
 
 @dataclass(frozen=True, slots=True)
 class ResolvedInstance:
-    instance: RobotInstance
+    instance: RobotConfiguration
     cameras: tuple[ResolvedCamera, ...]
     joints: tuple[ResolvedJoint, ...]
     frames: tuple[ResolvedFrame, ...]
@@ -228,14 +282,14 @@ class ResolvedInstance:
         return found
 
 
-def nominal_instance(embodiment: Embodiment) -> RobotInstance:
+def nominal_instance(embodiment: Embodiment) -> RobotConfiguration:
     """The body with no unit recorded and nothing measured: the design as built."""
-    return RobotInstance(embodiment.id, (), ())
+    return RobotConfiguration(embodiment.id, (), ())
 
 
 def resolve(
     embodiment: Embodiment,
-    instance: RobotInstance,
+    instance: RobotConfiguration,
     calibrations: Iterable[Calibration],
 ) -> ResolvedInstance:
     """Bind an instance to its body and to exactly the calibrations it selects."""
@@ -377,7 +431,7 @@ def drive_document(embodiment: Embodiment, resolved: ResolvedInstance) -> dict[s
 def require_dynamics(
     embodiment: Embodiment,
     calibration: DynamicsCalibration,
-    placed: Mapping[UnitSerial, Slot],
+    placed: Collection[UnitSerial],
 ) -> None:
     """The calibration was identified against this body's description, names only its links
     and moving joints, and fitted only units placed in this instance."""
@@ -430,3 +484,187 @@ def require_frames(
         if pair in pairs:
             raise InstanceError(f"two calibrations measure {pair[0]} -> {pair[1]}")
         pairs.add(pair)
+
+
+def tip_side(calibration: RigidCalibration) -> str:
+    """A Yubi TCP measurement corrects the fixed base-to-tip edge on one hand."""
+    for side in ("left", "right"):
+        if (
+            (calibration.parent_frame, calibration.child_frame)
+            == (f"{side}_base_link", f"{side}_gripper_tip")
+            and calibration.reference is RigidReference.DESCRIPTION
+            and len(calibration.units) == 1
+        ):
+            return side
+    raise InstanceError("expected a single-unit base-to-tip description correction")
+
+
+def require_tip(
+    embodiment: Embodiment, side: str, unit: str, calibration: RigidCalibration
+) -> None:
+    if tip_side(calibration) != side or calibration.units != (unit,):
+        raise InstanceError("tip correction names a different hand or encoder")
+    require_frames(embodiment, (calibration,), embodiment.urdf_bytes)
+    if Slot(SlotKind.ENCODER, f"{side}_jaw/left_finger") not in slots(embodiment):
+        raise InstanceError("the body has no matching jaw encoder")
+
+
+def joint_calibration_unit(
+    embodiment: Embodiment, joint: str, ports: Mapping[str, str]
+) -> UnitSerial:
+    """The commissioned motor endpoint, not a measured manufacturer serial.
+
+    A changed bridge, CAN channel or motor address is another endpoint. A replacement
+    at the same endpoint must explicitly replace its calibration.
+    """
+    axis = next((axis for axis in driven_axes(embodiment) if axis.joint == joint), None)
+    if axis is None:
+        raise InstanceError(f"joint calibration names no driven joint {joint!r}")
+    serial = ports.get(str(axis.port))
+    if not serial:
+        raise InstanceError(f"joint calibration {joint!r} has no commissioned port {axis.port!r}")
+    return UnitSerial(f"{serial}/motor/{axis.binding.bus_id}")
+
+
+def replaced_drives(
+    body: Embodiment, previous: Mapping[str, str], installed: Mapping[str, str]
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Endpoints that changed owners, even when their bus addresses did not change."""
+    changed = {
+        name for name in set(previous) | set(installed) if previous.get(name) != installed.get(name)
+    }
+    affected = [axis for axis in driven_axes(body) if axis.coordinate.instance in changed]
+    return frozenset(a.joint for a in affected), frozenset(str(a.port) for a in affected)
+
+
+def installed_configuration(
+    embodiment: Embodiment,
+    camera_units: Mapping[str, str],
+    calibrations: Sequence[CameraUnitCalibration | RigidCalibration] = (),
+    *,
+    components: Mapping[str, str],
+    joint_calibrations: Mapping[str, JointUnitCalibration] | None = None,
+) -> RobotConfiguration:
+    """Place measured camera units and actuator endpoints into their native slots."""
+
+    cameras = {camera.name for camera in embodiment.cameras}
+    unknown = sorted(set(camera_units) - cameras)
+    if unknown:
+        raise InstanceError(f"camera units name cameras the body does not declare: {unknown}")
+    units = {Slot(SlotKind.CAMERA, name): UnitSerial(unit) for name, unit in camera_units.items()}
+    units.update(
+        {Slot(SlotKind.COMPONENT, name): UnitSerial(unit) for name, unit in components.items()}
+    )
+    joints = joint_calibrations or {}
+    for axis in driven_axes(embodiment):
+        calibration = joints.get(axis.joint)
+        if calibration is None:
+            continue
+        if calibration.unit is None:
+            raise InstanceError(f"joint calibration {axis.joint!r} names no unit")
+        slot = Slot(SlotKind.ACTUATOR, f"{axis.coordinate.instance}/{axis.coordinate.axis.name}")
+        units[slot] = calibration.unit
+    return RobotConfiguration.of(
+        embodiment.id,
+        units,
+        (*calibrations, *joints.values()),
+    )
+
+
+def check_dynamics_set(
+    embodiment: Embodiment,
+    documents: Mapping[str, Mapping[str, JsonValue]],
+    ports: Mapping[str, str],
+    *,
+    commissioned: bool,
+) -> None:
+    """Independent arm fits may coexist only on disjoint links and joints.
+
+    Named hardware additionally requires the exact description and measured buses.
+    """
+    seen: dict[str, str] = {}
+    fits: dict[str, DynamicsCalibration] = {}
+    for name, document in sorted(documents.items()):
+        if document.get("schema") != "sx.calibration/v1" or document.get("kind") != "dynamics":
+            raise InstanceError(f"dynamics {name!r} is not an sx.calibration/v1 dynamics document")
+        value = calibration_from_dict(document)
+        if not isinstance(value, DynamicsCalibration):
+            raise InstanceError(f"dynamics {name!r} is not a dynamics calibration")
+        strangers = sorted(set(value.units) - set(ports.values()))
+        if strangers:
+            raise InstanceError(
+                f"dynamics {name!r} was fitted on buses this robot does not have: {strangers}"
+            )
+        for part in [item.link for item in value.links] + [item.joint for item in value.joints]:
+            if part in seen:
+                raise InstanceError(f"{part} is identified by both {seen[part]!r} and {name!r}")
+            seen[part] = name
+        fits[name] = value
+    certified_together(fits)
+    if commissioned:
+        for name, fit in fits.items():
+            if not fit.units:
+                raise InstanceError(f"dynamics {name!r} needs measured bus identity")
+            require_dynamics(embodiment, fit, tuple(UnitSerial(value) for value in ports.values()))
+
+
+def tip_correction(
+    embodiment: Embodiment, side: str, hand_point_m: tuple[float, float, float]
+) -> tuple[float, ...]:
+    """Express a pivot point measured in the hand root as a description correction.
+
+    Pivot measurements identify translation only. Keep the designed orientation.
+    This geometric conversion makes no claim about which unit was measured.
+    """
+    from .calibration import matrix_from_pose
+    from .kinematics import Kinematics, compose, invert
+
+    if side not in ("left", "right"):
+        raise InstanceError("choose the left or right hand")
+    chain = Kinematics.of(embodiment.urdf_bytes)
+    root, tip = f"{side}_hand_root", f"{side}_gripper_tip"
+    if not chain.is_rigid(root, tip):
+        raise InstanceError("a pivot measurement requires a rigid hand-to-tip path")
+    nominal = chain.pose(root, tip)
+    point = compose(invert(nominal), matrix_from_pose(hand_point_m, (0.0, 0.0, 0.0, 1.0)))
+    return matrix_from_pose((point[3], point[7], point[11]), (0.0, 0.0, 0.0, 1.0))
+
+
+def _hand_link(embodiment: Embodiment, side: str, name: str) -> str:
+    if (
+        side not in ("left", "right")
+        or Slot(SlotKind.ENCODER, f"{side}_jaw/left_finger") not in slots(embodiment)
+        or name not in description_links(embodiment.urdf_bytes)
+    ):
+        raise InstanceError(f"no {side} hand frame {name!r} on this body")
+    return name
+
+
+def controller_mount_frames(side: str) -> tuple[str, str]:
+    """The sealed YUBI mount convention, including on pre-registry recordings."""
+    if side not in ("left", "right"):
+        raise InstanceError("choose the left or right controller")
+    return f"quest_{side}_controller", f"{side}_hand_root"
+
+
+def wrist_mount_frames(side: str) -> tuple[str, str]:
+    """The historical frame names for a hand in the recording's own URDF."""
+    from .known.yubi import POD_CAMERAS
+
+    _, root = controller_mount_frames(side)
+    for camera in POD_CAMERAS:
+        if camera.name == f"{side}_wrist":
+            return root, camera.frame
+    raise InstanceError(f"no recorded wrist for side {side!r}")
+
+
+def wrist_frame(embodiment: Embodiment, side: str) -> str:
+    """Resolve a recorded wrist from the pod's stream bindings against this description."""
+    if side not in ("left", "right"):
+        raise InstanceError(f"no recorded wrist for side {side!r}")
+    return _hand_link(embodiment, side, wrist_mount_frames(side)[1])
+
+
+def tool_frame(embodiment: Embodiment, side: str) -> str:
+    """The design tip. Its presence says nothing about a measured TCP."""
+    return _hand_link(embodiment, side, f"{side}_gripper_tip")

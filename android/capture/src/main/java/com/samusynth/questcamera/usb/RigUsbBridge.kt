@@ -176,15 +176,17 @@ class RigUsbBridge @JvmOverloads constructor(
         private const val TAG = "RigUsbBridge"
         const val ACTION_USB_PERMISSION = "com.samusynth.questcamera.usb.USB_PERMISSION"
 
-        /** UVC wrist camera. */
+        /** UVC wrist cameras: the models `sx_yubi::model::MODELS` names (Sonix 9230, SunplusIT 0234). */
         const val WRIST_CAMERA_VENDOR_ID = 0x32E4
         const val WRIST_CAMERA_PRODUCT_ID = 0x9230
+        const val WRIST_CAMERA_GS_PRODUCT_ID = 0x0234
         /** Espressif (ESP32-C6 gripper encoders, any product id). */
         const val ESPRESSIF_VENDOR_ID = 0x303A
 
         @JvmStatic
         fun isRigDevice(vendorId: Int, productId: Int): Boolean =
-            (vendorId == WRIST_CAMERA_VENDOR_ID && productId == WRIST_CAMERA_PRODUCT_ID) ||
+            (vendorId == WRIST_CAMERA_VENDOR_ID &&
+                (productId == WRIST_CAMERA_PRODUCT_ID || productId == WRIST_CAMERA_GS_PRODUCT_ID)) ||
                 vendorId == ESPRESSIF_VENDOR_ID
 
         /** A device with a video-class interface (a UVC camera). */

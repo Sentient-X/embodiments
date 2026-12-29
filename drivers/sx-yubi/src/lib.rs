@@ -3,4 +3,5 @@
 pub mod camera;
 pub mod encoder_line;
 pub mod identity;
+pub mod model;
 pub mod switch;

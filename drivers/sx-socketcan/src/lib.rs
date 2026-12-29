@@ -183,8 +183,15 @@ pub fn encode(frame: &CanFrame) -> io::Result<[u8; FRAME_BYTES]> {
 /// What one read from a raw CAN socket holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Received {
-    /// A data frame of at most eight bytes, classic or FD; missing bytes read as zero.
+    /// A data frame of exactly eight bytes, classic or FD, whose id width says its format
+    /// (`sx_embodiment_drivers::can::CanFrame`'s contract).
     Data(CanFrame),
+    /// A data frame of fewer than eight bytes: a `CanFrame` cannot say which bytes are missing,
+    /// so it is read past, never delivered with zeros standing in.
+    Short,
+    /// An extended (29-bit) frame whose id fits 11 bits: as a `CanFrame` it would be taken for
+    /// the standard frame of that id, so it is read past.
+    NarrowExtended,
     /// A CAN FD frame longer than eight bytes, which a classic port reads past.
     Long,
     /// A remote request, which is no answer.
@@ -213,8 +220,13 @@ pub fn decode(bytes: &[u8]) -> Option<Received> {
     if length > 8 {
         return Some(Received::Long);
     }
+    if length < 8 {
+        return Some(Received::Short);
+    }
     let id = if raw & EXTENDED == 0 {
         raw & STANDARD_MASK
+    } else if raw & EXTENDED_MASK <= STANDARD_MASK {
+        return Some(Received::NarrowExtended);
     } else {
         raw & EXTENDED_MASK
     };
@@ -316,12 +328,25 @@ mod tests {
         bytes[..4].copy_from_slice(&(0x29 | REMOTE).to_ne_bytes());
         assert_eq!(decode(&bytes), Some(Received::Remote));
         bytes[..4].copy_from_slice(&0x29_u32.to_ne_bytes());
+        // A two-byte frame is never delivered with zeros standing in for six missing bytes:
+        // a short status frame would otherwise read as a healthy all-zero one.
         bytes[4] = 2;
+        assert_eq!(decode(&bytes), Some(Received::Short));
+        bytes[4] = 0;
+        assert_eq!(decode(&bytes), Some(Received::Short));
+        // An extended frame carrying an 11-bit id would be taken for the standard frame.
+        bytes[4] = 8;
+        bytes[..4].copy_from_slice(&(0x2A1 | EXTENDED).to_ne_bytes());
+        assert_eq!(decode(&bytes), Some(Received::NarrowExtended));
+        // 0x7FF is the widest standard id: extended, it is still read past.
+        bytes[..4].copy_from_slice(&(0x7FF | EXTENDED).to_ne_bytes());
+        assert_eq!(decode(&bytes), Some(Received::NarrowExtended));
+        bytes[..4].copy_from_slice(&(0x800 | EXTENDED).to_ne_bytes());
         assert_eq!(
             decode(&bytes),
             Some(Received::Data(CanFrame {
-                id: 0x29,
-                data: [0xAA, 0xAA, 0, 0, 0, 0, 0, 0]
+                id: 0x800,
+                data: [0xAA; 8]
             }))
         );
         let mut fd = [0x55; FD_FRAME_BYTES];

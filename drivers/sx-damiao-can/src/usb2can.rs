@@ -15,6 +15,11 @@
 //! `/dev/ttyACM0`, 921600 baud (`reBotArm_control_py` `config/rebotarm_dm.yaml`). The serial
 //! device itself is the caller's: any `Read + Write` stream whose reads return what is buffered,
 //! reporting an empty buffer as `WouldBlock`, `TimedOut` or zero bytes.
+//!
+//! The receive packet's length is not read: the vendor's parser reads none, and byte 2 (0x08 in
+//! every fixture here, likely the data length) is unconfirmed against the vendor's framing. So
+//! this transport delivers every received packet as eight data bytes and does not read past a
+//! short frame, as `CanFrame` asks of a link that can. Damiao's replies are all eight bytes.
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};

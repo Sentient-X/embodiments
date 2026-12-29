@@ -30,7 +30,7 @@ from sx_embodiments.calibration import (  # noqa: E402
     calibration_to_dict,
 )
 from sx_embodiments.embodiment import embodiment_from_definition  # noqa: E402
-from sx_embodiments.instance import InstanceError, RobotInstance, resolve  # noqa: E402
+from sx_embodiments.instance import InstanceError, RobotConfiguration, resolve  # noqa: E402
 from sx_embodiments.known.static_upper_body import STATIC_UPPER_BODY_SPEC  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -155,16 +155,16 @@ def _record(sha: str, link: str = "right_elbow_pitch_link") -> DynamicsCalibrati
 def test_a_dynamics_calibration_is_selected_for_exactly_its_description() -> None:
     body = embodiment_from_definition(STATIC_UPPER_BODY_SPEC)
     record = _record(body.urdf.sha256)
-    resolved = resolve(body, RobotInstance.of(body.id, {}, (record,)), (record,))
+    resolved = resolve(body, RobotConfiguration.of(body.id, {}, (record,)), (record,))
     assert resolved.dynamics is not None
     assert resolved.dynamics.calibration == record
     assert resolved.dynamics.measured == calibration_id(record)
     other = _record("0" * 64)
     with pytest.raises(InstanceError):
-        resolve(body, RobotInstance.of(body.id, {}, (other,)), (other,))
+        resolve(body, RobotConfiguration.of(body.id, {}, (other,)), (other,))
     invented = _record(body.urdf.sha256, link="no_such_link")
     with pytest.raises(InstanceError):
-        resolve(body, RobotInstance.of(body.id, {}, (invented,)), (invented,))
+        resolve(body, RobotConfiguration.of(body.id, {}, (invented,)), (invented,))
 
 
 def test_unphysical_inertia_is_refused() -> None:

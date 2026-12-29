@@ -102,6 +102,7 @@ struct FakePort {
     expected: VecDeque<(Vec<u8>, Vec<u8>)>,
     pending: VecDeque<u8>,
     written: Vec<Vec<u8>>,
+    read_only: bool,
     /// Shared with the test, which flips it to make the input buffer undiscardable.
     clear_fails: Arc<AtomicBool>,
 }
@@ -128,6 +129,12 @@ impl SerialPort for FakePort {
     }
 
     fn write_port(&mut self, packet: &[u8]) -> io::Result<usize> {
+        if self.read_only {
+            assert!(
+                sx_feetech_serial::scan::is_read_only(packet),
+                "unexpected write: {packet:?}"
+            );
+        }
         self.written.push(packet.to_vec());
         // A broadcast has no answer unless an expectation names it (a SYNC READ).
         if packet.get(2) == Some(&0xFE)
@@ -196,12 +203,17 @@ fn open(exchanges: &[Exchange], calibration: &str) -> FeetechChain<FakePort> {
     .expect("open")
 }
 
-/// Everything open says to the bus: identify, the calibration check, configure, and the
-/// position read.
+/// Reuse the vendor stop transcript's six `Torque_Enable` readbacks.
+fn torque_checks(golden: &Golden) -> &[Exchange] {
+    &golden.safe_stop[golden.safe_stop.len() - golden.motors.len()..]
+}
+
+/// The entire chain must answer torque-off before the first configure write.
 fn opening(golden: &Golden) -> Vec<Exchange> {
     with(&[
         &golden.identify,
         &golden.read_calibration,
+        torque_checks(golden),
         &golden.configure,
         &golden.present_position,
     ])
@@ -534,7 +546,12 @@ fn a_reply_from_another_servo_is_skipped_as_the_vendor_skips_it() {
         stray.response
     };
     identify[0].response = format!("{stray}{}", identify[0].response);
-    let exchanges = with(&[&identify, &golden.read_calibration, &golden.configure]);
+    let exchanges = with(&[
+        &identify,
+        &golden.read_calibration,
+        torque_checks(&golden),
+        &golden.configure,
+    ]);
     FeetechChain::open(FakePort::expecting(&exchanges), servos(&golden, "so101"))
         .expect("the stray packet is skipped");
 }
@@ -586,6 +603,42 @@ fn a_servo_whose_registers_disagree_with_its_calibration_is_refused_at_open() {
 }
 
 #[test]
+fn enabled_or_unconfirmed_last_servo_refuses_open_without_any_register_write() {
+    let golden = golden();
+    for (flags, data) in [(0, &[1][..]), (0, &[2]), (0x08, &[0]), (0, &[])] {
+        let mut checks = torque_checks(&golden).to_vec();
+        answer(checks.last_mut().unwrap(), flags, data);
+        let exchanges = with(&[&golden.identify, &golden.read_calibration, &checks]);
+        let port = FakePort {
+            read_only: true,
+            ..FakePort::expecting(&exchanges)
+        };
+        let err = FeetechChain::open(port, servos(&golden, "so101"))
+            .err()
+            .expect("refused");
+        match (flags, data) {
+            (0, [value]) => assert!(
+                matches!(err, FeetechChainError::AlreadyEnabled { bus_id: 6, torque } if torque == *value)
+            ),
+            (0, []) => assert!(matches!(
+                err,
+                FeetechChainError::Comm {
+                    bus_id: 6,
+                    result: CommResult::RxCorrupt
+                }
+            )),
+            _ => assert!(matches!(
+                err,
+                FeetechChainError::ServoError {
+                    bus_id: 6,
+                    error: 0x08
+                }
+            )),
+        }
+    }
+}
+
+#[test]
 fn a_configure_write_the_servo_flags_refuses_open() {
     let golden = golden();
     let mut configure = golden.configure.clone();
@@ -595,7 +648,12 @@ fn a_configure_write_the_servo_flags_refuses_open() {
         .rfind(|exchange| bytes(&exchange.request)[4..6] == [0x03, 36])
         .expect("overload torque");
     answer(last, 0x08, &[]);
-    let exchanges = with(&[&golden.identify, &golden.read_calibration, &configure]);
+    let exchanges = with(&[
+        &golden.identify,
+        &golden.read_calibration,
+        torque_checks(&golden),
+        &configure,
+    ]);
     assert!(matches!(
         FeetechChain::open(FakePort::expecting(&exchanges), servos(&golden, "so101")),
         Err(FeetechChainError::ServoError {

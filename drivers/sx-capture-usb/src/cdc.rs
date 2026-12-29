@@ -509,7 +509,16 @@ mod tests {
         let esp = std::sync::Arc::new(EdgeEsp::left_high());
         let link = CdcLink::default();
         let mut source = link.open(esp.as_ref(), &interfaces(), esp.clone()).unwrap();
-        assert_eq!(read_some(&mut source), b"enc-L,0.1\n");
+        // The continuous producer may queue several samples before we run.
+        // A bounded read can also end partway through the last sample.
+        let bytes = read_some(&mut source);
+        let line = b"enc-L,0.1\n";
+        assert!(bytes.len() >= line.len());
+        assert!(
+            bytes
+                .chunks(line.len())
+                .all(|chunk| line.starts_with(chunk))
+        );
         drop(source);
         link.release(esp.as_ref(), &interfaces());
         link.release(esp.as_ref(), &interfaces());

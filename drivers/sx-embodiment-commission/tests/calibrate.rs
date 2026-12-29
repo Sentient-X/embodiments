@@ -926,15 +926,8 @@ fn apply_refuses_a_servo_holding_torque_and_changes_nothing() {
         .is_err(),
         "--robot needs --port"
     );
-    let publish = |extra: &[&str]| {
-        let mut words: Vec<String> = ["apply", "--bus", BUS, "--calibration", "x.json", "--move"]
-            .map(String::from)
-            .to_vec();
-        words.extend(extra.iter().map(|word| (*word).to_owned()));
-        parse(&words)
-    };
     assert_eq!(
-        publish(&["--publish", "--port", "neck"])
+        publication(&["--publish", "--port", "neck"])
             .expect("publish")
             .install,
         Some((
@@ -942,19 +935,22 @@ fn apply_refuses_a_servo_holding_torque_and_changes_nothing() {
             "neck".to_owned()
         ))
     );
-    assert!(publish(&["--publish"]).is_err(), "--publish needs --port");
-    let borrowed = publish(&["--from-station", "--publish", "--port", "neck"]).expect("borrow");
+    assert!(
+        publication(&["--publish"]).is_err(),
+        "--publish needs --port"
+    );
+    let borrowed = publication(&["--from-station", "--publish", "--port", "neck"]).expect("borrow");
     assert_eq!(borrowed.borrow.as_deref(), Some("neck"));
     assert!(
-        publish(&["--from-station"]).is_err(),
+        publication(&["--from-station"]).is_err(),
         "--from-station needs --port"
     );
     assert!(
-        publish(&["--from-station", "--port", "neck"]).is_err(),
+        publication(&["--from-station", "--port", "neck"]).is_err(),
         "apply from the station publishes what it writes"
     );
     assert!(
-        publish(&["--publish", "--robot", "r", "--port", "neck"]).is_err(),
+        publication(&["--publish", "--robot", "r", "--port", "neck"]).is_err(),
         "--publish is the station's inbox"
     );
     assert_eq!(register(&bus, 1, 31, 2), 0);
@@ -1002,4 +998,45 @@ fn a_bus_is_borrowed_from_the_station_and_returned_when_the_loan_drops() {
         )
         .is_err()
     );
+}
+
+fn publication(extra: &[&str]) -> Result<cli::Args, String> {
+    let mut words: Vec<String> = ["apply", "--bus", BUS, "--calibration", "x.json", "--move"]
+        .map(String::from)
+        .to_vec();
+    words.extend(extra.iter().map(|word| (*word).to_owned()));
+    parse(&words)
+}
+
+#[test]
+fn attributed_publications_bind_the_operator_to_the_exact_servo_table() {
+    use sx_embodiment_drivers::lerobot::ServoPublication;
+    let declared = publication(&[
+        "--publish",
+        "--port",
+        "neck",
+        "--performed-by",
+        "Operator",
+        "--method",
+        "manual_range",
+        "--measured-at",
+        "1735689600",
+    ])
+    .expect("attributed publication");
+    let claim = declared.provenance.expect("provenance");
+    assert_eq!(claim.measured_at_unix_s, 1_735_689_600);
+    assert_eq!(claim.performed_by, "Operator");
+    assert_eq!(claim.method, "manual_range");
+    assert!(publication(&["--publish", "--port", "neck", "--performed-by", "Operator"]).is_err());
+
+    let table = serde_json::json!({"tilt": {"id":1, "drive_mode":0, "range_min":100,"range_max":4000, "homing_offset":-10}});
+    let file = serde_json::to_vec(&ServoPublication::new(table.clone(), claim)).expect("encode");
+    let record: ServoPublication = serde_json::from_slice(&file).expect("decode");
+    assert_eq!(record.calibration, table);
+    // sx_contracts.identity.content_digest over this exact table.
+    assert_eq!(
+        record.calibration_id,
+        "2e051459fa51fa68b38d1b5054db831aeecfae90ffbf7e89a47eb74104e8e995"
+    );
+    assert_eq!(record.provenance.performed_by, "Operator");
 }

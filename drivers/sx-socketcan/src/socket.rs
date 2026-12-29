@@ -67,6 +67,8 @@ struct Counts {
     received: u64,
     read_past_long: u64,
     read_past_remote: u64,
+    read_past_short: u64,
+    read_past_narrow_extended: u64,
     error_frames: u64,
     bus_off: u64,
     restarted: u64,
@@ -406,6 +408,8 @@ impl SocketCanPort {
                 }
                 Some(Received::Long) => self.counts.read_past_long += 1,
                 Some(Received::Remote) => self.counts.read_past_remote += 1,
+                Some(Received::Short) => self.counts.read_past_short += 1,
+                Some(Received::NarrowExtended) => self.counts.read_past_narrow_extended += 1,
                 Some(Received::Error(event)) => self.note(event),
             }
         }
@@ -608,6 +612,11 @@ impl CanPort for SocketCanPort {
             ("rx_frames", counts.received),
             ("rx_read_past_long_fd", counts.read_past_long),
             ("rx_read_past_remote", counts.read_past_remote),
+            ("rx_read_past_short", counts.read_past_short),
+            (
+                "rx_read_past_narrow_extended",
+                counts.read_past_narrow_extended,
+            ),
             ("rx_socket_dropped", counts.socket_dropped),
             ("rx_calls", counts.receive_calls),
             ("rx_malformed", counts.malformed),

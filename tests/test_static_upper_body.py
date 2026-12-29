@@ -180,10 +180,10 @@ def test_a_support_edge_round_trips_and_a_footprint_past_it_is_refused() -> None
 
 
 def test_the_arm_bindings_are_the_hardware_profile() -> None:
-    """Ids, models and signs are humanoid_pkg's hardware profile for allisa_bot; each arm
+    """Ids, models and signs are humanoid_pkg's hardware profile for the CAD export; each arm
     joint's range is the rendered description's limit."""
     source = ROOT / "assets/sentient_static_upper_body/source"
-    motors = json.loads((source / "humanoid_allisa_bot_hardware.json").read_text())["hardware"][
+    motors = json.loads((source / "static_upper_body_hardware.json").read_text())["hardware"][
         "motors"
     ]
     limits = {
@@ -219,14 +219,14 @@ def test_the_arm_bindings_are_the_hardware_profile() -> None:
     assert isinstance(torso, DirectDrive) and torso.actuator.bus_id == 0x1F
 
 
-def test_the_description_is_allisa_bot_with_the_wrists_in_motor_limits() -> None:
+def test_the_description_is_the_cad_export_with_the_wrists_in_motor_limits() -> None:
     """Every source joint but the neck's renders with its origin and axis; the four reversed
     wrist axes carry the donor's motor-coordinate limits negated. The operator-requested
     left upper-arm yaw upper bound is 160 degrees; other donor limits are unchanged."""
     asset = ROOT / "assets/sentient_static_upper_body"
     source = {
         j.attrib["name"]: j
-        for j in ET.parse(asset / "source/allisa_bot.urdf").getroot().findall("joint")
+        for j in ET.parse(asset / "source/static_upper_body.urdf").getroot().findall("joint")
     }
     rendered = {
         j.attrib["name"]: j
@@ -272,7 +272,7 @@ def test_the_description_is_allisa_bot_with_the_wrists_in_motor_limits() -> None
         assert (float(mine.attrib["lower"]), float(mine.attrib["upper"])) == expected, name
 
 
-def test_every_link_off_the_neck_draws_allisa_bots_meshes_where_it_does() -> None:
+def test_every_link_off_the_neck_draws_the_cad_exports_meshes_where_it_does() -> None:
     asset = ROOT / "assets/sentient_static_upper_body"
 
     def visuals(path: Path) -> dict[str, list[tuple[str, dict[str, str]]]]:
@@ -286,11 +286,11 @@ def test_every_link_off_the_neck_draws_allisa_bots_meshes_where_it_does() -> Non
             out[link.attrib["name"]] = parts
         return out
 
-    source = visuals(asset / "source/allisa_bot.urdf")
+    source = visuals(asset / "source/static_upper_body.urdf")
     rendered = visuals(asset / "sentient_static_upper_body.urdf")
     for name, parts in source.items():
         if name.startswith("so101_") or name == "camera_link":
-            continue  # the official neck, carrying allisa_bot's base, holder, bracket and ZED
+            continue  # the official neck, carrying the CAD export's base, holder, bracket and ZED
         if name == "base_link":  # the camera tilt horn moves onto the bracket it turns with
             parts = [part for part in parts if part[0] != "_________step__Body1_1_.stl"]
         if name == "chest_link":

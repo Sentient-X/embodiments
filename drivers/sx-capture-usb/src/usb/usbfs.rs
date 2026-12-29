@@ -17,6 +17,11 @@ use std::mem::size_of;
 use std::os::fd::RawFd;
 use std::ptr::NonNull;
 
+pub(crate) fn disconnected(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::ENODEV | libc::ESHUTDOWN))
+        || error.kind() == io::ErrorKind::NotConnected
+}
+
 const IOC_NONE: u32 = 0;
 const IOC_WRITE: u32 = 1;
 const IOC_READ: u32 = 2;
@@ -563,7 +568,7 @@ impl Pool {
     /// Discard every in-flight transfer and reap them back, so no memory the kernel may
     /// write is freed. Bounded: a discarded URB completes promptly, and a disconnected
     /// device fails every one at once.
-    pub fn cancel(&mut self) {
+    pub fn cancel(&mut self) -> io::Result<()> {
         for (index, transfer) in self.transfers.iter().enumerate() {
             if self.in_flight[index] {
                 // SAFETY: DISCARDURB takes the submitted URB's address.
@@ -577,15 +582,23 @@ impl Pool {
                     let _ = self.device.wait(20);
                 }
                 Ok(_) => {}
+                Err(error) if self.in_flight.iter().any(|f| *f) => return Err(error),
                 Err(_) => break,
             }
         }
+        if self.in_flight.iter().any(|f| *f) {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "USB transfers still pending",
+            ));
+        }
+        Ok(())
     }
 }
 
 impl Drop for Pool {
     fn drop(&mut self) {
-        self.cancel();
+        let _ = self.cancel();
         if self.in_flight.iter().any(|f| *f) {
             // The kernel still owns memory we would free: leak it rather than corrupt.
             for transfer in std::mem::take(&mut self.transfers) {
@@ -637,6 +650,24 @@ mod tests {
         };
         assert_eq!(port_path(&info).unwrap(), "1-1.3");
         assert!(port_path(&ConnInfoEx::default()).is_err());
+    }
+
+    #[test]
+    fn cancellation_reports_reap_failure_only_while_transfers_are_pending() {
+        use std::os::fd::AsRawFd;
+        let file = std::fs::File::open("/dev/null").unwrap();
+        let transfer = Transfer::isochronous(0x81, 4, 3072, 0);
+        let mut pool = Pool::new(Device::borrow(file.as_raw_fd()), vec![transfer]);
+        pool.cancel().unwrap();
+        // Simulate pending ownership. A non-USB fd rejects both discard and reap.
+        pool.in_flight[0] = true;
+        assert_eq!(
+            pool.cancel().unwrap_err().raw_os_error(),
+            Some(libc::ENOTTY)
+        );
+        assert!(pool.idle().is_empty());
+        pool.in_flight[0] = false;
+        pool.cancel().unwrap();
     }
 
     #[test]

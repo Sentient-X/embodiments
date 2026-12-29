@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use sx_embodiment_drivers::lerobot::{MeasurementClaim, ServoPublication};
 use sx_embodiment_drivers::serial::SerialPort;
 use sx_feetech_serial::scan::{ReadOnlyPort, STS3215_BAUD};
 use sx_feetech_serial::scservo_sdk::{
@@ -32,6 +33,7 @@ pub const USAGE: &str = "usage:
                                 [--out <file>]
   sx-commission calibrate apply --bus <tty> --calibration <file> --move
                                 [--robot <robot dir> --port <port> | --publish --port <port>]
+                                [--performed-by <name> --method <method> --measured-at <unix-seconds>]
                                 [--protection neck-defaults]
   sx-commission calibrate --restore <journal>
 
@@ -46,6 +48,8 @@ pub const USAGE: &str = "usage:
   the station and the bench tools load by default. With --publish/--port it goes to the
   station's calibration inbox instead, and the station publishes it to Fleet with its own key:
   the robot runs it within seconds, between sessions, with no other step.
+  On --publish give all three measurement fields together. --measured-at is the original
+  measurement time in UTC Unix seconds. Fleet separately records the station and change time.
   motion settings (defaults): --goal-speed 20 --acceleration 5 --torque-limit 250
     --load-threshold 150 --lead 20 --backoff 30 --stall-ms 600 --min-progress 3
     --max-travel 1500 --inset 10 --max-seconds 180 --baud 1000000 --journal-dir <dir>
@@ -110,6 +114,8 @@ pub struct Args {
     /// `apply`: the robot directory, and the port in it, whose commissioned calibration the
     /// applied file becomes.
     pub install: Option<(PathBuf, String)>,
+    /// Optional measurement declaration, only for a station publication.
+    pub provenance: Option<MeasurementClaim>,
     /// The port the station running on this host lends this run (`--from-station`), so the
     /// station keeps running while the bus is calibrated.
     pub borrow: Option<String>,
@@ -237,11 +243,13 @@ pub fn parse(words: &[String]) -> Result<Args, String> {
         out: None,
         protection: None,
         install: None,
+        provenance: None,
         borrow: None,
         redraw: false,
     };
     let (mut id, mut delta, mut restore, mut to) = (None, None, None, None);
     let mut calibration = None;
+    let (mut performed_by, mut method, mut measured_at) = (None, None, None);
     let (mut robot, mut port, mut publish, mut from_station) = (None, None, false, false);
     while let Some(flag) = words.next() {
         let mut value = || words.next().ok_or(format!("{flag} needs a value"));
@@ -288,6 +296,9 @@ pub fn parse(words: &[String]) -> Result<Args, String> {
             "--out" => args.out = Some(PathBuf::from(value()?)),
             "--robot" => robot = Some(PathBuf::from(value()?)),
             "--publish" => publish = true,
+            "--performed-by" => performed_by = Some(value()?.trim().to_owned()),
+            "--method" => method = Some(value()?.trim().to_owned()),
+            "--measured-at" => measured_at = Some(number::<i64>(flag, value()?)?),
             "--from-station" => from_station = true,
             "--port" => port = Some(value()?.to_owned()),
             "--protection" => match value()? {
@@ -354,6 +365,32 @@ pub fn parse(words: &[String]) -> Result<Args, String> {
         (true, Some(port)) => Some(port.clone()),
         (true, None) => return Err("--from-station needs --port".to_owned()),
         (false, _) => None,
+    };
+    args.provenance = match (performed_by, method, measured_at) {
+        (None, None, None) => None,
+        (Some(performed_by), Some(method), Some(measured_at_unix_s)) if publish => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| "system clock predates the Unix epoch".to_owned())?;
+            if !(1..=160).contains(&performed_by.chars().count())
+                || !(1..=128).contains(&method.chars().count())
+                || !u64::try_from(measured_at_unix_s).is_ok_and(|seconds| seconds <= now.as_secs())
+            {
+                return Err(
+                    "invalid performer, method or measurement time (UTC Unix seconds)".to_owned(),
+                );
+            }
+            Some(MeasurementClaim {
+                performed_by,
+                method,
+                measured_at_unix_s,
+            })
+        }
+        _ => {
+            return Err(
+                "use --performed-by, --method and --measured-at together with --publish".to_owned(),
+            );
+        }
     };
     args.install = match (robot, port, publish) {
         (Some(robot), Some(port), false) => Some((robot, port)),
@@ -734,12 +771,7 @@ fn moving<P: SerialPort>(
                     "seconds": arrival.elapsed.as_secs_f64(),
                     "ticks_per_second": arrival.ticks_per_second() })
         }),
-        Mode::Apply(ref path) => {
-            apply(path, args.protection, &mut session, out).and_then(|value| match &args.install {
-                Some((robot, port)) => install(path, robot, port, out).map(|()| value),
-                None => Ok(value),
-            })
-        }
+        Mode::Apply(ref path) => apply(path, args, &mut session, out),
         _ => gripper(args, &mut session, out),
     };
     let report = session.close();
@@ -864,12 +896,8 @@ struct Entry {
 /// The entries of a calibration file: `sx-commission calibrate gripper --json`'s output, or a
 /// `LeRobot` calibration keyed by joint (`calibrate range`'s), each entry carrying `id`,
 /// `range_min`, `range_max` and optionally `homing_offset`.
-fn entries_in(path: &std::path::Path) -> Result<Vec<Entry>, CalibrateError> {
+fn entries_in(path: &std::path::Path, entries: &Value) -> Result<Vec<Entry>, CalibrateError> {
     let refuse = |why: String| CalibrateError::Refused(format!("{}: {why}", path.display()));
-    let text = std::fs::read_to_string(path).map_err(|e| refuse(e.to_string()))?;
-    let value: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| refuse(e.to_string()))?;
-    let entries = value.get("calibration").unwrap_or(&value);
     let serde_json::Value::Object(entries) = entries else {
         return Err(refuse("not a calibration object".to_owned()));
     };
@@ -924,11 +952,23 @@ fn offset_register(offset: i16) -> u16 {
 
 fn apply<P: SerialPort>(
     path: &std::path::Path,
-    protection: Option<Protection>,
+    args: &Args,
     session: &mut Session<P>,
     out: &mut Out<'_>,
 ) -> Result<serde_json::Value, CalibrateError> {
-    let entries = entries_in(path)?;
+    // Apply and publish one snapshot. Re-reading a mutable file after writes can claim
+    // different offsets than the ones the servos now hold.
+    let refuse = |why: String| CalibrateError::Refused(format!("{}: {why}", path.display()));
+    let text = std::fs::read_to_string(path).map_err(|e| refuse(e.to_string()))?;
+    let value: Value = serde_json::from_str(&text).map_err(|e| refuse(e.to_string()))?;
+    let table = value.get("calibration").unwrap_or(&value);
+    let entries = entries_in(path, table)?;
+    let protection = args.protection;
+    if let Some((_, port)) = &args.install {
+        sx_embodiment_bodies::ServoCalibrations::new()
+            .with_lerobot(port, &table.to_string())
+            .map_err(|e| refuse(e.to_string()))?;
+    }
     let mut applied = Vec::new();
     for entry in &entries {
         let id = entry.id;
@@ -1010,28 +1050,27 @@ fn apply<P: SerialPort>(
                                    "now": [wanted.0, wanted.1, wanted.2] }));
         }
     }
+    if let Some((robot, port)) = &args.install {
+        install(table, robot, port, args.provenance.as_ref(), out)?;
+    }
     Ok(json!({ "applied": applied, "protection": protected }))
 }
 
 /// Make the applied file the robot directory's commissioned calibration of `port`, written
 /// beside its `commissioning.json` and renamed into place, once every servo holds it.
 fn install(
-    applied: &std::path::Path,
+    table: &Value,
     robot: &std::path::Path,
     port: &str,
+    provenance: Option<&MeasurementClaim>,
     out: &mut Out<'_>,
 ) -> Result<(), CalibrateError> {
     let refuse = |why: String| CalibrateError::Refused(why);
-    let text = std::fs::read_to_string(applied)
-        .map_err(|e| refuse(format!("{}: {e}", applied.display())))?;
-    let value: Value =
-        serde_json::from_str(&text).map_err(|e| refuse(format!("{}: {e}", applied.display())))?;
-    let entries = value.get("calibration").unwrap_or(&value);
-    // The file the station reads: a LeRobot calibration, checked as the station parses it.
-    let document = format!("{entries:#}\n");
-    sx_embodiment_bodies::ServoCalibrations::new()
-        .with_lerobot(port, &document)
-        .map_err(|e| refuse(format!("{}: {e}", applied.display())))?;
+    let document = match provenance {
+        Some(claim) => serde_json::to_vec(&ServoPublication::new(table.clone(), claim.clone()))
+            .map_err(|error| refuse(error.to_string()))?,
+        None => format!("{table:#}\n").into_bytes(),
+    };
     let inbox = robot == std::path::Path::new(STATION_CALIBRATION_INBOX);
     if inbox && !robot.is_dir() {
         // The station makes its inbox, so it owns it and can clear what it publishes; one made

@@ -1,11 +1,11 @@
 //! The Sentient static upper body's fifteen directly driven Damiao motors as one chain.
 //!
-//! Reference: `assets/sentient_static_upper_body/source/humanoid_allisa_bot_hardware.json`, the
-//! hardware profile `humanoid_pkg` ships with the selected `allisa_bot` description: each arm
+//! Reference: `assets/sentient_static_upper_body/source/static_upper_body_hardware.json`, the
+//! hardware profile `humanoid_pkg` ships with the selected CAD export: each arm
 //! joint's send id, answer id (send id + 0x20), model, sign and MIT `kp` and `kd`, on `can0`.
 //! Those gains are that driver's, not a qualification: whole-body qualification is the
 //! station's bench work. The torso has no entry there; its id and gains, and the timeouts below,
-//! are the superseded `allisa_feedback` description's motor table (`source/received.urdf`
+//! are the superseded feedback description's motor table (`source/received.urdf`
 //! before 2026-10-26, in git history), which agrees with the profile on every arm motor. That
 //! table's driver also capped speed at 0.25 rad/s and tracking error at 0.2 rad, with a
 //! 0.5 s feedback and a 0.75 s heartbeat timeout. The heartbeat is enforced here: every motor's
@@ -21,7 +21,7 @@
 //! The axes and their bindings are the registry's (`sx_embodiments/known/static_upper_body.py`,
 //! a development body), read from `bindings/sentient-static-upper-body.json`, which
 //! `tools/render_driver_bindings.py` renders: the torso yaw and both seven-joint arms, identity
-//! sign except both wrists (sign -1: `allisa_bot` turns those axes against their motors), every
+//! sign except both wrists (sign -1: the CAD export turns those axes against their motors), every
 //! commandable range the confirmed limits. The grippers and the SO-101 neck are
 //! Feetech servos on serial buses of their own, the same document's other ports, composed by
 //! `sx-feetech-serial`, not here. No bound, address, model, sign or reduction is spelled

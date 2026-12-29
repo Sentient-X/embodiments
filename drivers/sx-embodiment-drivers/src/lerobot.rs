@@ -10,6 +10,40 @@
 //! Dynamixel `False`, whose servo applies its own `Drive_Mode` register) and in how ticks are
 //! encoded on the wire.
 
+/// Operator declaration for an inbox publication, never part of a motor register table.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeasurementClaim {
+    pub performed_by: String,
+    pub method: String,
+    pub measured_at_unix_s: i64,
+}
+
+/// A single atomic inbox file. Old publications consist of just the raw servo table.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServoPublication {
+    pub calibration: serde_json::Value,
+    pub calibration_id: String,
+    pub provenance: MeasurementClaim,
+}
+
+impl ServoPublication {
+    /// Bind the claim to the exact integer-only table using Fleet's canonical compact JSON.
+    #[must_use]
+    pub fn new(mut calibration: serde_json::Value, provenance: MeasurementClaim) -> Self {
+        use sha2::{Digest, Sha256};
+
+        calibration.sort_all_objects();
+        let calibration_id = format!("{:x}", Sha256::digest(calibration.to_string()));
+        Self {
+            calibration,
+            calibration_id,
+            provenance,
+        }
+    }
+}
+
 /// How `LeRobot` normalizes a servo's coordinate on the wire (`MotorNormMode`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MotorNormMode {

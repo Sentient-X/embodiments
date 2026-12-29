@@ -173,7 +173,7 @@ def mount_pose(urdf: bytes, link: str) -> MountPose:
             moves_with.append(needed)
     if moves_with:
         return MountPose(root, None, tuple(moves_with), tuple(chain))
-    return MountPose(root, _translation_rotation(kinematics.pose(root, link)), (), tuple(chain))
+    return MountPose(root, translation_rotation(kinematics.pose(root, link)), (), tuple(chain))
 
 
 def mount_pose_at(
@@ -186,12 +186,12 @@ def mount_pose_at(
         root = link
         while (joint := kinematics.parent_joint.get(root)) is not None:
             root = kinematics.joints[joint].parent
-        return _translation_rotation(kinematics.pose(root, link, positions))
+        return translation_rotation(kinematics.pose(root, link, positions))
     except KinematicsError as error:
         raise MediaRigError(str(error)) from error
 
 
-def _translation_rotation(
+def translation_rotation(
     pose: Transform,
 ) -> tuple[tuple[float, float, float], tuple[float, float, float, float]]:
     """The translation and the unit quaternion (x, y, z, w) of a row-major rigid transform."""
@@ -307,7 +307,7 @@ def _measured_placement(
     pose = (
         None
         if mount.pose is None
-        else _translation_rotation(compose(matrix_from_pose(*mount.pose), parent_from_frame))
+        else translation_rotation(compose(matrix_from_pose(*mount.pose), parent_from_frame))
     )
     return {
         "mount_frame": frame,
