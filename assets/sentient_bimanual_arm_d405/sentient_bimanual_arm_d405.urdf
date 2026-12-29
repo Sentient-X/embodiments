@@ -1,0 +1,2837 @@
+<?xml version='1.0' encoding='utf-8'?>
+<robot name="sentient_bimanual_arm_d405">
+  <link name="draft_origin" />
+  <material name="3d_printed">
+    <color rgba="1.0 0.82 0.12 1.0" />
+  </material>
+  <material name="sts3215">
+    <color rgba="0.1 0.1 0.1 1.0" />
+  </material>
+  <link name="base_link">
+    <inertial>
+      <origin xyz="-9.16685243e-05 -0.000148366015 0.0368667901" rpy="0 0 0" />
+      <mass value="0.416388" />
+      <inertia ixx="0.000498008" ixy="-5.09583e-06" ixz="-2.81077e-07" iyy="0.000489723" iyz="8.59663e-07" izz="0.000607019" />
+    </inertial>
+    <visual name="base_link_visual_0">
+      <origin xyz="-3.53809e-19 5.09907e-19 0.01" rpy="1.5708 0 -0.500549" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/base_link.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="base_link_visual_1">
+      <origin xyz="-7.54470422318e-08 -1.37925655869e-07 0.0527997915475" rpy="-3.67320510335e-06 -2.22044604925e-16 1.07024732678" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/torso_yaw_base_adapter.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision name="base_link_hull">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/collision/base_link.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="torso_link">
+    <inertial>
+      <origin xyz="1.9231369e-06 -2.69612293e-06 0.026313829" rpy="0 0 0" />
+      <mass value="0.634213" />
+      <inertia ixx="0.00174433" ixy="-1.49137e-07" ixz="2.41638e-09" iyy="0.00174846" iyz="4.09764e-07" izz="0.000641571" />
+    </inertial>
+    <visual name="torso_link_visual_0">
+      <origin xyz="-7.63043401098e-09 4.60360411645e-08 0.00939999999992" rpy="1.65105333408 -1.57079573862 0.0802239925864" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/bearing_rb5013uucc0p5.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="torso_link_visual_1">
+      <origin xyz="-4.53937500462e-14 -8.29361334875e-14 0.0097" rpy="-1.57079632679 9.74642588858e-12 -2.0713479804" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/J8009P_2EC_RAU_5005______20240809_stp__NONE.stl" scale="1 1 1" />
+      </geometry>
+    </visual>
+    <visual name="torso_link_visual_2">
+      <origin xyz="9.45998280348e-05 -3.22477368642e-05 0.0404000001187" rpy="3.67319655215e-06 4.67781369196e-12 3.14158732678" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/lower_torso_side_plate.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="torso_link_visual_3">
+      <origin xyz="-9.46262570918e-05 -3.21704548696e-05 0.0404000001184" rpy="-3.6731965475e-06 -1.44264600266e-11 -7.98039818226e-06" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/lower_torso_side_plate.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="torso_link_visual_4">
+      <origin xyz="-4.98530950619e-14 -1.10204188714e-09 0.0094" rpy="3.67319654903e-06 4.67936800419e-12 3.14158732678" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/torso_yaw_output_bracket.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision name="torso_link_hull">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/collision/torso_link.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="torso_joint" type="revolute">
+    <origin xyz="-7.54470422318e-08 -1.37925655876e-07 0.0527997915475" rpy="0 0 0" />
+    <parent link="base_link" />
+    <child link="torso_link" />
+    <axis xyz="-4.67923523915e-12 -8.54914283482e-12 1" />
+    <limit lower="-1.221293965056839" upper="1.1499580376897836" effort="40" velocity="10.472" />
+  </joint>
+  <link name="chest_link">
+    <inertial>
+      <origin xyz="-0.0599081923 0.091327242 -0.0803064963" rpy="0 0 0" />
+      <mass value="3.77676" />
+      <inertia ixx="0.0348072" ixy="-2.21871e-05" ixz="1.85354e-05" iyy="0.028827" iyz="-1.1452e-05" izz="0.0149478" />
+    </inertial>
+    <visual name="chest_link_visual_0">
+      <origin xyz="-0.0841248736649 0.0916130006151 0.0447848170215" rpy="-3.14158846584 -3.5222278818e-06 -1.57080915356" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/chest_mount_rail_flat.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="chest_link_visual_1">
+      <origin xyz="-0.0841248736667 0.0916128531267 0.044784697122" rpy="-3.14158846584 -3.5222278818e-06 -1.57080915356" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/chest_mount_rail_scalloped.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="chest_link_visual_2">
+      <origin xyz="0 0 0" rpy="1.57079831485 1.30899647777 -1.57080723324" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/chest_plate.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="chest_link_visual_3">
+      <origin xyz="-0.114001310646 2.43671401719e-06 3.65110436662e-07" rpy="1.57081051889 1.30899365357 -1.57079325227" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/chest_plate_7065.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="chest_link_visual_4">
+      <origin xyz="-0.0589994477897 0.0910962052806 -0.221195969496" rpy="-3.67319654789e-06 -1.44220191345e-11 -7.98039818005e-06" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/chest_to_torso_mount.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision name="chest_link_hull">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/collision/chest_core_without_shoulders.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="chest_joint" type="fixed">
+    <origin xyz="0.0590940737042 -0.0911281954359 0.341595969614" rpy="0 0 0" />
+    <parent link="torso_link" />
+    <child link="chest_link" />
+  </joint>
+  <link name="left_shoulder_pitch_link">
+    <inertial>
+      <origin xyz="-0.00415146527 0.0508593511 0.0137349908" rpy="0 0 0" />
+      <mass value="0.346967" />
+      <inertia ixx="0.000475022" ixy="1.27741e-05" ixz="4.0937e-06" iyy="0.000332686" iyz="-1.82925e-05" izz="0.000393498" />
+    </inertial>
+    <visual name="left_shoulder_pitch_link_visual_0">
+      <origin xyz="-0.0378494609359 0.0582458417237 0.0156063885617" rpy="1.30899834638 4.36918712765e-06 3.14157889448" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/bearing_rb2008uucc0p5.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_pitch_link_visual_1">
+      <origin xyz="0.0308503737664 0.0582451882347 0.0156065748604" rpy="-1.83433143302e-06 -0.2617953268 1.57078754117" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/J8009P_2EC_RAU_5005______20240809_stp__NONE.stl" scale="1 1 1" />
+      </geometry>
+    </visual>
+    <visual name="left_shoulder_pitch_link_visual_2">
+      <origin xyz="-0.0196494609371 0.0582456558823 0.0156064853835" rpy="-1.57080183433 -0.2617953268 1.57078754117" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/right_shoulder_pitch_to_roll_bearing_bracket.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_pitch_link_visual_3">
+      <origin xyz="-0.0418494609354 0.0582459082051 0.0156063851404" rpy="-1.57080448793 -0.26179798038 1.57078754118" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/shoulder_pitch_to_roll_bearing_retainer.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_pitch_link_visual_4">
+      <origin xyz="-0.0196494609371 0.0582456558823 0.0156064853835" rpy="-1.57080183433 -0.2617953268 1.57078754117" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/shoulder_pitch_to_roll_bracket_2.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_pitch_link_visual_5">
+      <origin xyz="0.0211499182445 -1.12642043359e-07 5.78860298583e-09" rpy="-1.57079951647 -1.309001 -1.57079800745" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/shoulder_pitch_to_roll_bracket_3.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_pitch_link_visual_6">
+      <origin xyz="0 0 0" rpy="1.30762170233e-05 -1.30900099995 -1.57082245268" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/shoulder_pitch_to_roll_link.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision name="left_shoulder_pitch_link_hull">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/collision/left_shoulder_pitch_link.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_shoulder_pitch_joint" type="revolute">
+    <origin xyz="0 0 0" rpy="0 -0 0" />
+    <parent link="left_shoulder_mount_link" />
+    <child link="left_shoulder_pitch_link" />
+    <axis xyz="1.21594795288e-05 0.965926877264 0.258815122494" />
+    <limit lower="-2.686732280460822" upper="2.845807583733883" effort="40" velocity="10.472" />
+  </joint>
+  <link name="left_shoulder_roll_link">
+    <inertial>
+      <origin xyz="-0.0320752279 0.00491765584 -0.061594643" rpy="0 0 0" />
+      <mass value="0.360351" />
+      <inertia ixx="0.000748614" ixy="-1.50959e-06" ixz="1.24705e-06" iyy="0.000835215" iyz="5.2299e-05" izz="0.000250982" />
+    </inertial>
+    <visual name="left_shoulder_roll_link_visual_0">
+      <origin xyz="-0.0308501066006 0.012681976195 -0.142330387926" rpy="1.57079822817 3.67319943173e-06 1.57078706641" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__10_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_roll_link_visual_1">
+      <origin xyz="-0.0308501066006 0.012681976195 -0.142330387926" rpy="1.57079822817 3.67319943173e-06 1.57078706641" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__11_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_roll_link_visual_2">
+      <origin xyz="-0.0308501066006 0.012681976195 -0.142330387926" rpy="1.57079822817 3.67319943173e-06 1.57078706641" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__12_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_roll_link_visual_3">
+      <origin xyz="-0.0308501066006 0.012681976195 -0.142330387926" rpy="1.57079822817 3.67319943173e-06 1.57078706641" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__13_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_roll_link_visual_4">
+      <origin xyz="-0.0308501066006 0.012681976195 -0.142330387926" rpy="1.57079822817 3.67319943173e-06 1.57078706641" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__14_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_roll_link_visual_5">
+      <origin xyz="-0.0308501066006 0.012681976195 -0.142330387926" rpy="1.57079822817 3.67319943173e-06 1.57078706641" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__15_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_roll_link_visual_6">
+      <origin xyz="-0.0308501066006 0.012681976195 -0.142330387926" rpy="1.57079822817 3.67319943173e-06 1.57078706641" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__16_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_roll_link_visual_7">
+      <origin xyz="-0.0308501066006 0.012681976195 -0.142330387926" rpy="1.57079822817 3.67319943173e-06 1.57078706641" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__17_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_roll_link_visual_8">
+      <origin xyz="-0.0308501066006 0.012681976195 -0.142330387926" rpy="1.57079822817 3.67319943173e-06 1.57078706641" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__18_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_roll_link_visual_9">
+      <origin xyz="-0.0308501066006 0.012681976195 -0.142330387926" rpy="1.57079822817 3.67319943173e-06 1.57078706641" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__1_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_roll_link_visual_10">
+      <origin xyz="-0.0308501066006 0.012681976195 -0.142330387926" rpy="1.57079822817 3.67319943173e-06 1.57078706641" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__2_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_roll_link_visual_11">
+      <origin xyz="-0.0308501066006 0.012681976195 -0.142330387926" rpy="1.57079822817 3.67319943173e-06 1.57078706641" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__3_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_roll_link_visual_12">
+      <origin xyz="-0.0308501066006 0.012681976195 -0.142330387926" rpy="1.57079822817 3.67319943173e-06 1.57078706641" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__4_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_roll_link_visual_13">
+      <origin xyz="-0.0308501066006 0.012681976195 -0.142330387926" rpy="1.57079822817 3.67319943173e-06 1.57078706641" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__5_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_roll_link_visual_14">
+      <origin xyz="-0.0308501066006 0.012681976195 -0.142330387926" rpy="1.57079822817 3.67319943173e-06 1.57078706641" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__6_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_roll_link_visual_15">
+      <origin xyz="-0.0308501066006 0.012681976195 -0.142330387926" rpy="1.57079822817 3.67319943173e-06 1.57078706641" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__7_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_roll_link_visual_16">
+      <origin xyz="-0.0308501066006 0.012681976195 -0.142330387926" rpy="1.57079822817 3.67319943173e-06 1.57078706641" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__8_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_roll_link_visual_17">
+      <origin xyz="-0.0308501066006 0.012681976195 -0.142330387926" rpy="1.57079822817 3.67319943173e-06 1.57078706641" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__9_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_roll_link_visual_18">
+      <origin xyz="-0.0308499934667 0.0126821947493 -0.0828303879263" rpy="1.57079265359 1.9013615753e-06 -1.2933599527e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/right_shoulder_roll_to_bicep_yaw_motor_bracket.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_roll_link_visual_19">
+      <origin xyz="0 0 0" rpy="1.57079822817 3.67319943151e-06 1.57078706641" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/shoulder_roll_to_bicep_yaw_bracket_2.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_roll_link_visual_20">
+      <origin xyz="-0.0666999999943 8.62671088508e-07 1.2682081707e-07" rpy="1.57079442545 -3.67321339989e-06 -1.57081293359" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/shoulder_roll_to_bicep_yaw_bracket_3.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision name="left_shoulder_roll_link_hull">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/collision/left_shoulder_roll_link.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_shoulder_roll_joint" type="revolute">
+    <origin xyz="0.0308503737664 0.0582451882347 0.0156065748604" rpy="0 0 0" />
+    <parent link="left_shoulder_pitch_link" />
+    <child link="left_shoulder_roll_link" />
+    <axis xyz="0.999999999955 -9.26039442353e-06 -1.90137506755e-06" />
+    <limit lower="-0.39787879765621387" upper="1.0919737544823374" effort="40" velocity="10.472" />
+  </joint>
+  <link name="left_upper_arm_yaw_link">
+    <inertial>
+      <origin xyz="2.02656406e-05 -0.0035823494 -0.0473872878" rpy="0 0 0" />
+      <mass value="0.181364" />
+      <inertia ixx="0.000184161" ixy="1.34103e-07" ixz="2.7809e-07" iyy="0.000149066" iyz="-5.26556e-07" izz="0.000105525" />
+    </inertial>
+    <visual name="left_upper_arm_yaw_link_visual_0">
+      <origin xyz="0 0 0" rpy="3.14158707901 -1.01960963739e-06 -1.57080558719" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/bicep_yaw_to_elbow_bracket_1.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_upper_arm_yaw_link_visual_1">
+      <origin xyz="-6.32319055373e-07 -0.0282502808453 -0.0664999711944" rpy="-1.57079163396 -5.57457642336e-06 3.14157971999" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/bicep_yaw_to_elbow_bracket_2.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_upper_arm_yaw_link_visual_2">
+      <origin xyz="2.44474089005e-07 0.0263999706132 -2.69177184431e-08" rpy="1.12651845852 1.57079015287 2.69730552491" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/bicep_yaw_to_elbow_bracket_3.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_upper_arm_yaw_link_visual_3">
+      <origin xyz="-2.01857355525e-07 0.0281502389116 -0.0665000158435" rpy="-6.32680056934e-06 -9.24778527422e-06 3.1415833932" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__10_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_upper_arm_yaw_link_visual_4">
+      <origin xyz="-2.01857355525e-07 0.0281502389116 -0.0665000158435" rpy="-6.32680056934e-06 -9.24778527422e-06 3.1415833932" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__11_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_upper_arm_yaw_link_visual_5">
+      <origin xyz="-2.01857355525e-07 0.0281502389116 -0.0665000158435" rpy="-6.32680056934e-06 -9.24778527422e-06 3.1415833932" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__12_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_upper_arm_yaw_link_visual_6">
+      <origin xyz="-2.01857355525e-07 0.0281502389116 -0.0665000158435" rpy="-6.32680056934e-06 -9.24778527422e-06 3.1415833932" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__13_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_upper_arm_yaw_link_visual_7">
+      <origin xyz="-2.01857355525e-07 0.0281502389116 -0.0665000158435" rpy="-6.32680056934e-06 -9.24778527422e-06 3.1415833932" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__14_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_upper_arm_yaw_link_visual_8">
+      <origin xyz="-2.01857355525e-07 0.0281502389116 -0.0665000158435" rpy="-6.32680056934e-06 -9.24778527422e-06 3.1415833932" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__15_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_upper_arm_yaw_link_visual_9">
+      <origin xyz="-2.01857355525e-07 0.0281502389116 -0.0665000158435" rpy="-6.32680056934e-06 -9.24778527422e-06 3.1415833932" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__16_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_upper_arm_yaw_link_visual_10">
+      <origin xyz="-2.01857355525e-07 0.0281502389116 -0.0665000158435" rpy="-6.32680056934e-06 -9.24778527422e-06 3.1415833932" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__17_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_upper_arm_yaw_link_visual_11">
+      <origin xyz="-2.01857355525e-07 0.0281502389116 -0.0665000158435" rpy="-6.32680056934e-06 -9.24778527422e-06 3.1415833932" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__18_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_upper_arm_yaw_link_visual_12">
+      <origin xyz="-2.01857355525e-07 0.0281502389116 -0.0665000158435" rpy="-6.32680056934e-06 -9.24778527422e-06 3.1415833932" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__1_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_upper_arm_yaw_link_visual_13">
+      <origin xyz="-2.01857355525e-07 0.0281502389116 -0.0665000158435" rpy="-6.32680056934e-06 -9.24778527422e-06 3.1415833932" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__2_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_upper_arm_yaw_link_visual_14">
+      <origin xyz="-2.01857355525e-07 0.0281502389116 -0.0665000158435" rpy="-6.32680056934e-06 -9.24778527422e-06 3.1415833932" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__3_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_upper_arm_yaw_link_visual_15">
+      <origin xyz="-2.01857355525e-07 0.0281502389116 -0.0665000158435" rpy="-6.32680056934e-06 -9.24778527422e-06 3.1415833932" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__4_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_upper_arm_yaw_link_visual_16">
+      <origin xyz="-2.01857355525e-07 0.0281502389116 -0.0665000158435" rpy="-6.32680056934e-06 -9.24778527422e-06 3.1415833932" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__5_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_upper_arm_yaw_link_visual_17">
+      <origin xyz="-2.01857355525e-07 0.0281502389116 -0.0665000158435" rpy="-6.32680056934e-06 -9.24778527422e-06 3.1415833932" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__6_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_upper_arm_yaw_link_visual_18">
+      <origin xyz="-2.01857355525e-07 0.0281502389116 -0.0665000158435" rpy="-6.32680056934e-06 -9.24778527422e-06 3.1415833932" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__7_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_upper_arm_yaw_link_visual_19">
+      <origin xyz="-2.01857355525e-07 0.0281502389116 -0.0665000158435" rpy="-6.32680056934e-06 -9.24778527422e-06 3.1415833932" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__8_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_upper_arm_yaw_link_visual_20">
+      <origin xyz="-2.01857355525e-07 0.0281502389116 -0.0665000158435" rpy="-6.32680056934e-06 -9.24778527422e-06 3.1415833932" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__9_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision name="left_upper_arm_yaw_link_hull">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/collision/left_upper_arm_yaw_link.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_upper_arm_yaw_joint" type="revolute">
+    <origin xyz="-0.0308501066006 0.012681976195 -0.142330387926" rpy="0 0 0" />
+    <parent link="left_shoulder_roll_link" />
+    <child link="left_upper_arm_yaw_link" />
+    <axis xyz="-5.57458961264e-06 -1.01955801458e-06 -0.999999999984" />
+    <limit lower="-5.326161593041885" upper="2.5893910741911568" effort="27" velocity="3.76991" />
+  </joint>
+  <link name="left_elbow_pitch_link">
+    <inertial>
+      <origin xyz="0.0245377829 0.0335090634 7.60463294e-05" rpy="0 0 0" />
+      <mass value="0.133283" />
+      <inertia ixx="7.99733e-05" ixy="8.10514e-07" ixz="-3.15544e-07" iyy="8.41562e-05" iyz="-2.47984e-07" izz="0.000138549" />
+    </inertial>
+    <visual name="left_elbow_pitch_link_visual_0">
+      <origin xyz="-7.20824569056e-08 -0.00499999999946 1.24613309949e-08" rpy="-1.57079933213 0.592978228159 -1.60959738922e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/bearing_fl6803zz.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_elbow_pitch_link_visual_1">
+      <origin xyz="1.23323183547e-06 0.0665003794787 -5.98870276147e-07" rpy="-1.53567335076 -1.57077701088 -0.0351458637369" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/elbow_to_forearm_yaw_bracket_1.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_elbow_pitch_link_visual_2">
+      <origin xyz="0.0670007161083 0.0382488842251 -1.7531235518e-06" rpy="1.57076902692 0.785394351383 -1.57083484514" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/elbow_to_forearm_yaw_bracket_2.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_elbow_pitch_link_visual_3">
+      <origin xyz="-1.58581405112e-08 -0.00109999999988 2.74149286605e-09" rpy="1.57078921341 -0.977821771835 -1.07180664736e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/elbow_to_forearm_yaw_bracket_3.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision name="left_elbow_pitch_link_hull">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/collision/left_elbow_pitch_link.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_elbow_pitch_joint" type="revolute">
+    <origin xyz="-7.61654826309e-07 -0.0382502808443 -0.066499924266" rpy="0 0 0" />
+    <parent link="left_upper_arm_yaw_link" />
+    <child link="left_elbow_pitch_link" />
+    <axis xyz="-1.44164913811e-05 -0.999999999893 2.49226619837e-06" />
+    <limit lower="-2.9753185320820936" upper="0.029182879377431803" effort="27" velocity="3.76991" />
+  </joint>
+  <link name="left_forearm_yaw_link">
+    <inertial>
+      <origin xyz="0.074887812 -0.00120946042 -0.00012620482" rpy="0 0 0" />
+      <mass value="0.263184" />
+      <inertia ixx="0.000126772" ixy="6.05659e-06" ixz="2.52324e-07" iyy="0.000505694" iyz="2.51932e-09" izz="0.000510505" />
+    </inertial>
+    <visual name="left_forearm_yaw_link_visual_0">
+      <origin xyz="-0.000249999999906 5.4529591953e-09 4.17666237706e-09" rpy="-2.36267108539e-05 -0.785395648338 -1.57080143207" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__10_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_1">
+      <origin xyz="-0.000249999999906 5.4529591953e-09 4.17666237706e-09" rpy="-2.36267108539e-05 -0.785395648338 -1.57080143207" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__11_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_2">
+      <origin xyz="-0.000249999999906 5.4529591953e-09 4.17666237706e-09" rpy="-2.36267108539e-05 -0.785395648338 -1.57080143207" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__12_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_3">
+      <origin xyz="-0.000249999999906 5.4529591953e-09 4.17666237706e-09" rpy="-2.36267108539e-05 -0.785395648338 -1.57080143207" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__13_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_4">
+      <origin xyz="-0.000249999999906 5.4529591953e-09 4.17666237706e-09" rpy="-2.36267108539e-05 -0.785395648338 -1.57080143207" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__14_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_5">
+      <origin xyz="-0.000249999999906 5.4529591953e-09 4.17666237706e-09" rpy="-2.36267108539e-05 -0.785395648338 -1.57080143207" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__15_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_6">
+      <origin xyz="-0.000249999999906 5.4529591953e-09 4.17666237706e-09" rpy="-2.36267108539e-05 -0.785395648338 -1.57080143207" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__16_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_7">
+      <origin xyz="-0.000249999999906 5.4529591953e-09 4.17666237706e-09" rpy="-2.36267108539e-05 -0.785395648338 -1.57080143207" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__17_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_8">
+      <origin xyz="-0.000249999999906 5.4529591953e-09 4.17666237706e-09" rpy="-2.36267108539e-05 -0.785395648338 -1.57080143207" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__18_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_9">
+      <origin xyz="-0.000249999999906 5.4529591953e-09 4.17666237706e-09" rpy="-2.36267108539e-05 -0.785395648338 -1.57080143207" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__1_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_10">
+      <origin xyz="-0.000249999999906 5.4529591953e-09 4.17666237706e-09" rpy="-2.36267108539e-05 -0.785395648338 -1.57080143207" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__2_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_11">
+      <origin xyz="-0.000249999999906 5.45295911203e-09 4.17666237706e-09" rpy="-2.36267108539e-05 -0.785395648338 -1.57080143207" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__3_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_12">
+      <origin xyz="-0.000249999999906 5.4529591953e-09 4.17666237706e-09" rpy="-2.36267108539e-05 -0.785395648338 -1.57080143207" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__4_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_13">
+      <origin xyz="-0.000249999999906 5.4529591953e-09 4.17666237706e-09" rpy="-2.36267108539e-05 -0.785395648338 -1.57080143207" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__5_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_14">
+      <origin xyz="-0.000249999999906 5.4529591953e-09 4.17666237706e-09" rpy="-2.36267108539e-05 -0.785395648338 -1.57080143207" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__6_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_15">
+      <origin xyz="-0.000249999999906 5.4529591953e-09 4.17666237706e-09" rpy="-2.36267108539e-05 -0.785395648338 -1.57080143207" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__7_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_16">
+      <origin xyz="-0.000249999999906 5.4529591953e-09 4.17666237706e-09" rpy="-2.36267108539e-05 -0.785395648338 -1.57080143207" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__8_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_17">
+      <origin xyz="-0.000249999999906 5.4529591953e-09 4.17666237706e-09" rpy="-2.36267108539e-05 -0.785395648338 -1.57080143207" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__9_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_18">
+      <origin xyz="0.122750890753 0.0224969636248 -2.39681317302e-06" rpy="0.101979352163 1.57077692198 -3.039645057" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__10_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_19">
+      <origin xyz="0.122750890753 0.0224969636248 -2.39681317302e-06" rpy="0.101979352163 1.57077692198 -3.039645057" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__1_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_20">
+      <origin xyz="0.122750890753 0.0224969636248 -2.39681317304e-06" rpy="0.101979352163 1.57077692198 -3.039645057" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__1_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_21">
+      <origin xyz="0.122750890753 0.0224969636248 -2.39681317302e-06" rpy="0.101979352163 1.57077692198 -3.039645057" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__1_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_22">
+      <origin xyz="0.122750890753 0.0224969636248 -2.39681317304e-06" rpy="0.101979352163 1.57077692198 -3.039645057" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__2_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_23">
+      <origin xyz="0.122750890753 0.0224969636248 -2.39681317302e-06" rpy="0.101979352163 1.57077692198 -3.039645057" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__3_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_24">
+      <origin xyz="0.122750890753 0.0224969636248 -2.39681317302e-06" rpy="0.101979352163 1.57077692198 -3.039645057" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__4_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_25">
+      <origin xyz="0.122750890753 0.0224969636248 -2.39681317302e-06" rpy="0.101979352163 1.57077692198 -3.039645057" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__5_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_26">
+      <origin xyz="0.122750890753 0.0224969636248 -2.39681317302e-06" rpy="0.101979352163 1.57077692198 -3.039645057" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__6_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_27">
+      <origin xyz="0.122750890753 0.0224969636248 -2.39681317302e-06" rpy="0.101979352163 1.57077692198 -3.039645057" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__7_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_28">
+      <origin xyz="0.122750890753 0.0224969636248 -2.39681317302e-06" rpy="0.101979352163 1.57077692198 -3.039645057" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__8_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_29">
+      <origin xyz="0.122750890753 0.0224969636248 -2.39681317302e-06" rpy="0.101979352163 1.57077692198 -3.039645057" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__9_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_30">
+      <origin xyz="0.0562499999788 -1.22691580129e-06 -9.3974903323e-07" rpy="-1.57082362671 -0.785395648338 -1.57080143207" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/forearm_yaw_to_wrist_bracket_1.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_31">
+      <origin xyz="0.122749445874 -0.0230030857016 -2.30692958886e-06" rpy="-1.46882064779 1.57077692197 -3.03964505695" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/forearm_yaw_to_wrist_bracket_2.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_forearm_yaw_link_visual_32">
+      <origin xyz="0.0562508749264 0.0219992278097 -1.11211042597e-06" rpy="1.67277935222 1.570776922 -3.03964505693" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/forearm_yaw_to_wrist_bracket_3.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision name="left_forearm_yaw_link_hull">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/collision/left_forearm_yaw_link.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_forearm_yaw_joint" type="revolute">
+    <origin xyz="0.0670007161083 0.0382488842251 -1.7531235518e-06" rpy="0 0 0" />
+    <parent link="left_elbow_pitch_link" />
+    <child link="left_forearm_yaw_link" />
+    <axis xyz="0.999999999623 -2.18118364689e-05 -1.67066494791e-05" />
+    <limit lower="-6.839856565194171" upper="1.8707560845349818" effort="27" velocity="3.76991" />
+  </joint>
+  <link name="left_wrist_pitch_link">
+    <inertial>
+      <origin xyz="0.0503426354 -0.0148685759 -1.43590034e-05" rpy="0 0 0" />
+      <mass value="0.141803" />
+      <inertia ixx="6.14013e-05" ixy="2.25523e-05" ixz="7.64385e-08" iyy="0.000131133" iyz="-2.48133e-08" izz="0.000140375" />
+    </inertial>
+    <visual name="left_wrist_pitch_link_visual_0">
+      <origin xyz="0.0949993801576 -0.0205033234842 -1.79338206724e-06" rpy="1.67277935219 1.57077692199 -3.03964505697" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__10_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_wrist_pitch_link_visual_1">
+      <origin xyz="0.0949993801576 -0.0205033234842 -1.79338206724e-06" rpy="1.67277935219 1.57077692199 -3.03964505697" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__1_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_wrist_pitch_link_visual_2">
+      <origin xyz="0.0949993801576 -0.0205033234842 -1.79338206724e-06" rpy="1.67277935219 1.57077692199 -3.03964505697" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__1_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_wrist_pitch_link_visual_3">
+      <origin xyz="0.0949993801576 -0.0205033234842 -1.79338206724e-06" rpy="1.67277935219 1.57077692199 -3.03964505697" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__1_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_wrist_pitch_link_visual_4">
+      <origin xyz="0.0949993801576 -0.0205033234842 -1.79338206727e-06" rpy="1.67277935219 1.57077692199 -3.03964505697" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__2_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_wrist_pitch_link_visual_5">
+      <origin xyz="0.0949993801576 -0.0205033234842 -1.79338206724e-06" rpy="1.67277935219 1.57077692199 -3.03964505697" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__3_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_wrist_pitch_link_visual_6">
+      <origin xyz="0.0949993801576 -0.0205033234842 -1.79338206724e-06" rpy="1.67277935219 1.57077692199 -3.03964505697" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__4_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_wrist_pitch_link_visual_7">
+      <origin xyz="0.0949993801576 -0.0205033234842 -1.79338206724e-06" rpy="1.67277935219 1.57077692199 -3.03964505697" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__5_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_wrist_pitch_link_visual_8">
+      <origin xyz="0.0949993801576 -0.0205033234842 -1.79338206724e-06" rpy="1.67277935219 1.57077692199 -3.03964505697" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__6_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_wrist_pitch_link_visual_9">
+      <origin xyz="0.0949993801576 -0.0205033234842 -1.79338206724e-06" rpy="1.67277935219 1.57077692199 -3.03964505697" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__7_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_wrist_pitch_link_visual_10">
+      <origin xyz="0.0949993801576 -0.0205033234842 -1.79338206724e-06" rpy="1.67277935219 1.57077692199 -3.03964505697" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__8_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_wrist_pitch_link_visual_11">
+      <origin xyz="0.0949993801576 -0.0205033234842 -1.79338206724e-06" rpy="1.67277935219 1.57077692199 -3.03964505697" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__9_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_wrist_pitch_link_visual_12">
+      <origin xyz="0 0 0" rpy="1.67277935221 1.570776922 -3.03964505694" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/J8_A_v2_1__Body1.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.960784_0.960784_0.964706_0.000000_0.000000">
+        <color rgba="0.960784 0.960784 0.964706 1" />
+      </material>
+    </visual>
+    <visual name="left_wrist_pitch_link_visual_13">
+      <origin xyz="0.0494993801946 -0.0205017114741 -9.15050863914e-07" rpy="0.101979352133 1.570776922 -3.03964505703" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/J8_B_v3_1__Body1.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.960784_0.960784_0.964706_0.000000_0.000000">
+        <color rgba="0.960784 0.960784 0.964706 1" />
+      </material>
+    </visual>
+    <collision name="left_wrist_pitch_link_hull">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/collision/left_wrist_pitch_link.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_wrist_pitch_joint" type="revolute">
+    <origin xyz="0.122750906631 0.0229969636246 -2.39780090366e-06" rpy="0 0 0" />
+    <parent link="left_forearm_yaw_link" />
+    <child link="left_wrist_pitch_link" />
+    <axis xyz="-3.54287553479e-05 -0.99999999937 1.97553215478e-06" />
+    <limit lower="-2.4172198544670795" upper="2.1517127769512463" effort="7" velocity="12.5664" />
+  </joint>
+  <link name="left_wrist_roll_link">
+    <inertial>
+      <origin xyz="0.03316878 -0.000204373814 0.00592901049" rpy="0 0 0" />
+      <mass value="0.2007" />
+      <inertia ixx="0.000192576" ixy="1.36881e-07" ixz="-1.37606e-05" iyy="0.000167157" iyz="8.96265e-07" izz="0.000142079" />
+    </inertial>
+    <visual name="left_wrist_roll_link_visual_0">
+      <origin xyz="0.0474495462757 -0.0154904916329 0.0104309779129" rpy="1.56308078992e-05 8.30226965021e-06 1.57076457134" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/bottom_plate_feetech__Cut_Extrude3.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_wrist_roll_link_visual_1">
+      <origin xyz="0.0474501811053 -0.00049290741951 0.0205758533981" rpy="1.56308078981e-05 8.30226965554e-06 1.57076457134" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/BRACKET_CAMERA.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_wrist_roll_link_visual_2">
+      <origin xyz="0 0 0" rpy="-8.30232705141e-06 1.56307773891e-05 -3.54287862342e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/motor_mountfeetech__CBORE_for_M2_5_Cross_Recess_Pan_Head_Screw5.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_wrist_roll_link_visual_3">
+      <origin xyz="0.0474495900427 -0.015490468388 0.0132309779125" rpy="1.56308079094e-05 8.30226964865e-06 1.57076457134" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/top_plateFEETECHchopstick__NONE.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_wrist_roll_link_visual_4">
+      <origin xyz="0.0474501711053 -0.000492907419192 0.0205758533982" rpy="1.5630807883e-05 8.30226964954e-06 1.57076457134" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/USB_CAMERA__USB_CAMERA_ELP_USBFHD01M_L180.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_wrist_roll_link_visual_5">
+      <origin xyz="0.0219493977075 -0.0152421242937 0.00283133679397" rpy="1.57080830221 -1.56308383996e-05 3.14156457121" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/XG_ZIJI_16_2_step__NONE.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_wrist_roll_link_visual_6">
+      <origin xyz="0.0219504097952 0.0142578756889 0.00283116717655" rpy="1.57080830221 -1.56308384116e-05 3.14156457121" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/XG_ZIJI_16_2_step__NONE.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision name="left_wrist_roll_link_hull">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/collision/left_wrist_roll_link.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_wrist_roll_joint" type="revolute">
+    <origin xyz="0.0954993801572 -0.0205033411986 -1.80303405847e-06" rpy="1.9558250301681541 -1.1333487157678104e-05 -6.3221744572748383e-05" />
+    <parent link="left_wrist_pitch_link" />
+    <child link="left_wrist_roll_link" />
+    <axis xyz="-0.99999999925 3.54287862224e-05 1.56307773885e-05" />
+    <limit lower="-2.9900507061526307" upper="3.240774723467126" effort="7" velocity="12.5664" />
+  </joint>
+  <link name="right_shoulder_pitch_link">
+    <inertial>
+      <origin xyz="-0.0041531613 -0.0508768346 0.0136880991" rpy="0 0 0" />
+      <mass value="0.346981" />
+      <inertia ixx="0.000475075" ixy="-1.26705e-05" ixz="4.5477e-06" iyy="0.000332523" iyz="1.80447e-05" izz="0.00039372" />
+    </inertial>
+    <visual name="right_shoulder_pitch_link_visual_0">
+      <origin xyz="-0.0458506508062 -0.0582447514207 0.015606998148" rpy="2.8797911706 -7.61062721066e-06 -1.09253397607e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/bearing_rb2008uucc0p5.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_pitch_link_visual_1">
+      <origin xyz="0.0308494906264 -0.0582453824147 0.0156071366652" rpy="-3.1415857941 -0.261801482987 -1.57080929142" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/J8009P_2EC_RAU_5005______20240809_stp__NONE.stl" scale="1 1 1" />
+      </geometry>
+    </visual>
+    <visual name="right_shoulder_pitch_link_visual_2">
+      <origin xyz="-0.0196506508083 -0.0582450549674 0.0156071329721" rpy="1.5708005327 -0.261805156189 -1.57080929143" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/left_shoulder_pitch_to_roll_bearing_bracket.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_pitch_link_visual_3">
+      <origin xyz="-0.0418506508067 -0.0582448131171 0.0156070182011" rpy="1.57080151694 -0.261801482953 -1.5708130942" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/shoulder_pitch_to_roll_bearing_retainer.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_pitch_link_visual_4">
+      <origin xyz="-0.0196506508083 -0.0582450549674 0.0156071329721" rpy="1.5708005327 -0.261805156189 -1.57080929143" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/shoulder_pitch_to_roll_bracket_2.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_pitch_link_visual_5">
+      <origin xyz="0.0251500804588 -2.44805457128e-07 3.08599229504e-09" rpy="-1.57080821791 -1.30899117058 1.57079567277" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/shoulder_pitch_to_roll_bracket_3.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_pitch_link_visual_6">
+      <origin xyz="0 0 0" rpy="-1.68518964338e-06 1.30899117059 -1.57080723328" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/shoulder_pitch_to_roll_link.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision name="right_shoulder_pitch_link_hull">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/collision/right_shoulder_pitch_link.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_shoulder_pitch_joint" type="revolute">
+    <origin xyz="0 0 0" rpy="0 -0 0" />
+    <parent link="right_shoulder_mount_link" />
+    <child link="right_shoulder_pitch_link" />
+    <axis xyz="-8.84965060308e-06 -0.96592433326 0.258824616948" />
+    <limit lower="-2.8450446326390484" upper="3.191424429694056" effort="40" velocity="10.472" />
+  </joint>
+  <link name="right_shoulder_roll_link">
+    <inertial>
+      <origin xyz="0.0369849927 -0.00494852269 -0.0616458885" rpy="0 0 0" />
+      <mass value="0.362339" />
+      <inertia ixx="0.000752401" ixy="2.79918e-06" ixz="-1.7308e-07" iyy="0.000837907" iyz="-5.02818e-05" izz="0.000252393" />
+    </inertial>
+    <visual name="right_shoulder_roll_link_visual_0">
+      <origin xyz="0.0383506212677 -0.0126829996789 -0.142330155356" rpy="1.57079649745 -7.66688731257e-06 -1.909728283e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__10_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_roll_link_visual_1">
+      <origin xyz="0.0383506212677 -0.0126829996789 -0.142330155356" rpy="1.57079649745 -7.66688731257e-06 -1.909728283e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__11_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_roll_link_visual_2">
+      <origin xyz="0.0383506212677 -0.0126829996789 -0.142330155356" rpy="1.57079649745 -7.66688731257e-06 -1.909728283e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__12_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_roll_link_visual_3">
+      <origin xyz="0.0383506212677 -0.0126829996789 -0.142330155356" rpy="1.57079649745 -7.66688731257e-06 -1.909728283e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__13_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_roll_link_visual_4">
+      <origin xyz="0.0383506212677 -0.0126829996789 -0.142330155356" rpy="1.57079649745 -7.66688731257e-06 -1.909728283e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__14_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_roll_link_visual_5">
+      <origin xyz="0.0383506212677 -0.0126829996789 -0.142330155356" rpy="1.57079649745 -7.66688731257e-06 -1.909728283e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__15_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_roll_link_visual_6">
+      <origin xyz="0.0383506212677 -0.0126829996789 -0.142330155356" rpy="1.57079649745 -7.66688731257e-06 -1.909728283e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__16_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_roll_link_visual_7">
+      <origin xyz="0.0383506212677 -0.0126829996789 -0.142330155356" rpy="1.57079649745 -7.66688731257e-06 -1.909728283e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__17_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_roll_link_visual_8">
+      <origin xyz="0.0383506212677 -0.0126829996789 -0.142330155356" rpy="1.57079649745 -7.66688731257e-06 -1.909728283e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__18_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_roll_link_visual_9">
+      <origin xyz="0.0383506212677 -0.0126829996789 -0.142330155356" rpy="1.57079649745 -7.66688731257e-06 -1.909728283e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__1_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_roll_link_visual_10">
+      <origin xyz="0.0383506212677 -0.0126829996789 -0.142330155356" rpy="1.57079649745 -7.66688731257e-06 -1.909728283e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__2_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_roll_link_visual_11">
+      <origin xyz="0.0383506212677 -0.0126829996789 -0.142330155356" rpy="1.57079649745 -7.66688731257e-06 -1.909728283e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__3_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_roll_link_visual_12">
+      <origin xyz="0.0383506212677 -0.0126829996789 -0.142330155356" rpy="1.57079649745 -7.66688731257e-06 -1.909728283e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__4_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_roll_link_visual_13">
+      <origin xyz="0.0383506212677 -0.0126829996789 -0.142330155356" rpy="1.57079649745 -7.66688731257e-06 -1.909728283e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__5_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_roll_link_visual_14">
+      <origin xyz="0.0383506212677 -0.0126829996789 -0.142330155356" rpy="1.57079649745 -7.66688731257e-06 -1.909728283e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__6_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_roll_link_visual_15">
+      <origin xyz="0.0383506212677 -0.0126829996789 -0.142330155356" rpy="1.57079649745 -7.66688731257e-06 -1.909728283e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__7_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_roll_link_visual_16">
+      <origin xyz="0.0383506212677 -0.0126829996789 -0.142330155356" rpy="1.57079649745 -7.66688731257e-06 -1.909728283e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__8_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_roll_link_visual_17">
+      <origin xyz="0.0383506212677 -0.0126829996789 -0.142330155356" rpy="1.57079649745 -7.66688731257e-06 -1.909728283e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__9_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_roll_link_visual_18">
+      <origin xyz="0.0383501730486 -0.0126830018633 -0.0828301553581" rpy="1.57079880973 5.01329751956e-06 3.1415735563" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/left_shoulder_roll_to_bicep_yaw_motor_bracket.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_roll_link_visual_19">
+      <origin xyz="0.069199999987 -1.28534639665e-06 3.6781198598e-07" rpy="1.57079131349 2.48291951732e-06 1.57077355629" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/shoulder_roll_to_bicep_yaw_bracket_2.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_roll_link_visual_20">
+      <origin xyz="0.00249999999967 -3.85602107744e-08 1.25332210166e-08" rpy="1.57080134008 -2.48295634675e-06 -1.57081175089" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/shoulder_roll_to_bicep_yaw_bracket_3.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision name="right_shoulder_roll_link_hull">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/collision/right_shoulder_roll_link.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_shoulder_roll_joint" type="revolute">
+    <origin xyz="-0.0383506508068 -0.0582448333608 0.0156070552277" rpy="0 0 0" />
+    <parent link="right_shoulder_pitch_link" />
+    <child link="right_shoulder_roll_link" />
+    <axis xyz="0.999999999868 -1.54240843137e-05 5.013288399e-06" />
+    <limit lower="-1.2320382707659423" upper="0.3327142662047766" effort="40" velocity="10.472" />
+  </joint>
+  <link name="right_upper_arm_yaw_link">
+    <inertial>
+      <origin xyz="-2.00915752e-05 0.00358249176 -0.0473872638" rpy="0 0 0" />
+      <mass value="0.181364" />
+      <inertia ixx="0.000184161" ixy="1.33754e-07" ixz="-2.77796e-07" iyy="0.000149066" iyz="5.26637e-07" izz="0.000105525" />
+    </inertial>
+    <visual name="right_upper_arm_yaw_link_visual_0">
+      <origin xyz="0 0 0" rpy="3.14158396709 -3.84385696495e-06 1.57077722955" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/bicep_yaw_to_elbow_bracket_1.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_upper_arm_yaw_link_visual_1">
+      <origin xyz="1.11715946211e-06 0.028250468646 -0.0664998914068" rpy="-1.5707888097 -8.68648850161e-06 -2.27704881075e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/bicep_yaw_to_elbow_bracket_2.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_upper_arm_yaw_link_visual_2">
+      <origin xyz="-5.04166828592e-07 -0.0263999706094 -1.01477764858e-07" rpy="1.59043943525 1.57078763864 0.0196240111729" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/bicep_yaw_to_elbow_bracket_3.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_upper_arm_yaw_link_visual_3">
+      <origin xyz="1.31893866396e-07 -0.0281500511036 -0.0665000953447" rpy="-3.50255324143e-06 -1.23597077262e-05 -1.90972836322e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__10_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_upper_arm_yaw_link_visual_4">
+      <origin xyz="1.31893866396e-07 -0.0281500511036 -0.0665000953447" rpy="-3.50255324143e-06 -1.23597077262e-05 -1.90972836322e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__11_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_upper_arm_yaw_link_visual_5">
+      <origin xyz="1.31893866396e-07 -0.0281500511036 -0.0665000953447" rpy="-3.50255324143e-06 -1.23597077262e-05 -1.90972836322e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__12_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_upper_arm_yaw_link_visual_6">
+      <origin xyz="1.31893866396e-07 -0.0281500511036 -0.0665000953447" rpy="-3.50255324143e-06 -1.23597077262e-05 -1.90972836322e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__13_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_upper_arm_yaw_link_visual_7">
+      <origin xyz="1.31893866396e-07 -0.0281500511036 -0.0665000953447" rpy="-3.50255324143e-06 -1.23597077262e-05 -1.90972836322e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__14_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_upper_arm_yaw_link_visual_8">
+      <origin xyz="1.31893866396e-07 -0.0281500511036 -0.0665000953447" rpy="-3.50255324143e-06 -1.23597077262e-05 -1.90972836322e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__15_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_upper_arm_yaw_link_visual_9">
+      <origin xyz="1.31893866396e-07 -0.0281500511036 -0.0665000953447" rpy="-3.50255324143e-06 -1.23597077262e-05 -1.90972836322e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__16_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_upper_arm_yaw_link_visual_10">
+      <origin xyz="1.31893866396e-07 -0.0281500511036 -0.0665000953447" rpy="-3.50255324143e-06 -1.23597077262e-05 -1.90972836322e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__17_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_upper_arm_yaw_link_visual_11">
+      <origin xyz="1.31893866396e-07 -0.0281500511036 -0.0665000953447" rpy="-3.50255324143e-06 -1.23597077262e-05 -1.90972836322e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__18_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_upper_arm_yaw_link_visual_12">
+      <origin xyz="1.31893866396e-07 -0.0281500511036 -0.0665000953447" rpy="-3.50255324143e-06 -1.23597077262e-05 -1.90972836322e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__1_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_upper_arm_yaw_link_visual_13">
+      <origin xyz="1.31893866396e-07 -0.0281500511036 -0.0665000953447" rpy="-3.50255324143e-06 -1.23597077262e-05 -1.90972836322e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__2_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_upper_arm_yaw_link_visual_14">
+      <origin xyz="1.31893866396e-07 -0.0281500511036 -0.0665000953447" rpy="-3.50255324143e-06 -1.23597077262e-05 -1.90972836322e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__3_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_upper_arm_yaw_link_visual_15">
+      <origin xyz="1.31893866396e-07 -0.0281500511036 -0.0665000953447" rpy="-3.50255324143e-06 -1.23597077262e-05 -1.90972836322e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__4_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_upper_arm_yaw_link_visual_16">
+      <origin xyz="1.31893866396e-07 -0.0281500511036 -0.0665000953447" rpy="-3.50255324143e-06 -1.23597077262e-05 -1.90972836322e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__5_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_upper_arm_yaw_link_visual_17">
+      <origin xyz="1.31893866396e-07 -0.0281500511036 -0.0665000953447" rpy="-3.50255324143e-06 -1.23597077262e-05 -1.90972836322e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__6_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_upper_arm_yaw_link_visual_18">
+      <origin xyz="1.31893866396e-07 -0.0281500511036 -0.0665000953447" rpy="-3.50255324143e-06 -1.23597077262e-05 -1.90972836322e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__7_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_upper_arm_yaw_link_visual_19">
+      <origin xyz="1.31893866396e-07 -0.0281500511036 -0.0665000953447" rpy="-3.50255324143e-06 -1.23597077262e-05 -1.90972836322e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__8_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_upper_arm_yaw_link_visual_20">
+      <origin xyz="1.31893866396e-07 -0.0281500511036 -0.0665000953447" rpy="-3.50255324143e-06 -1.23597077262e-05 -1.90972836322e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__9_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision name="right_upper_arm_yaw_link_hull">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/collision/right_upper_arm_yaw_link.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_upper_arm_yaw_joint" type="revolute">
+    <origin xyz="0.038350619351 -0.0126829997215 -0.142080155356" rpy="0 0 0" />
+    <parent link="right_shoulder_roll_link" />
+    <child link="right_upper_arm_yaw_link" />
+    <axis xyz="8.68657602835e-06 3.84369107583e-06 -0.999999999955" />
+    <limit lower="-2.339208056763562" upper="2.8416113527122917" effort="27" velocity="3.76991" />
+  </joint>
+  <link name="right_elbow_pitch_link">
+    <inertial>
+      <origin xyz="0.0245380158 0.0329901799 -7.65550919e-05" rpy="0 0 0" />
+      <mass value="0.133283" />
+      <inertia ixx="7.99732e-05" ixy="-8.1021e-07" ixz="3.16075e-07" iyy="8.41563e-05" iyz="-2.48465e-07" izz="0.000138549" />
+    </inertial>
+    <visual name="right_elbow_pitch_link_visual_0">
+      <origin xyz="1.86253995645e-06 0.0715003859916 4.4095871371e-08" rpy="1.57087220069 -1.47673597641 -0.000101310565198" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/bearing_fl6803zz.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_elbow_pitch_link_visual_1">
+      <origin xyz="0 0 0" rpy="1.58460621915 1.57078396591 0.0137871218729" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/elbow_to_forearm_yaw_bracket_1.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_elbow_pitch_link_visual_2">
+      <origin xyz="0.0670007347994 0.0282484415299 8.38403026115e-07" rpy="-1.57081372655 -0.785398497445 1.57078326244" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/elbow_to_forearm_yaw_bracket_2.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_elbow_pitch_link_visual_3">
+      <origin xyz="1.76202889705e-06 0.067600385993 1.63036677214e-08" rpy="-1.57078402055 0.977834023299 -1.82084942142e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/elbow_to_forearm_yaw_bracket_3.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision name="right_elbow_pitch_link_hull">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/collision/right_elbow_pitch_link.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_elbow_pitch_joint" type="revolute">
+    <origin xyz="1.36668198127e-07 -0.0279000511036 -0.0665000962203" rpy="0 0 0" />
+    <parent link="right_upper_arm_yaw_link" />
+    <child link="right_elbow_pitch_link" />
+    <axis xyz="2.27704866241e-05 0.999999999741 1.70697261854e-07" />
+    <limit lower="-0.029182879377431803" upper="2.966544594491493" effort="27" velocity="3.76991" />
+  </joint>
+  <link name="right_forearm_yaw_link">
+    <inertial>
+      <origin xyz="0.0747944127 0.00123720981 3.10345576e-05" rpy="0 0 0" />
+      <mass value="0.262855" />
+      <inertia ixx="0.000126469" ixy="-6.00027e-06" ixz="-2.62544e-07" iyy="0.000505441" iyz="2.29035e-08" izz="0.000509994" />
+    </inertial>
+    <visual name="right_forearm_yaw_link_visual_0">
+      <origin xyz="-0.000349999999893 7.96967328243e-09 -3.39714331665e-09" rpy="1.37266143273e-05 -0.785404156051 -1.57082880353" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__10_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_1">
+      <origin xyz="-0.000349999999893 7.96967328243e-09 -3.39714331665e-09" rpy="1.37266143273e-05 -0.785404156051 -1.57082880353" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__11_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_2">
+      <origin xyz="-0.000349999999893 7.96967328243e-09 -3.39714331665e-09" rpy="1.37266143273e-05 -0.785404156051 -1.57082880353" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__12_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_3">
+      <origin xyz="-0.000349999999893 7.96967328243e-09 -3.39714331665e-09" rpy="1.37266143273e-05 -0.785404156051 -1.57082880353" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__13_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_4">
+      <origin xyz="-0.000349999999893 7.96967328243e-09 -3.39714331665e-09" rpy="1.37266143273e-05 -0.785404156051 -1.57082880353" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__14_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_5">
+      <origin xyz="-0.000349999999893 7.96967328243e-09 -3.39714331665e-09" rpy="1.37266143273e-05 -0.785404156051 -1.57082880353" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__15_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_6">
+      <origin xyz="-0.000349999999893 7.96967328243e-09 -3.39714331665e-09" rpy="1.37266143273e-05 -0.785404156051 -1.57082880353" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__16_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_7">
+      <origin xyz="-0.000349999999893 7.96967328243e-09 -3.39714331665e-09" rpy="1.37266143273e-05 -0.785404156051 -1.57082880353" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__17_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_8">
+      <origin xyz="-0.000349999999893 7.96967328243e-09 -3.39714331665e-09" rpy="1.37266143273e-05 -0.785404156051 -1.57082880353" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__18_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_9">
+      <origin xyz="-0.000349999999893 7.96967328243e-09 -3.39714331665e-09" rpy="1.37266143273e-05 -0.785404156051 -1.57082880353" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__1_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_10">
+      <origin xyz="-0.000349999999893 7.96967328243e-09 -3.39714331665e-09" rpy="1.37266143273e-05 -0.785404156051 -1.57082880353" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__2_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_11">
+      <origin xyz="-0.000349999999893 7.96967331018e-09 -3.39714337216e-09" rpy="1.37266143273e-05 -0.785404156051 -1.57082880353" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__3_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_12">
+      <origin xyz="-0.000349999999893 7.96967328243e-09 -3.39714331665e-09" rpy="1.37266143273e-05 -0.785404156051 -1.57082880353" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__4_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_13">
+      <origin xyz="-0.000349999999893 7.96967328243e-09 -3.39714331665e-09" rpy="1.37266143273e-05 -0.785404156051 -1.57082880353" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__5_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_14">
+      <origin xyz="-0.000349999999893 7.96967328243e-09 -3.39714331665e-09" rpy="1.37266143273e-05 -0.785404156051 -1.57082880353" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__6_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_15">
+      <origin xyz="-0.000349999999893 7.96967328243e-09 -3.39714331665e-09" rpy="1.37266143273e-05 -0.785404156051 -1.57082880353" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__7_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_16">
+      <origin xyz="-0.000349999999893 7.96967328243e-09 -3.39714331665e-09" rpy="1.37266143273e-05 -0.785404156051 -1.57082880353" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__8_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_17">
+      <origin xyz="-0.000349999999893 7.96967328243e-09 -3.39714331665e-09" rpy="1.37266143273e-05 -0.785404156051 -1.57082880353" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/dm_4340P_20250407_1_stp__dm_4340P_20250407_1_stp_1__9_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_18">
+      <origin xyz="0.12264972857 -0.0225029040683 1.53727500821e-06" rpy="-2.27940850899 -1.57078252015 2.27938861113" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__10_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_19">
+      <origin xyz="0.12264972857 -0.0225029040683 1.53727500821e-06" rpy="-2.27940850899 -1.57078252015 2.27938861113" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__1_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_20">
+      <origin xyz="0.12264972857 -0.0225029040683 1.53727500821e-06" rpy="-2.27940850899 -1.57078252015 2.27938861113" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__1_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_21">
+      <origin xyz="0.12264972857 -0.0225029040683 1.53727500823e-06" rpy="-2.27940850899 -1.57078252015 2.27938861113" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__1_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_22">
+      <origin xyz="0.12264972857 -0.0225029040683 1.53727500823e-06" rpy="-2.27940850899 -1.57078252015 2.27938861113" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__2_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_23">
+      <origin xyz="0.12264972857 -0.0225029040683 1.53727500821e-06" rpy="-2.27940850899 -1.57078252015 2.27938861113" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__3_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_24">
+      <origin xyz="0.12264972857 -0.0225029040683 1.53727500821e-06" rpy="-2.27940850899 -1.57078252015 2.27938861113" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__4_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_25">
+      <origin xyz="0.12264972857 -0.0225029040683 1.53727500821e-06" rpy="-2.27940850899 -1.57078252015 2.27938861113" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__5_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_26">
+      <origin xyz="0.12264972857 -0.0225029040683 1.53727500821e-06" rpy="-2.27940850899 -1.57078252015 2.27938861113" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__6_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_27">
+      <origin xyz="0.12264972857 -0.0225029040683 1.53727500821e-06" rpy="-2.27940850899 -1.57078252015 2.27938861113" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__7_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_28">
+      <origin xyz="0.12264972857 -0.0225029040683 1.53727500821e-06" rpy="-2.27940850899 -1.57078252015 2.27938861113" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__8_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_29">
+      <origin xyz="0.12264972857 -0.0225029040683 1.53727500821e-06" rpy="-2.27940850899 -1.57078252015 2.27938861113" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__9_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_30">
+      <origin xyz="0.0561499999828 -1.27856330395e-06 5.44998857432e-07" rpy="1.57078361976 0.785404156011 1.57076009729" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/forearm_yaw_to_wrist_bracket_1.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_31">
+      <origin xyz="0.122650633926 0.0229971452694 1.03030200146e-06" rpy="2.43297679837 -1.57078252015 2.27938861096" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/forearm_yaw_to_wrist_bracket_2.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_forearm_yaw_link_visual_32">
+      <origin xyz="0.056149738532 -0.0220017333021 9.3452621297e-07" rpy="-0.708608508614 -1.57078252015 2.27938861075" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/forearm_yaw_to_wrist_bracket_3.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision name="right_forearm_yaw_link_hull">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/collision/right_forearm_yaw_link.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_forearm_yaw_joint" type="revolute">
+    <origin xyz="0.0670007347994 0.0282484415299 8.38403026115e-07" rpy="0 0 0" />
+    <parent link="right_elbow_pitch_link" />
+    <child link="right_forearm_yaw_link" />
+    <axis xyz="0.999999999694 -2.27704951713e-05 9.70612390663e-06" />
+    <limit lower="-6.080338750286106" upper="1.3553826199740602" effort="27" velocity="3.76991" />
+  </joint>
+  <link name="right_wrist_pitch_link">
+    <inertial>
+      <origin xyz="0.0503433978 0.0148659783 1.37014376e-05" rpy="0 0 0" />
+      <mass value="0.141803" />
+      <inertia ixx="6.13989e-05" ixy="-2.25486e-05" ixz="-7.54371e-08" iyy="0.000131135" iyz="-2.45128e-08" izz="0.000140375" />
+    </inertial>
+    <visual name="right_wrist_pitch_link_visual_0">
+      <origin xyz="0.0950004391122 0.020498416415 6.3868156433e-07" rpy="-0.708608506271 -1.57078252014 2.27938860841" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__10_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_wrist_pitch_link_visual_1">
+      <origin xyz="0.0950004391122 0.020498416415 6.3868156433e-07" rpy="-0.708608506271 -1.57078252014 2.27938860841" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__1_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_wrist_pitch_link_visual_2">
+      <origin xyz="0.0950004391122 0.020498416415 6.3868156433e-07" rpy="-0.708608506271 -1.57078252014 2.27938860841" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__1_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_wrist_pitch_link_visual_3">
+      <origin xyz="0.0950004391122 0.020498416415 6.3868156433e-07" rpy="-0.708608506271 -1.57078252014 2.27938860841" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__1_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_wrist_pitch_link_visual_4">
+      <origin xyz="0.0950004391122 0.020498416415 6.3868156433e-07" rpy="-0.708608506271 -1.57078252014 2.27938860841" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__2_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_wrist_pitch_link_visual_5">
+      <origin xyz="0.0950004391122 0.020498416415 6.3868156433e-07" rpy="-0.708608506271 -1.57078252014 2.27938860841" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__3_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_wrist_pitch_link_visual_6">
+      <origin xyz="0.0950004391122 0.020498416415 6.3868156433e-07" rpy="-0.708608506271 -1.57078252014 2.27938860841" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__4_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_wrist_pitch_link_visual_7">
+      <origin xyz="0.0950004391122 0.020498416415 6.3868156433e-07" rpy="-0.708608506271 -1.57078252014 2.27938860841" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__5_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_wrist_pitch_link_visual_8">
+      <origin xyz="0.0950004391122 0.020498416415 6.3868156433e-07" rpy="-0.708608506271 -1.57078252014 2.27938860841" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__6_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_wrist_pitch_link_visual_9">
+      <origin xyz="0.0950004391122 0.020498416415 6.3868156433e-07" rpy="-0.708608506271 -1.57078252014 2.27938860841" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__7_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_wrist_pitch_link_visual_10">
+      <origin xyz="0.0950004391122 0.020498416415 6.3868156433e-07" rpy="-0.708608506271 -1.57078252014 2.27938860841" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__8_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_wrist_pitch_link_visual_11">
+      <origin xyz="0.0950004391122 0.020498416415 6.3868156433e-07" rpy="-0.708608506271 -1.57078252014 2.27938860841" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/DM_J4310_2EC_V1_1__3d_20240822_1__DM_J4310_2EC_V1_1__3d_20240822_1_stp_1__9_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_wrist_pitch_link_visual_12">
+      <origin xyz="0 0 0" rpy="-0.708608506304 -1.57078252016 2.27938860844" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/J8_A_v2_1__Body1.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.960784_0.960784_0.964706_0.000000_0.000000">
+        <color rgba="0.960784 0.960784 0.964706 1" />
+      </material>
+    </visual>
+    <visual name="right_wrist_pitch_link_visual_13">
+      <origin xyz="0.04950043912 0.0204991546345 2.29861413764e-07" rpy="-2.27940850647 -1.57078252016 2.2793886086" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/J8_B_v3_1__Body1.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.960784_0.960784_0.964706_0.000000_0.000000">
+        <color rgba="0.960784 0.960784 0.964706 1" />
+      </material>
+    </visual>
+    <collision name="right_wrist_pitch_link_hull">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/collision/right_wrist_pitch_link.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_wrist_pitch_joint" type="revolute">
+    <origin xyz="0.122649718621 -0.0230029040681 1.54251646414e-06" rpy="0 0 0" />
+    <parent link="right_forearm_yaw_link" />
+    <child link="right_wrist_pitch_link" />
+    <axis xyz="1.62246979482e-05 0.999999999813 -1.04829448668e-05" />
+    <limit lower="-2.134546464393073" upper="2.430189936003663" effort="7" velocity="12.5664" />
+  </joint>
+  <link name="right_wrist_roll_link">
+    <inertial>
+      <origin xyz="0.033168761 -0.000203742952 0.0059296986" rpy="0 0 0" />
+      <mass value="0.2007" />
+      <inertia ixx="0.000192576" ixy="1.37288e-07" ixz="-1.37599e-05" iyy="0.000167157" iyz="8.96092e-07" izz="0.000142079" />
+    </inertial>
+    <visual name="right_wrist_roll_link_visual_0">
+      <origin xyz="0.0474497336849 -0.0154896732274 0.0104319466637" rpy="-1.63864804944e-06 9.46332955776e-06 1.57078010209" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/bottom_plate_feetech__Cut_Extrude3.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_wrist_roll_link_visual_1">
+      <origin xyz="0.0474499603924 -0.00049207722429 0.020576804737" rpy="-1.63864804943e-06 9.46332955798e-06 1.57078010209" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/BRACKET_CAMERA.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_wrist_roll_link_visual_2">
+      <origin xyz="0 0 0" rpy="-9.46332955786e-06 -5.311853152e-06 -1.62246422652e-05" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/motor_mountfeetech__CBORE_for_M2_5_Cross_Recess_Pan_Head_Screw5.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_wrist_roll_link_visual_3">
+      <origin xyz="0.0474497290971 -0.01548964673 0.0132319466636" rpy="-1.63864804943e-06 9.46332955798e-06 1.57078010209" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/top_plateFEETECHchopstick__NONE.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_wrist_roll_link_visual_4">
+      <origin xyz="0.0474499503924 -0.000492077224128 0.020576804737" rpy="-1.63864804936e-06 9.46332955776e-06 1.57078010209" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/USB_CAMERA__USB_CAMERA_ELP_USBFHD01M_L180.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_wrist_roll_link_visual_5">
+      <origin xyz="0.0219502664371 0.0142582892401 0.00283166101725" rpy="1.57080946334 1.63861328906e-06 3.1415801021" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/XG_ZIJI_16_2_step__NONE.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_wrist_roll_link_visual_6">
+      <origin xyz="0.0219497125077 -0.0152417107544 0.00283186488465" rpy="1.57080946334 1.6386132895e-06 3.1415801021" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/XG_ZIJI_16_2_step__NONE.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision name="right_wrist_roll_link_hull">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/collision/right_wrist_roll_link.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_wrist_roll_joint" type="revolute">
+    <origin xyz="0.0955004391121 0.0204984083027 6.43174093429e-07" rpy="-2.4769206806923427 5.1446056232703814e-07 -3.2271725147782299e-05" />
+    <parent link="right_wrist_pitch_link" />
+    <child link="right_wrist_roll_link" />
+    <axis xyz="-0.999999999854 1.62246422642e-05 -5.31185315207e-06" />
+    <limit lower="-3.120896818916802" upper="3.1099286107029545" effort="7" velocity="12.5664" />
+  </joint>
+  <link name="left_shoulder_mount_link">
+    <inertial>
+      <origin xyz="-0.000628789833 -0.0497815248 -0.062419037" rpy="0 0 0" />
+      <mass value="1.03173" />
+      <inertia ixx="0.00563277" ixy="2.23063e-05" ixz="5.08909e-05" iyy="0.00608816" iyz="-0.000567696" izz="0.00143541" />
+    </inertial>
+    <visual name="left_shoulder_mount_link_visual_0">
+      <origin xyz="0 0 0" rpy="-1.57081308 1.30900365 1.5707702" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/J8009P_2EC_RAU_5005______20240809_stp__NONE.stl" scale="1 1 1" />
+      </geometry>
+    </visual>
+    <visual name="left_shoulder_mount_link_visual_1">
+      <origin xyz="-1.777516e-07 -0.00936973149 -0.00251064629" rpy="-1.27075108 -0.504038608 -0.148336069" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/j8009p_mechanical_stop.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_mount_link_visual_2">
+      <origin xyz="-4.285565e-07 -0.0487792132 -0.0130701068" rpy="-3.14158213 -1.30900365 -1.57081357" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/Shoulder_Holder_R2__Save_Bodies4_1_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="left_shoulder_mount_link_visual_3">
+      <origin xyz="1.0827115e-06 -0.0477481358 -0.0130701825" rpy="-3.14158699 -1.30899352 -1.57081107" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/Shoulder_Holder_R2__Save_Bodies4_2_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision name="left_shoulder_mount_link_hull">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/collision/left_shoulder_mount_link.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_shoulder_mount_joint" type="fixed">
+    <origin xyz="-0.0589988844331 0.230971850041 0.0130697889087" rpy="0 0 0" />
+    <parent link="chest_link" />
+    <child link="left_shoulder_mount_link" />
+  </joint>
+  <link name="right_shoulder_mount_link">
+    <inertial>
+      <origin xyz="-0.000613096284 0.0501149343 -0.0624473561" rpy="0 0 0" />
+      <mass value="1.03393" />
+      <inertia ixx="0.00564703" ixy="-2.19806e-05" ixz="5.15771e-05" iyy="0.00609536" iyz="0.000588709" izz="0.0014457" />
+    </inertial>
+    <visual name="right_shoulder_mount_link_visual_0">
+      <origin xyz="0 0 0" rpy="-1.57079831 -1.30899382 1.57078542" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/J8009P_2EC_RAU_5005______20240809_stp__NONE.stl" scale="1 1 1" />
+      </geometry>
+    </visual>
+    <visual name="right_shoulder_mount_link_visual_1">
+      <origin xyz="1.21474e-07 0.00936965241 -0.00251062208" rpy="-1.68515016e-06 1.30899648 -1.57080723" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/j8009p_mechanical_stop.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_mount_link_visual_2">
+      <origin xyz="6.324023e-07 0.0487790538 -0.0130704709" rpy="3.14158699 -1.30899382 1.57078542" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/Shoulder_Holder_R2__Save_Bodies4_1_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <visual name="right_shoulder_mount_link_visual_3">
+      <origin xyz="3.454985e-07 0.048779491 -0.0130703735" rpy="3.14158699 -1.30899382 1.57078542" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/Shoulder_Holder_R2__Save_Bodies4_2_.stl" scale="1 1 1" />
+      </geometry>
+      <material name="0.792157_0.819608_0.933333_0.000000_0.000000">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision name="right_shoulder_mount_link_hull">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/sentient_static_upper_body/meshes/collision/right_shoulder_mount_link.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_shoulder_mount_joint" type="fixed">
+    <origin xyz="-0.0590006584727 -0.0487779814531 0.0130703755106" rpy="0 0 0" />
+    <parent link="chest_link" />
+    <child link="right_shoulder_mount_link" />
+  </joint>
+  <joint name="draft_origin_to_base" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="draft_origin" />
+    <child link="base_link" />
+  </joint>
+  <link name="left_gripper_joint_mount" />
+  <link name="left_gripper_link">
+    <inertial>
+      <origin xyz="-0.11400456131826 7.30809328589541E-05 -8.098254686284E-08" rpy="0 0 0" />
+      <mass value="0.181800159145243" />
+      <inertia ixx="0.000232385828322385" ixy="-2.77584025941111E-07" ixz="-6.04874349510246E-10" iyy="5.85085867377427E-05" iyz="-1.15493362444215E-08" izz="0.000205213535851537" />
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/b601_dm/meshes/gripper_link.STL" />
+      </geometry>
+      <material name="">
+        <color rgba="0.627450980392157 0.627450980392157 0.627450980392157 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/b601_dm/meshes/gripper_link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_gripper_joint" type="fixed">
+    <parent link="left_gripper_joint_mount" />
+    <child link="left_gripper_link" />
+    <axis xyz="0 0 0" />
+  </joint>
+  <link name="left_gripper_left">
+    <inertial>
+      <origin xyz="0.00937154605945142 -0.0183514409006279 -0.00213050813223617" rpy="0 0 0" />
+      <mass value="0.0423278952416158" />
+      <inertia ixx="9.68819007445228E-06" ixy="-1.14547785891207E-06" ixz="1.82410432419993E-08" iyy="9.7195653452821E-06" iyz="1.20737618180169E-07" izz="1.13638462227589E-05" />
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/b601_dm/meshes/gripper_left.STL" />
+      </geometry>
+      <material name="">
+        <color rgba="0.627450980392157 0.627450980392157 0.627450980392157 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/b601_dm/meshes/gripper_left.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_gripper_joint1" type="prismatic">
+    <origin xyz="-0.042091 2.7531E-05 -1.3031E-05" rpy="0 0 -1.5708" />
+    <parent link="left_gripper_link" />
+    <child link="left_gripper_left" />
+    <axis xyz="1 0 0" />
+    <limit lower="0" upper="0.05" effort="100" velocity="15" />
+  </joint>
+  <link name="left_gripper_right">
+    <inertial>
+      <origin xyz="0.00937154599936671 0.0183514410059713 0.00213050822993754" rpy="0 0 0" />
+      <mass value="0.0423278949561274" />
+      <inertia ixx="9.68819002375832E-06" ixy="1.14547786360874E-06" ixz="-1.82410118281856E-08" iyy="9.7195652747221E-06" iyz="1.20737613592695E-07" izz="1.13638461944347E-05" />
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/b601_dm/meshes/gripper_right.STL" />
+      </geometry>
+      <material name="">
+        <color rgba="0.627450980392157 0.627450980392157 0.627450980392157 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/b601_dm/meshes/gripper_right.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_gripper_joint2" type="prismatic">
+    <origin xyz="-0.042091 -2.7531E-05 1.3031E-05" rpy="0 0 1.5708" />
+    <parent link="left_gripper_link" />
+    <child link="left_gripper_right" />
+    <axis xyz="1 0 0" />
+    <limit lower="0" upper="0.05" effort="100" velocity="15" />
+    <mimic joint="left_gripper_joint1" multiplier="1.0" />
+  </joint>
+  <joint name="left_wrist_roll_link_to_left" type="fixed">
+    <origin xyz="0.15971 0 0" rpy="0 0 0" />
+    <parent link="left_wrist_roll_link" />
+    <child link="left_gripper_joint_mount" />
+  </joint>
+  <link name="left_wrist_camera_bottom_screw_frame" />
+  <link name="left_wrist_camera_camera_link">
+    <collision>
+      <origin xyz="-0.0078 -0.009 0" rpy="0 0 0" />
+      <geometry>
+        <box size="0.023 0.042 0.042" />
+      </geometry>
+    </collision>
+    <inertial>
+      <mass value="0.072" />
+      <origin xyz="0 0 0" />
+      <inertia ixx="0.003881243" ixy="0.0" ixz="0.0" iyy="0.000498940" iyz="0.0" izz="0.003879257" />
+    </inertial>
+    <visual>
+      <origin xyz="-0.0078 -0.009 0" rpy="0 0 0" />
+      <geometry>
+        <box size="0.023 0.042 0.042" />
+      </geometry>
+      <material name="left_wrist_camera_d405_enclosure">
+        <color rgba="0.18 0.20 0.23 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="left_wrist_camera_camera_link_joint" type="fixed">
+    <origin xyz="0.01085 0.009 0.021" rpy="0 0 0" />
+    <parent link="left_wrist_camera_bottom_screw_frame" />
+    <child link="left_wrist_camera_camera_link" />
+  </joint>
+  <link name="left_wrist_camera_depth_frame" />
+  <joint name="left_wrist_camera_depth_frame_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="left_wrist_camera_camera_link" />
+    <child link="left_wrist_camera_depth_frame" />
+  </joint>
+  <link name="left_wrist_camera_depth_optical_frame" data-frame-convention="camera_optical" />
+  <joint name="left_wrist_camera_depth_optical_frame_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="-1.5707963267948966 0 -1.5707963267948966" />
+    <parent link="left_wrist_camera_depth_frame" />
+    <child link="left_wrist_camera_depth_optical_frame" />
+  </joint>
+  <link name="left_wrist_camera_infra1_frame" />
+  <joint name="left_wrist_camera_infra1_frame_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="left_wrist_camera_camera_link" />
+    <child link="left_wrist_camera_infra1_frame" />
+  </joint>
+  <link name="left_wrist_camera_infra1_optical_frame" data-frame-convention="camera_optical" />
+  <joint name="left_wrist_camera_infra1_optical_frame_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="-1.5707963267948966 0 -1.5707963267948966" />
+    <parent link="left_wrist_camera_infra1_frame" />
+    <child link="left_wrist_camera_infra1_optical_frame" />
+  </joint>
+  <link name="left_wrist_camera_infra2_frame" />
+  <joint name="left_wrist_camera_infra2_frame_joint" type="fixed">
+    <origin xyz="0 -0.018 0" rpy="0 0 0" />
+    <parent link="left_wrist_camera_camera_link" />
+    <child link="left_wrist_camera_infra2_frame" />
+  </joint>
+  <link name="left_wrist_camera_infra2_optical_frame" data-frame-convention="camera_optical" />
+  <joint name="left_wrist_camera_infra2_optical_frame_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="-1.5707963267948966 0 -1.5707963267948966" />
+    <parent link="left_wrist_camera_infra2_frame" />
+    <child link="left_wrist_camera_infra2_optical_frame" />
+  </joint>
+  <link name="left_wrist_camera_color_frame" />
+  <joint name="left_wrist_camera_color_frame_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="left_wrist_camera_camera_link" />
+    <child link="left_wrist_camera_color_frame" />
+  </joint>
+  <link name="left_wrist_camera_color_optical_frame" data-frame-convention="camera_optical" />
+  <joint name="left_wrist_camera_color_optical_frame_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="-1.5707963267948966 0 -1.5707963267948966" />
+    <parent link="left_wrist_camera_color_frame" />
+    <child link="left_wrist_camera_color_optical_frame" />
+  </joint>
+  <joint name="left_wrist_roll_link_to_left_wrist_camera" type="fixed">
+    <origin xyz="0.05 0 0.075" rpy="0 0 0" />
+    <parent link="left_wrist_roll_link" />
+    <child link="left_wrist_camera_bottom_screw_frame" />
+  </joint>
+  <link name="right_gripper_joint_mount" />
+  <link name="right_gripper_link">
+    <inertial>
+      <origin xyz="-0.11400456131826 7.30809328589541E-05 -8.098254686284E-08" rpy="0 0 0" />
+      <mass value="0.181800159145243" />
+      <inertia ixx="0.000232385828322385" ixy="-2.77584025941111E-07" ixz="-6.04874349510246E-10" iyy="5.85085867377427E-05" iyz="-1.15493362444215E-08" izz="0.000205213535851537" />
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/b601_dm/meshes/gripper_link.STL" />
+      </geometry>
+      <material name="">
+        <color rgba="0.627450980392157 0.627450980392157 0.627450980392157 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/b601_dm/meshes/gripper_link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_gripper_joint" type="fixed">
+    <parent link="right_gripper_joint_mount" />
+    <child link="right_gripper_link" />
+    <axis xyz="0 0 0" />
+  </joint>
+  <link name="right_gripper_left">
+    <inertial>
+      <origin xyz="0.00937154605945142 -0.0183514409006279 -0.00213050813223617" rpy="0 0 0" />
+      <mass value="0.0423278952416158" />
+      <inertia ixx="9.68819007445228E-06" ixy="-1.14547785891207E-06" ixz="1.82410432419993E-08" iyy="9.7195653452821E-06" iyz="1.20737618180169E-07" izz="1.13638462227589E-05" />
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/b601_dm/meshes/gripper_left.STL" />
+      </geometry>
+      <material name="">
+        <color rgba="0.627450980392157 0.627450980392157 0.627450980392157 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/b601_dm/meshes/gripper_left.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_gripper_joint1" type="prismatic">
+    <origin xyz="-0.042091 2.7531E-05 -1.3031E-05" rpy="0 0 -1.5708" />
+    <parent link="right_gripper_link" />
+    <child link="right_gripper_left" />
+    <axis xyz="1 0 0" />
+    <limit lower="0" upper="0.05" effort="100" velocity="15" />
+  </joint>
+  <link name="right_gripper_right">
+    <inertial>
+      <origin xyz="0.00937154599936671 0.0183514410059713 0.00213050822993754" rpy="0 0 0" />
+      <mass value="0.0423278949561274" />
+      <inertia ixx="9.68819002375832E-06" ixy="1.14547786360874E-06" ixz="-1.82410118281856E-08" iyy="9.7195652747221E-06" iyz="1.20737613592695E-07" izz="1.13638461944347E-05" />
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/b601_dm/meshes/gripper_right.STL" />
+      </geometry>
+      <material name="">
+        <color rgba="0.627450980392157 0.627450980392157 0.627450980392157 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://sx-embodiments/b601_dm/meshes/gripper_right.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_gripper_joint2" type="prismatic">
+    <origin xyz="-0.042091 -2.7531E-05 1.3031E-05" rpy="0 0 1.5708" />
+    <parent link="right_gripper_link" />
+    <child link="right_gripper_right" />
+    <axis xyz="1 0 0" />
+    <limit lower="0" upper="0.05" effort="100" velocity="15" />
+    <mimic joint="right_gripper_joint1" multiplier="1.0" />
+  </joint>
+  <joint name="right_wrist_roll_link_to_right" type="fixed">
+    <origin xyz="0.15971 0 0" rpy="0 0 0" />
+    <parent link="right_wrist_roll_link" />
+    <child link="right_gripper_joint_mount" />
+  </joint>
+  <link name="right_wrist_camera_bottom_screw_frame" />
+  <link name="right_wrist_camera_camera_link">
+    <collision>
+      <origin xyz="-0.0078 -0.009 0" rpy="0 0 0" />
+      <geometry>
+        <box size="0.023 0.042 0.042" />
+      </geometry>
+    </collision>
+    <inertial>
+      <mass value="0.072" />
+      <origin xyz="0 0 0" />
+      <inertia ixx="0.003881243" ixy="0.0" ixz="0.0" iyy="0.000498940" iyz="0.0" izz="0.003879257" />
+    </inertial>
+    <visual>
+      <origin xyz="-0.0078 -0.009 0" rpy="0 0 0" />
+      <geometry>
+        <box size="0.023 0.042 0.042" />
+      </geometry>
+      <material name="right_wrist_camera_d405_enclosure">
+        <color rgba="0.18 0.20 0.23 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="right_wrist_camera_camera_link_joint" type="fixed">
+    <origin xyz="0.01085 0.009 0.021" rpy="0 0 0" />
+    <parent link="right_wrist_camera_bottom_screw_frame" />
+    <child link="right_wrist_camera_camera_link" />
+  </joint>
+  <link name="right_wrist_camera_depth_frame" />
+  <joint name="right_wrist_camera_depth_frame_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="right_wrist_camera_camera_link" />
+    <child link="right_wrist_camera_depth_frame" />
+  </joint>
+  <link name="right_wrist_camera_depth_optical_frame" data-frame-convention="camera_optical" />
+  <joint name="right_wrist_camera_depth_optical_frame_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="-1.5707963267948966 0 -1.5707963267948966" />
+    <parent link="right_wrist_camera_depth_frame" />
+    <child link="right_wrist_camera_depth_optical_frame" />
+  </joint>
+  <link name="right_wrist_camera_infra1_frame" />
+  <joint name="right_wrist_camera_infra1_frame_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="right_wrist_camera_camera_link" />
+    <child link="right_wrist_camera_infra1_frame" />
+  </joint>
+  <link name="right_wrist_camera_infra1_optical_frame" data-frame-convention="camera_optical" />
+  <joint name="right_wrist_camera_infra1_optical_frame_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="-1.5707963267948966 0 -1.5707963267948966" />
+    <parent link="right_wrist_camera_infra1_frame" />
+    <child link="right_wrist_camera_infra1_optical_frame" />
+  </joint>
+  <link name="right_wrist_camera_infra2_frame" />
+  <joint name="right_wrist_camera_infra2_frame_joint" type="fixed">
+    <origin xyz="0 -0.018 0" rpy="0 0 0" />
+    <parent link="right_wrist_camera_camera_link" />
+    <child link="right_wrist_camera_infra2_frame" />
+  </joint>
+  <link name="right_wrist_camera_infra2_optical_frame" data-frame-convention="camera_optical" />
+  <joint name="right_wrist_camera_infra2_optical_frame_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="-1.5707963267948966 0 -1.5707963267948966" />
+    <parent link="right_wrist_camera_infra2_frame" />
+    <child link="right_wrist_camera_infra2_optical_frame" />
+  </joint>
+  <link name="right_wrist_camera_color_frame" />
+  <joint name="right_wrist_camera_color_frame_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="right_wrist_camera_camera_link" />
+    <child link="right_wrist_camera_color_frame" />
+  </joint>
+  <link name="right_wrist_camera_color_optical_frame" data-frame-convention="camera_optical" />
+  <joint name="right_wrist_camera_color_optical_frame_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="-1.5707963267948966 0 -1.5707963267948966" />
+    <parent link="right_wrist_camera_color_frame" />
+    <child link="right_wrist_camera_color_optical_frame" />
+  </joint>
+  <joint name="right_wrist_roll_link_to_right_wrist_camera" type="fixed">
+    <origin xyz="0.05 0 0.075" rpy="0 0 0" />
+    <parent link="right_wrist_roll_link" />
+    <child link="right_wrist_camera_bottom_screw_frame" />
+  </joint>
+  <link name="left_gripper_tcp" />
+  <joint name="left_gripper_link_to_left_gripper_tcp" type="fixed">
+    <origin xyz="-0.08860901 0 0" rpy="0 0 0" />
+    <parent link="left_gripper_link" />
+    <child link="left_gripper_tcp" />
+  </joint>
+  <link name="right_gripper_tcp" />
+  <joint name="right_gripper_link_to_right_gripper_tcp" type="fixed">
+    <origin xyz="-0.08860901 0 0" rpy="0 0 0" />
+    <parent link="right_gripper_link" />
+    <child link="right_gripper_tcp" />
+  </joint>
+  <link name="external_overhead_d435_optical" data-frame-convention="camera_optical" />
+  <joint name="external_overhead_d435_optical_anchor" type="fixed">
+    <parent link="draft_origin" />
+    <child link="external_overhead_d435_optical" />
+    <origin xyz="0 0 0" rpy="0 0 0" />
+  </joint>
+</robot>

@@ -385,6 +385,9 @@ pub enum CompliantCommand {
         torque: f64,
         damping: f64,
     },
+    /// Hand guidance with independently bounded support. Apply `Feedforward::torque`
+    /// while guiding, but retain only `Feedforward::gravity` when braking.
+    Guided { damping: f64 },
     /// Torque disabled, with fresh encoders still observed. Only supported grippers
     /// may use this; it must never silently release a gravity-supported arm.
     Released,
@@ -437,6 +440,8 @@ pub fn check_compliant<E>(
             || !ff.gravity.is_finite()
             || matches!(compliant[index], Some(CompliantCommand::Torque { torque, damping })
                 if !torque.is_finite() || !damping.is_finite() || damping <= 0.0)
+            || matches!(compliant[index], Some(CompliantCommand::Guided { damping })
+                if !damping.is_finite() || damping <= 0.0 || ff.velocity != 0.0)
         {
             return Err(CompliantError::Invalid { axis: index });
         }

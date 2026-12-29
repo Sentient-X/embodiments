@@ -70,7 +70,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use sx_damiao_can::b601;
-use sx_damiao_can::body::DamiaoBody;
+use sx_damiao_can::body::{BIMANUAL_ARM_D405, DamiaoBody, bimanual_arm_d405_axes};
 use sx_damiao_can::chain::{
     DAMIAO_CAN, DamiaoAxis, DamiaoChain, DamiaoChainError, MotorFeedback, MotorState,
 };
@@ -1006,6 +1006,9 @@ impl Opener {
             Self::B601(_) => vec![b601::b601_gripper(drive)?],
             Self::Buses(_) => {
                 let bus = self.configured(drive, port)?;
+                if bus.body == BIMANUAL_ARM_D405 {
+                    return Ok(bimanual_arm_d405_axes(bus.bindings)?);
+                }
                 let mut motors = DamiaoBody::named(&bus.body)
                     .ok_or_else(|| unopened(port, DAMIAO_CAN))?
                     .axes_of(bus.bindings.clone())?;
@@ -2770,6 +2773,44 @@ mod registry_is_the_one_source {
                 .expect("setups");
             assert_eq!(setups, body.setups().expect("constant's setups"));
         }
+    }
+
+    #[test]
+    fn bimanual_arm_uses_the_registered_bus_and_resolves_both_disabled_jaws() {
+        use sx_damiao_can::sim::Sim;
+        let drive = nominal(&registered(BIMANUAL_ARM_D405).to_string());
+        let opener = Opener::of(&drive).unwrap();
+        let mut motors = opener.damiao(&drive, "can").unwrap();
+        assert_eq!(motors.len(), 17);
+        assert_eq!(motors.remove(0).axis.joint, "torso_joint");
+        let jaws = &motors[14..];
+        assert_eq!([jaws[0].master_id, jaws[1].master_id], [0x17, 0x28]);
+        let bus = Sim::for_axes(&motors);
+        for (motor, opening) in jaws.iter().zip([0.025, 0.030]) {
+            let axis = &motor.axis;
+            let mut state = bus.state();
+            let sim = state.motors.get_mut(&axis.binding.bus_id).unwrap();
+            sim.stops = None;
+            let period = std::f64::consts::TAU / axis.binding.reduction;
+            let offset = if axis.binding.bus_id == 7 {
+                period
+            } else {
+                0.0
+            };
+            sim.q = axis.actuator_from_joint(opening - offset);
+        }
+        let mut chain = DamiaoChain::open(bus.clone(), motors).unwrap();
+        let readings = chain.read_positions();
+        for (reading, opening) in readings[14..].iter().zip([0.025, 0.030]) {
+            assert!(
+                matches!(reading, AxisReading::Fresh { position, .. } if (position-opening).abs() < 0.00001)
+            );
+        }
+        let targets = chain.last_observed().unwrap().to_vec();
+        chain.command(&targets).unwrap();
+        bus.state().motors.get_mut(&7).unwrap().q = chain.axes()[14].actuator_from_joint(0.090);
+        chain.read_positions();
+        assert!(chain.command(&targets).is_err());
     }
 
     #[test]

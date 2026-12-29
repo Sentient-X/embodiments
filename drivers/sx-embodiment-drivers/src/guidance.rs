@@ -6,6 +6,7 @@
 //! Damping and slew limits are settings for the guidance controller, not terms added here.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -55,9 +56,169 @@ pub struct JointSettings {
     pub torque_limit: Option<f64>,
     /// Positive target-joint N·m/s. The guidance controller applies the slew bound.
     pub torque_slew_rate: f64,
+    /// Terms used only during hand guidance, in the reference model's coordinates.
+    #[serde(default)]
+    pub hand_feel: Option<HandFeel>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandFeel {
+    spring: Option<PostureSpring>,
+    #[serde(default)]
+    friction: Vec<FrictionAssist>,
+    #[serde(default)]
+    bias: f64,
+    #[serde(default)]
+    settle_stiffness: f64,
+    permitted_position: Option<[f64; 2]>,
+    /// The motor velocity quantization bin, when the reference supplements feedback
+    /// with the higher-resolution position encoder during slow jaw motion.
+    encoder_velocity_bin: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PostureSpring {
+    zone: [f64; 2],
+    stiffness: f64,
+    limit: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FrictionAssist {
+    magnitude: f64,
+    deadband: f64,
+    ramp: f64,
+}
+
+/// The reference elbow's quiet-position hold during Teach. Reset on entry into Teach.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HandFeelState {
+    quiet_since: Option<Instant>,
+    anchor: Option<f64>,
+    previous_position: Option<(f64, Instant)>,
+    position_velocity: f64,
+    last_sample: Option<Instant>,
+}
+
+fn nonnegative(value: f64) -> bool {
+    value.is_finite() && value >= 0.0
+}
+
+fn interval([lower, upper]: [f64; 2]) -> bool {
+    lower.is_finite() && upper.is_finite() && lower <= upper
+}
+
+impl HandFeel {
+    fn valid(&self) -> bool {
+        self.bias.is_finite()
+            && nonnegative(self.settle_stiffness)
+            && self.permitted_position.is_none_or(interval)
+            && self
+                .encoder_velocity_bin
+                .is_none_or(|bin| bin.is_finite() && bin > 0.0)
+            && self.spring.as_ref().is_none_or(|spring| {
+                interval(spring.zone)
+                    && nonnegative(spring.stiffness)
+                    && spring.limit.is_finite()
+                    && spring.limit > 0.0
+            })
+            && self.friction.iter().all(|friction| {
+                nonnegative(friction.magnitude)
+                    && nonnegative(friction.deadband)
+                    && friction.ramp.is_finite()
+                    && friction.ramp > 0.0
+            })
+    }
+
+    fn torque(
+        &self,
+        position: f64,
+        velocity: f64,
+        received: Instant,
+        state: &mut HandFeelState,
+    ) -> f64 {
+        let mut torque = self.bias;
+        if let Some(spring) = &self.spring {
+            let [lower, upper] = spring.zone;
+            let error = position.clamp(lower, upper) - position;
+            torque += (spring.stiffness * error).clamp(-spring.limit, spring.limit);
+        }
+        for term in &self.friction {
+            let speed = (velocity.abs() - term.deadband).max(0.0);
+            torque += (term.magnitude * (speed / term.ramp).tanh()).copysign(velocity);
+        }
+        if self.settle_stiffness > 0.0 {
+            if let Some(anchor) = state.anchor {
+                if (position - anchor).abs() > 0.006 || velocity.abs() > 0.025 {
+                    *state = HandFeelState::default();
+                } else {
+                    torque += (self.settle_stiffness * (anchor - position)).clamp(-1.2, 1.2);
+                }
+            } else if state.last_sample != Some(received) {
+                if velocity.abs() < 0.018 {
+                    let since = *state.quiet_since.get_or_insert(received);
+                    if received.saturating_duration_since(since) >= Duration::from_millis(40) {
+                        // Three successive measurements at the reference's 50 Hz.
+                        state.anchor = Some(position);
+                        state.quiet_since = None;
+                    }
+                } else {
+                    state.quiet_since = None;
+                }
+            }
+        }
+        state.last_sample = Some(received);
+        torque
+    }
+
+    fn velocity(
+        &self,
+        position: f64,
+        received: Instant,
+        measured: f64,
+        state: &mut HandFeelState,
+    ) -> f64 {
+        let Some(bin) = self.encoder_velocity_bin else {
+            return measured;
+        };
+        if let Some((previous, previous_at)) = state.previous_position
+            && previous_at != received
+        {
+            let dt = received
+                .saturating_duration_since(previous_at)
+                .as_secs_f64();
+            let delta = position - previous;
+            state.position_velocity = if dt > 1e-4 && delta.abs() < 0.5 {
+                0.45 * delta / dt + 0.55 * state.position_velocity
+            } else {
+                0.0
+            };
+        }
+        state.previous_position = Some((position, received));
+        if measured.abs() < bin
+            || (measured.abs() < 0.020
+                && state.position_velocity.abs()
+                    > self.friction.first().map_or(0.0, |term| term.deadband)
+                && state.position_velocity * measured >= -0.008)
+        {
+            state.position_velocity
+        } else {
+            measured
+        }
+    }
 }
 
 impl JointSettings {
+    #[must_use]
+    pub fn uses_encoder_assist(&self) -> bool {
+        self.hand_feel
+            .as_ref()
+            .is_some_and(|feel| feel.encoder_velocity_bin.is_some())
+    }
+
     fn valid(&self) -> bool {
         !self.joint.trim().is_empty()
             && self.coordinate_gain.is_finite()
@@ -76,6 +237,61 @@ impl JointSettings {
                 .is_none_or(|limit| limit.is_finite() && limit > 0.0)
             && self.torque_slew_rate.is_finite()
             && self.torque_slew_rate > 0.0
+            && self.hand_feel.as_ref().is_none_or(HandFeel::valid)
+    }
+
+    #[must_use]
+    pub fn bounded_torque(&self, torque: f64) -> f64 {
+        self.torque_limit
+            .map_or(torque, |limit| torque.clamp(-limit, limit))
+    }
+
+    /// Map optional Teach assistance through the same affine coordinate and virtual-work
+    /// transform as gravity. A missed motion sample discards the transient hold anchor.
+    ///
+    /// # Errors
+    /// The reference position is outside its calibrated range, or a term is nonfinite.
+    pub fn teach_assist(
+        &self,
+        position: f64,
+        received_at: Option<Instant>,
+        velocity: Option<f64>,
+        state: &mut HandFeelState,
+    ) -> Result<f64, GuidanceError> {
+        let Some(feel) = &self.hand_feel else {
+            return Ok(0.0);
+        };
+        let source_position = self
+            .coordinate_gain
+            .mul_add(position, self.coordinate_offset);
+        if !source_position.is_finite() {
+            return Err(GuidanceError::NonFinite(self.joint.clone()));
+        }
+        if feel
+            .permitted_position
+            .is_some_and(|[lower, upper]| source_position <= lower || source_position >= upper)
+        {
+            return Err(GuidanceError::Document(format!(
+                "{} is outside its reference hand-guidance range",
+                self.joint
+            )));
+        }
+        let Some((received_at, velocity)) = received_at.zip(velocity) else {
+            *state = HandFeelState::default();
+            return Ok(0.0);
+        };
+        let source_velocity = feel.velocity(
+            source_position,
+            received_at,
+            velocity * self.coordinate_gain,
+            state,
+        );
+        let torque = feel.torque(source_position, source_velocity, received_at, state)
+            * self.coordinate_gain;
+        if !source_velocity.is_finite() || !torque.is_finite() {
+            return Err(GuidanceError::NonFinite(self.joint.clone()));
+        }
+        Ok(torque)
     }
 }
 
@@ -276,6 +492,29 @@ impl GuidanceProfile {
         scratch: &mut GuidanceScratch,
         platform_tau: &mut [f64],
     ) -> Result<(), GuidanceError> {
+        self.gravity_targets(platform_q, scratch, platform_tau, true)
+    }
+
+    /// Compute gravity before the optional profile cap so Teach can cap the sum of its terms.
+    ///
+    /// # Errors
+    /// As for [`Self::gravity_into`].
+    pub fn uncapped_gravity_into(
+        &self,
+        platform_q: &[f64],
+        scratch: &mut GuidanceScratch,
+        platform_tau: &mut [f64],
+    ) -> Result<(), GuidanceError> {
+        self.gravity_targets(platform_q, scratch, platform_tau, false)
+    }
+
+    fn gravity_targets(
+        &self,
+        platform_q: &[f64],
+        scratch: &mut GuidanceScratch,
+        platform_tau: &mut [f64],
+        cap: bool,
+    ) -> Result<(), GuidanceError> {
         let expected = self.settings.len();
         for (field, found) in [
             ("position", platform_q.len()),
@@ -313,8 +552,8 @@ impl GuidanceProfile {
             if !torque.is_finite() {
                 return Err(GuidanceError::NonFinite(setting.joint.clone()));
             }
-            if let Some(limit) = setting.torque_limit {
-                *torque = torque.clamp(-limit, limit);
+            if cap {
+                *torque = setting.bounded_torque(*torque);
             }
         }
         platform_tau.copy_from_slice(&scratch.torque);
@@ -332,6 +571,50 @@ mod tests {
     const SINGLE: &str = "<robot name='guidance'><link name='base'/><link name='pendulum'><inertial><origin xyz='0.2 0 0'/><mass value='2'/><inertia ixx='0.01' ixy='0' ixz='0' iyy='0.01' iyz='0' izz='0.01'/></inertial></link><joint name='elbow' type='revolute'><parent link='base'/><child link='pendulum'/><origin rpy='0 1.5707963267948966 0'/><axis xyz='0 1 0'/><limit lower='-6' upper='6' effort='20' velocity='2'/></joint></robot>";
     fn setting(name: &str) -> Value {
         json!({"joint":name,"coordinate_gain":1.0,"coordinate_offset":0.0,"gravity_scale":1.0,"damping":0.5,"friction_coulomb":0.2,"friction_scale":0.0,"torque_slew_rate":20.0})
+    }
+
+    #[test]
+    fn hand_feel_keeps_fixed_support_separate_from_moving_assist() {
+        let mut document = setting("elbow");
+        document["hand_feel"] = json!({
+            "spring":{"zone":[-1.5,-0.2],"stiffness":2.0,"limit":1.5},
+            "bias":0.20, "settle_stiffness":1.8,
+            "friction":[{"magnitude":0.22,"deadband":0.03,"ramp":0.04},
+                        {"magnitude":0.75,"deadband":0.008,"ramp":0.010}]
+        });
+        let settings: JointSettings = serde_json::from_value(document).unwrap();
+        assert!(settings.valid());
+        let mut state = HandFeelState::default();
+        let start = Instant::now();
+        for ms in [0, 20, 40] {
+            let t = start + Duration::from_millis(ms);
+            assert!(
+                (settings
+                    .teach_assist(-0.8, Some(t), Some(0.0), &mut state)
+                    .unwrap()
+                    - 0.20)
+                    .abs()
+                    < 1e-12
+            );
+        }
+        let t = start + Duration::from_millis(60);
+        let settled = settings
+            .teach_assist(-0.798, Some(t), Some(0.0), &mut state)
+            .unwrap();
+        assert!((settled - (0.20 - 1.8 * 0.002)).abs() < 1e-12);
+        let t = start + Duration::from_millis(80);
+        let moving = settings
+            .teach_assist(-0.798, Some(t), Some(0.04), &mut state)
+            .unwrap();
+        let expected = 0.20 + 0.22 * (0.25_f64).tanh() + 0.75 * (3.2_f64).tanh();
+        assert!((moving - expected).abs() < 1e-12);
+        assert!(
+            settings
+                .teach_assist(-0.8, Some(t), None, &mut state)
+                .unwrap()
+                .abs()
+                < 1e-12
+        );
     }
     fn document(urdf: &str, joints: &[Value]) -> Value {
         json!({"schema":GUIDANCE_SCHEMA,"description_sha256":DESCRIPTION,"drive_sha256":DRIVE,"model_urdf":urdf,"gravity":[0.0,0.0,-9.81],"joints":joints})

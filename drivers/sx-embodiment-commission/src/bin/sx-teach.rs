@@ -41,14 +41,14 @@ const HELP: &str = "sx-teach --drive FILE --commissioning FILE --urdf FILE --dyn
 --check-config checks local files only and never opens hardware.\n\
 Without --move, checks files and observes hardware without enabling motors.\n\
 With --move, requires an attached local terminal. Keys:\n\
-  e engage hold; t teach (grippers free by hand); r start/save recording; h hold (recording continues); SPACE stop\n\
+  e engage hold; t teach; r start/save recording; h hold (recording continues); SPACE stop\n\
   p approach recording start, then p again plays; - close / + open active grippers in hold\n\
   x release torque and exit from hold/fault (arms must be supported).\n\
 Ctrl-C stops, releases torque and exits; support both arms before pressing it.\n\
 Space/q and terminal loss request hold; existing motor-fault safety handling remains in effect.\n\
 --guidance selects independently calibrated Teach gravity/damping; Hold/replay retain their original model and gains.\n\
 --status-file publishes optional local read-only telemetry; keyboard controls remain authoritative.\n\
-Teach releases active grippers for hand guidance; Hold/replay restore powered control.\n\
+Teach releases serial grippers. Selected B601 jaws use calibrated torque guidance.\n\
 --camera-recorder FILE --camera-plan FILE also record video on Linux.\n\
 --capture-context FILE queues completed video takes with task and operator metadata.\n\
 --review-before-upload saves completed video takes for an operator decision.\n\

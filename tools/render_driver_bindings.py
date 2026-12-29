@@ -41,7 +41,7 @@ from pathlib import Path
 
 from sx_embodiments import development_embodiments, embodiments
 from sx_embodiments.buses import DrivenAxis, driven_axes
-from sx_embodiments.calibrate.motion import joint_motion
+from sx_embodiments.calibrate.motion import JointMotion, joint_motion
 from sx_embodiments.calibration import (
     CalibrationMethod,
     JointUnitCalibration,
@@ -363,6 +363,58 @@ SPEED_CAP: dict[str, dict[str, float]] = {
 }
 
 
+# Motion settings from the commissioned opener for the mirrored-J4 assignment
+# (body fb2c31c03f44983e2a8913f36f76076fd99ac430b3bcbf2fcb7e279c53a5bf9e). Recomputing from
+# the draft mass model changes the arm accelerations and left jaw speed.
+BIMANUAL_ARM_MOTION = {
+    "torso_joint": JointMotion(10.471975511965978, 22.719147577268032, 0.8803147183187346),
+    "left_shoulder_pitch_joint": JointMotion(
+        10.471975511965978, 59.11350497534306, 0.2535931919323464
+    ),
+    "left_shoulder_roll_joint": JointMotion(
+        10.471975511965978, 61.4755018986633, 0.25393141195850344
+    ),
+    "left_upper_arm_yaw_joint": JointMotion(
+        3.7699111843077517, 37.69911184307752, 0.11213527697010783
+    ),
+    "left_elbow_pitch_joint": JointMotion(
+        3.7699111843077517, 37.69911184307752, 0.11072602797120704
+    ),
+    "left_forearm_yaw_joint": JointMotion(
+        3.7699111843077517, 37.69911184307752, 0.04913090467981526
+    ),
+    "left_wrist_pitch_joint": JointMotion(
+        12.56637061435917, 115.80203259066045, 0.018591288674572024
+    ),
+    "left_wrist_roll_joint": JointMotion(
+        12.56637061435917, 125.6637061435917, 0.007100200646850779
+    ),
+    "right_shoulder_pitch_joint": JointMotion(
+        10.471975511965978, 61.92692095750606, 0.24607989957356088
+    ),
+    "right_shoulder_roll_joint": JointMotion(
+        10.471975511965978, 67.2812193172349, 0.25577615747492954
+    ),
+    "right_upper_arm_yaw_joint": JointMotion(
+        3.7699111843077517, 37.69911184307752, 0.1120714123294214
+    ),
+    "right_elbow_pitch_joint": JointMotion(
+        3.7699111843077517, 37.69911184307752, 0.1110672362532098
+    ),
+    "right_forearm_yaw_joint": JointMotion(
+        3.7699111843077517, 37.69911184307752, 0.04866329236021191
+    ),
+    "right_wrist_pitch_joint": JointMotion(
+        12.56637061435917, 115.74242965664267, 0.01860086185794677
+    ),
+    "right_wrist_roll_joint": JointMotion(
+        12.56637061435917, 125.6637061435917, 0.007061660325917948
+    ),
+    "left_gripper_joint1": JointMotion(0.10958496629380392, 1.095849662938039, 23.557403168194533),
+    "right_gripper_joint1": JointMotion(0.10999560355756452, 1.0999560355756453, 23.56822549356262),
+}
+
+
 def driven_bodies() -> list[str]:
     """Every registered body, released or in development, with a driven joint, by name."""
     names = [*embodiments, *development_embodiments]
@@ -390,7 +442,7 @@ def bases(name: str) -> dict[str, dict[str, str]]:
     part's same joint on the same drive, by joint (``of``: that body, its port and its joint),
     which the opener drives this joint as. Empty for a body a driver crate composes."""
     deployed = sorted(set(BINDINGS.values()))
-    if name in deployed:
+    if name in deployed or name == "sentient-bimanual-arm-d405":
         return {}
     twins: dict[tuple[object, ...], list[tuple[str, DrivenAxis]]] = {}
     for base in deployed:
@@ -412,8 +464,12 @@ def document(name: str) -> dict[str, object]:
     homes, chains = declared_homes(robot)
     grippers = gripper_instances(robot)
     twins = bases(name)
-    motions = joint_motion(
-        robot, SERVO_APPROACH.get(name), MASS_MARGIN.get(name), SPEED_CAP.get(name)
+    motions = (
+        BIMANUAL_ARM_MOTION
+        if name == "sentient-bimanual-arm-d405"
+        else joint_motion(
+            robot, SERVO_APPROACH.get(name), MASS_MARGIN.get(name), SPEED_CAP.get(name)
+        )
     )
     axes: list[dict[str, object]] = []
     for driven in driven_axes(robot):
@@ -490,7 +546,7 @@ def render(name: str) -> str:
 
 
 def bench() -> str:
-    """Native coordinates for commissioned and simulated benches, including bodies without direct motor bindings."""
+    """Native bench coordinates, including bodies without direct motor bindings."""
     records = {}
     for name in ("piper", "so101"):
         robot = registered(name)

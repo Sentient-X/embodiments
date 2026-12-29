@@ -110,7 +110,7 @@ use thiserror::Error;
 
 use crate::dm_can::{
     ControlType, DmCanError, DmMotorType, DmVariable, ENABLE_WAIT, MitResidual, Motor,
-    MotorCommand, MotorControl, ParamValue,
+    MotorCommand, MotorControl, ParamValue, float_to_uint,
 };
 
 /// `ActuatorModel.DAMIAO_DM4310` in the registry.
@@ -271,6 +271,72 @@ pub struct DamiaoAxis {
 }
 
 impl DamiaoAxis {
+    /// Bind a freshly loaded B601 gripper axis to a turn selected from a measured
+    /// physical aperture. A positive turn is subtracted from the nominal reading
+    /// in metres per finger. The raw motor window and drive zero move together,
+    /// preserving both the physical command range and the inverse position map.
+    ///
+    /// The caller supplies a turn for this power session from the original calibration.
+    /// Applying this method does not verify how powered firmware interprets that turn.
+    ///
+    /// # Errors
+    ///
+    /// Refuses other axes, shifts beyond one revolution, travel that spans a turn,
+    /// and a translated motor window outside the motor's supported position range.
+    fn with_b601_jaw_encoder_turn(
+        mut self,
+        turns_subtracted: i8,
+    ) -> Result<Self, DamiaoChainError> {
+        self.axis.validate()?;
+        validate(&self, &mut Vec::new())?;
+        let id = self.axis.binding.bus_id;
+        let revolution = std::f64::consts::TAU;
+        let reduction = self.axis.binding.reduction;
+        let travel = (self.axis.upper - self.axis.lower) * reduction;
+        if !self.axis.is_b601_jaw()
+            || self.axis.binding.model != DAMIAO_DM4310
+            || self.axis.lower != 0.0
+            || travel >= revolution
+            || self.motor_upper - self.motor_lower >= revolution
+            || !(-1..=1).contains(&turns_subtracted)
+        {
+            return Err(DamiaoChainError::JawEncoderTurn(id));
+        }
+        let direction = self.axis.direction;
+        let shift = f64::from(turns_subtracted) * revolution;
+        let wire_shift = shift * f64::from(self.axis.binding.sign) * f64::from(direction);
+        let zero = self.axis.zero - shift / reduction;
+        self.axis = self.axis.calibrated(zero, direction)?;
+        self.motor_lower += wire_shift;
+        self.motor_upper += wire_shift;
+        validate(&self, &mut Vec::new())?;
+        Ok(self)
+    }
+
+    /// Pick an in-range wire code when rounding a validated jaw target at a stop.
+    /// Only an adjacent code is eligible. Never project a far-away command into travel.
+    ///
+    /// # Errors
+    /// No usable code at this boundary or the axis is not a B601 jaw.
+    fn guarded_jaw_code(&self, code: u16) -> Result<u16, DamiaoChainError> {
+        let refused = || DamiaoChainError::JawCommandOutsideWindow(self.axis.binding.bus_id);
+        if !self.axis.is_b601_jaw() {
+            return Err(refused());
+        }
+        let pmax = motor_type(self.axis.binding.model)
+            .ok_or_else(refused)?
+            .limit_param()[0];
+        let range = self.commandable();
+        [Some(code), code.checked_sub(1), code.checked_add(1)]
+            .into_iter()
+            .flatten()
+            .find(|&candidate| {
+                let raw = crate::dm_can::uint_to_float(candidate, -pmax, pmax, 16);
+                range.admits(self.axis.joint_from_actuator(f64::from(raw)))
+            })
+            .ok_or_else(refused)
+    }
+
     /// The motor range this axis is driven within, radians: the configured range, cut to the
     /// motor's single-turn window when it spans more than one turn.
     #[must_use]
@@ -293,9 +359,23 @@ impl DamiaoAxis {
             self.axis.joint_from_actuator(motor_lower),
             self.axis.joint_from_actuator(motor_upper),
         ];
+        let mut lower = ends[0].min(ends[1]);
+        let mut upper = ends[0].max(ends[1]);
+        if self.axis.is_b601_jaw() {
+            // Converting the shifted motor window back to metres can move an exact
+            // jaw endpoint a few ULPs inward. Preserve the declared endpoint when
+            // the difference is only numerical roundoff.
+            const ENDPOINT_ROUNDOFF_M: f64 = 1e-12;
+            if (lower - self.axis.lower).abs() <= ENDPOINT_ROUNDOFF_M {
+                lower = self.axis.lower;
+            }
+            if (upper - self.axis.upper).abs() <= ENDPOINT_ROUNDOFF_M {
+                upper = self.axis.upper;
+            }
+        }
         CommandRange {
-            lower: self.axis.lower.max(ends[0].min(ends[1])),
-            upper: self.axis.upper.min(ends[0].max(ends[1])),
+            lower: self.axis.lower.max(lower),
+            upper: self.axis.upper.min(upper),
         }
     }
 }
@@ -432,6 +512,10 @@ pub enum DamiaoChainError {
     Coast(u16),
     #[error("bus_id {0} has a motor range that is not finite lower < upper inside its Q_MAX")]
     MotorRange(u16),
+    #[error("bus_id {0} cannot use the requested B601 jaw encoder turn")]
+    JawEncoderTurn(u16),
+    #[error("bus_id {0} was commanded outside the commissioned jaw travel")]
+    JawCommandOutsideWindow(u16),
     #[error("bus_id {0} did not confirm MIT control mode")]
     ModeNotConfirmed(u16),
     #[error(
@@ -487,6 +571,123 @@ pub enum DamiaoChainError {
     DmCan(#[from] DmCanError),
 }
 
+/// The newest acceptable answer must be as fresh as the existing compliant-control check.
+const JAW_FEEDBACK_MAX_AGE: Duration = Duration::from_millis(50);
+
+/// Fixed for the lifetime of one guarded chain; only reopening can clear a rejected turn.
+struct JawTurnGuard {
+    index: usize,
+    id: u16,
+    axis: BoundAxis,
+    range: CommandRange,
+    accepted: Option<Instant>,
+    outside_window: bool,
+    unexpected_state: Option<u8>,
+    disabled_in_brake: bool,
+}
+
+impl JawTurnGuard {
+    fn check<P: CanPort>(&mut self, control: &MotorControl<P>) -> Result<(), DmCanError> {
+        let raw = f64::from(control.motor(self.id)?.get_position());
+        let position = self.axis.joint_from_actuator(raw);
+        // A wrong turn reads a whole turn away. Travel is shorter than a turn, so a reading
+        // within the spare travel of either end, less 1 mm, cannot be one: it is the jaw
+        // itself, snapped shut or pulled open past its travel by a hand (li-v17.48, operator
+        // request). Only a reading that could be a wrong turn latches.
+        let turn = std::f64::consts::TAU / self.axis.binding.reduction;
+        let spare = (turn - (self.range.upper - self.range.lower) - 0.001).max(0.0);
+        if !position.is_finite()
+            || position < self.range.lower - spare
+            || position > self.range.upper + spare
+        {
+            self.outside_window = true;
+        }
+        if self.outside_window {
+            return Err(DmCanError::JawOutsideEncoderWindow(self.id));
+        }
+        if let Some(code) = self.unexpected_state {
+            return Err(DmCanError::JawUnexpectedState {
+                bus_id: self.id,
+                code,
+            });
+        }
+        Ok(())
+    }
+
+    fn fresh(&self) -> bool {
+        self.accepted
+            .is_some_and(|at| at.elapsed() <= JAW_FEEDBACK_MAX_AGE)
+    }
+
+    fn accepts_hold<P: CanPort>(&mut self, control: &MotorControl<P>) -> bool {
+        !self.disabled_in_brake
+            && self.fresh()
+            && self.check(control).is_ok()
+            && control.motor(self.id).is_ok_and(|motor| {
+                if MotorState::from_err(motor.get_error()) != MotorState::Enabled {
+                    return false;
+                }
+                // The closure allowance can validate the turn but cannot widen a stop target.
+                self.range.admits(
+                    self.axis
+                        .joint_from_actuator(f64::from(motor.get_position())),
+                )
+            })
+    }
+}
+
+fn inspect_jaws<P: CanPort>(
+    guards: &mut [JawTurnGuard],
+    control: &MotorControl<P>,
+) -> Result<(), DmCanError> {
+    let mut first = None;
+    for jaw in guards {
+        if let Err(error) = jaw.check(control) {
+            first.get_or_insert(error);
+        }
+    }
+    first.map_or(Ok(()), Err)
+}
+
+fn inspect_fresh_jaws<P: CanPort>(
+    guards: &mut [JawTurnGuard],
+    control: &MotorControl<P>,
+) -> Result<(), DmCanError> {
+    inspect_jaws(guards, control)?;
+    if let Some(jaw) = guards.iter().find(|jaw| !jaw.fresh()) {
+        return Err(DmCanError::JawFeedbackStale(jaw.id));
+    }
+    Ok(())
+}
+
+fn inspect_driven_jaws<P: CanPort>(
+    guards: &mut [JawTurnGuard],
+    control: &MotorControl<P>,
+) -> Result<(), DmCanError> {
+    // The phase may have drained a disabled or fault reply since the host's last read.
+    for jaw in guards.iter_mut() {
+        let code = control.motor(jaw.id)?.get_error();
+        if MotorState::from_err(code) != MotorState::Enabled {
+            jaw.unexpected_state.get_or_insert(code);
+        }
+    }
+    inspect_jaws(guards, control)
+}
+
+fn observe_jaws<P: CanPort>(guards: &mut [JawTurnGuard], control: &MotorControl<P>, phase: &Phase) {
+    for jaw in guards {
+        if phase.drained
+            && let Some(at) = phase.received[jaw.index]
+        {
+            jaw.accepted = Some(at);
+            let _ = jaw.check(control);
+        } else {
+            // Require a new reply after each guarded polling phase, even inside max age.
+            jaw.accepted = None;
+        }
+    }
+}
+
 /// Bound Damiao motors on one CAN link, in native state order.
 pub struct DamiaoChain<P> {
     control: MotorControl<P>,
@@ -513,6 +714,7 @@ pub struct DamiaoChain<P> {
     /// Per motor, the MIT frame its hold re-sends, while a stop holds it
     /// ([`ActuatorChain::stop_holding`]); `None` for a motor released or driven.
     holding: Vec<Option<CanFrame>>,
+    jaw_turn_guards: Vec<JawTurnGuard>,
 }
 
 /// How long a phase awaits its answers once its last frame is sent.
@@ -1048,12 +1250,99 @@ impl<P: CanPort> DamiaoChain<P> {
             feedforward_limits: vec![FeedforwardLimit::default(); count],
             applied: vec![Feedforward::default(); count],
             holding: vec![None; count],
+            jaw_turn_guards: Vec::new(),
         };
         if let Err(error) = chain.settle_disabled() {
             let refused = disable_all(&mut chain.control, &chain.ids, error);
             return Err(silence_of(&mut chain.control, &chain.ids, refused));
         }
+        if chain.axes.iter().any(BoundAxis::is_b601_jaw) {
+            chain.bind_jaw_turns()?;
+        }
         Ok(chain)
+    }
+
+    // Resolve the commissioned jaw's nominal or adjacent negative turn once,
+    // from disabled feedback. Never change turns while the chain is open.
+    fn bind_jaw_turns(&mut self) -> Result<(), DamiaoChainError> {
+        let readings = self.read_positions();
+        for (index, motor) in self
+            .motors
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, m)| m.axis.is_b601_jaw())
+        {
+            let id = motor.axis.binding.bus_id;
+            let AxisReading::Fresh { position, received } = readings[index] else {
+                return Err(DamiaoChainError::JawEncoderTurn(id));
+            };
+            if received.elapsed() > JAW_FEEDBACK_MAX_AGE {
+                return Err(DamiaoChainError::JawEncoderTurn(id));
+            }
+            let period = std::f64::consts::TAU / motor.axis.binding.reduction;
+            let turn = if motor
+                .commandable()
+                .admits(motor.axis.b601_closed_jaw_position(position))
+            {
+                0
+            } else if motor
+                .commandable()
+                .admits(motor.axis.b601_closed_jaw_position(position + period))
+            {
+                -1
+            } else {
+                return Err(DamiaoChainError::JawEncoderTurn(id));
+            };
+            *motor = motor.clone().with_b601_jaw_encoder_turn(turn)?;
+            self.axes[index] = motor.axis.clone();
+            // Refuse any window that spans a turn or overlaps its closing allowance.
+            let id = motor.axis.binding.bus_id;
+            let range = motor.commandable();
+            let turn = std::f64::consts::TAU / motor.axis.binding.reduction;
+            if motor.axis.binding.model != DAMIAO_DM4310
+                || !motor.reports_enable_state
+                || motor.axis.lower != 0.0
+                || range.upper - range.lower + 0.001 >= turn
+            {
+                return Err(DamiaoChainError::JawEncoderTurn(id));
+            }
+            self.commandable[index] = range;
+            self.jaw_turn_guards.push(JawTurnGuard {
+                index,
+                id,
+                axis: motor.axis.clone(),
+                range,
+                accepted: None,
+                outside_window: false,
+                unexpected_state: None,
+                disabled_in_brake: false,
+            });
+        }
+        self.refresh_guarded_jaws()
+    }
+
+    fn refresh_guarded_jaws(&mut self) -> Result<(), DamiaoChainError> {
+        if self.jaw_turn_guards.is_empty() {
+            return Ok(());
+        }
+        let _ = self.read_positions();
+        inspect_fresh_jaws(&mut self.jaw_turn_guards, &self.control)?;
+        for jaw in &self.jaw_turn_guards {
+            let expected = if self.enabled || self.holding[jaw.index].is_some() {
+                MotorState::Enabled
+            } else {
+                MotorState::Disabled
+            };
+            let state = MotorState::from_err(self.control.motor(jaw.id)?.get_error());
+            if state != expected {
+                return Err(DamiaoChainError::UnexpectedState {
+                    bus_id: jaw.id,
+                    state,
+                    expected,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Disable every motor and hold each one's disabled answer. Motors answering
@@ -1171,15 +1460,22 @@ impl<P: CanPort> DamiaoChain<P> {
                 }
             }
         }
+        self.refresh_guarded_jaws()?;
+        let guards = &mut self.jaw_turn_guards;
         let enabled = phase(
             &mut self.control,
             &every(&self.ids, Awaits::Feedback),
             ENABLE_WAIT,
-            |control, _, request| control.send_command(request.bus_id, MotorCommand::Enable),
+            |control, _, request| {
+                inspect_fresh_jaws(guards, control)?;
+                control.send_command(request.bus_id, MotorCommand::Enable)
+            },
         )
         .checked()?;
         self.expect_all(&enabled, MotorState::Enabled)?;
         self.enabled = true;
+        observe_jaws(&mut self.jaw_turn_guards, &self.control, &enabled);
+        inspect_fresh_jaws(&mut self.jaw_turn_guards, &self.control)?;
         Ok(())
     }
 
@@ -1371,7 +1667,12 @@ impl<P: CanPort> DamiaoChain<P> {
         self.drive_control(joints, feedforward, None)
     }
 
-    fn compliant_feedforward(&self, index: usize, torque: f64) -> ((f64, f64), Feedforward) {
+    fn compliant_feedforward(
+        &self,
+        index: usize,
+        torque: f64,
+        gravity: f64,
+    ) -> ((f64, f64), Feedforward) {
         let motor = &self.motors[index];
         let gain = motor.axis.actuator_from_joint(motor.axis.zero + 1.0);
         (
@@ -1379,7 +1680,7 @@ impl<P: CanPort> DamiaoChain<P> {
             Feedforward {
                 velocity: 0.0,
                 torque,
-                gravity: torque,
+                gravity,
             },
         )
     }
@@ -1393,6 +1694,19 @@ impl<P: CanPort> DamiaoChain<P> {
     ) -> Result<Receipt<MotorFeedback>, DamiaoChainError> {
         if self.stop_pending {
             return Err(DamiaoChainError::StopPending);
+        }
+        if self.enabled {
+            inspect_driven_jaws(&mut self.jaw_turn_guards, &self.control)?;
+        } else {
+            self.refresh_guarded_jaws()?;
+        }
+        for jaw in &self.jaw_turn_guards {
+            if joints
+                .get(jaw.index)
+                .is_some_and(|joint| !jaw.range.admits(*joint))
+            {
+                return Err(DamiaoChainError::JawCommandOutsideWindow(jaw.id));
+            }
         }
         check_reach(
             &self.axes,
@@ -1411,22 +1725,25 @@ impl<P: CanPort> DamiaoChain<P> {
         let mut sent: Axes<(f64, f64)> = Axes::new();
         let mut applied: Axes<Feedforward> = Axes::new();
         for index in 0..self.motors.len() {
-            let (frame, at_joint) = self.actuator_feedforward(
-                index,
-                targets[index],
-                stands
-                    .as_ref()
-                    .map(|feedback| f64::from(feedback[index].position)),
-                feedforward.map_or(Feedforward::default(), |all| all[index]),
-            );
+            let wanted = feedforward.map_or(Feedforward::default(), |all| all[index]);
             let (frame, at_joint) = match compliant.and_then(|all| all[index]) {
                 Some(CompliantCommand::Torque { torque, .. }) => {
-                    self.compliant_feedforward(index, torque)
+                    self.compliant_feedforward(index, torque, torque)
+                }
+                Some(CompliantCommand::Guided { .. }) => {
+                    self.compliant_feedforward(index, wanted.torque, wanted.gravity)
                 }
                 Some(CompliantCommand::Released) => {
                     return Err(DamiaoChainError::ReleasedControl { axis: index });
                 }
-                None => (frame, at_joint),
+                None => self.actuator_feedforward(
+                    index,
+                    targets[index],
+                    stands
+                        .as_ref()
+                        .map(|feedback| f64::from(feedback[index].position)),
+                    wanted,
+                ),
             };
             sent.push(frame);
             applied.push(at_joint);
@@ -1436,7 +1753,9 @@ impl<P: CanPort> DamiaoChain<P> {
         for (index, motor) in self.motors.iter().enumerate() {
             let (dq, tau) = sent[index];
             let (kp, kd) = match compliant.and_then(|all| all[index]) {
-                Some(CompliantCommand::Torque { damping, .. }) => {
+                Some(
+                    CompliantCommand::Torque { damping, .. } | CompliantCommand::Guided { damping },
+                ) => {
                     let gain = motor.axis.actuator_from_joint(motor.axis.zero + 1.0);
                     (0.0, damping / (gain * gain))
                 }
@@ -1445,9 +1764,18 @@ impl<P: CanPort> DamiaoChain<P> {
                 }
                 None => (motor.kp, motor.kd),
             };
-            let (frame, residual) =
+            let (mut frame, mut residual) =
                 self.control
                     .mit_frame(self.ids[index], kp, kd, targets[index], dq, tau)?;
+            if self.jaw_turn_guards.iter().any(|jaw| jaw.index == index) {
+                let code = u16::from_be_bytes([frame.data[0], frame.data[1]]);
+                let inside = motor.guarded_jaw_code(code)?;
+                if inside != code {
+                    frame.data[..2].copy_from_slice(&inside.to_be_bytes());
+                    // Do not diffuse the rejected position error into the next frame.
+                    residual[0] = 0.0;
+                }
+            }
             frames.push(frame);
             residuals.push(residual);
         }
@@ -1458,14 +1786,19 @@ impl<P: CanPort> DamiaoChain<P> {
         self.holding.fill(None);
         self.command_readings = None;
         let group_size = self.control.port().batch_capacity().get();
+        let guards = &mut self.jaw_turn_guards;
         phase_groups_into(
             &mut self.control,
             &self.every_feedback,
             Wait::Tick,
             group_size,
-            |control, start, end| Ok(control.port_mut().send_batch(&frames[start..end])?),
+            |control, start, end| {
+                inspect_driven_jaws(guards, control)?;
+                Ok(control.port_mut().send_batch(&frames[start..end])?)
+            },
             &mut self.tick,
         );
+        observe_jaws(&mut self.jaw_turn_guards, &self.control, &self.tick);
         if let Some(failure) = self.tick.failure.take() {
             return Err(failure.into());
         }
@@ -1477,6 +1810,7 @@ impl<P: CanPort> DamiaoChain<P> {
             self.control.set_mit_residual(*id, *residual)?;
         }
         self.expect_answered(&self.tick, MotorState::Enabled)?;
+        inspect_driven_jaws(&mut self.jaw_turn_guards, &self.control)?;
         let feedback = self.feedback()?;
         let mut observed: Axes<f64> = Axes::new();
         let mut readings: Axes<AxisReading> = Axes::new();
@@ -1505,6 +1839,22 @@ impl<P: CanPort> DamiaoChain<P> {
         })
     }
 
+    fn stop_frame(&self, index: usize, at: f64, tau: f64) -> Result<CanFrame, DmCanError> {
+        let id = self.ids[index];
+        let motor = &self.motors[index];
+        let (mut frame, _) = self
+            .control
+            .mit_frame(id, motor.kp, motor.kd, at, 0.0, tau)?;
+        if self.jaw_turn_guards.iter().any(|jaw| jaw.index == index) {
+            // Repeat the exact accepted feedback code in a brake or stop Hold.
+            // A residual from the preceding command must not move this target.
+            let pmax = self.control.motor(id)?.limit_param[0];
+            let measured = float_to_uint(at, -pmax, pmax, 16)?;
+            frame.data[..2].copy_from_slice(&measured.to_be_bytes());
+        }
+        Ok(frame)
+    }
+
     /// Brake a body that may be moving before a stop disables it: each motor is sent an MIT
     /// frame holding where it last answered, at its own `kp` and `kd`, with no planned velocity
     /// and the feed-forward torque it was last sent (the gravity it carries), every
@@ -1524,13 +1874,17 @@ impl<P: CanPort> DamiaoChain<P> {
             return;
         }
         let mut frames: Axes<CanFrame> = Axes::new();
-        for (index, ((motor, answer), id)) in self
-            .motors
-            .iter()
-            .zip(feedback.iter())
-            .zip(&self.ids)
-            .enumerate()
-        {
+        for (index, (motor, answer)) in self.motors.iter().zip(feedback.iter()).enumerate() {
+            if let Some(guard) = self
+                .jaw_turn_guards
+                .iter_mut()
+                .find(|jaw| jaw.index == index)
+                && !guard.accepts_hold(&self.control)
+            {
+                // Guarded dispatch below never sends this slot.
+                frames.push(CanFrame::default());
+                continue;
+            }
             let hold = f64::from(answer.position);
             if !hold.is_finite() {
                 return;
@@ -1540,26 +1894,49 @@ impl<P: CanPort> DamiaoChain<P> {
             // in the direction of motion) is not: it would push a stopping joint on.
             let gain = motor.axis.actuator_from_joint(motor.axis.zero + 1.0);
             let tau = self.applied[index].gravity / gain;
-            match self
-                .control
-                .mit_frame(*id, motor.kp, motor.kd, hold, 0.0, tau)
-            {
-                // A brake repeats one frame; its residuals are not carried.
-                Ok((frame, _)) => frames.push(frame),
+            match self.stop_frame(index, hold, tau) {
+                Ok(frame) => frames.push(frame),
                 Err(_) => return,
             }
         }
         let group_size = self.control.port().batch_capacity().get();
         let phases = BRAKE_TIME.as_millis() / BRAKE_PERIOD.as_millis();
         for phase in 0..phases {
-            phase_groups_into(
-                &mut self.control,
-                &self.every_feedback,
-                Wait::Tick,
-                group_size,
-                |control, start, end| Ok(control.port_mut().send_batch(&frames[start..end])?),
-                &mut self.tick,
-            );
+            if self.jaw_turn_guards.is_empty() {
+                phase_groups_into(
+                    &mut self.control,
+                    &self.every_feedback,
+                    Wait::Tick,
+                    group_size,
+                    |control, start, end| Ok(control.port_mut().send_batch(&frames[start..end])?),
+                    &mut self.tick,
+                );
+            } else {
+                let guards = &mut self.jaw_turn_guards;
+                phase_into(
+                    &mut self.control,
+                    &self.every_feedback,
+                    Wait::Tick,
+                    |control, index, request| {
+                        if guards
+                            .iter_mut()
+                            .find(|jaw| jaw.index == index)
+                            .is_some_and(|guard| {
+                                guard.disabled_in_brake |= !guard.accepts_hold(control)
+                                    || frames[index] == CanFrame::default();
+                                guard.disabled_in_brake
+                            })
+                            || frames[index] == CanFrame::default()
+                        {
+                            control.send_command(request.bus_id, MotorCommand::Disable)
+                        } else {
+                            Ok(control.port_mut().send(&frames[index])?)
+                        }
+                    },
+                    &mut self.tick,
+                );
+                observe_jaws(guards, &self.control, &self.tick);
+            }
             // A failing link ends the brake: the stop disables at once.
             if self.tick.failure.take().is_some() {
                 return;
@@ -1587,7 +1964,7 @@ impl<P: CanPort> DamiaoChain<P> {
     /// is held exactly there), zero velocity, its gravity torque bounded as a command's
     /// feed-forward is. `None` for every motor released, and for one with no position known.
     fn hold_frames(
-        &self,
+        &mut self,
         rests: &[Rest],
         under_torque: &[bool],
     ) -> Vec<Option<(CanFrame, Feedforward)>> {
@@ -1597,6 +1974,14 @@ impl<P: CanPort> DamiaoChain<P> {
             let Some(Rest::Hold { gravity }) = rests.get(index).copied() else {
                 continue;
             };
+            if let Some(guard) = self
+                .jaw_turn_guards
+                .iter_mut()
+                .find(|jaw| jaw.index == index)
+                && !guard.accepts_hold(&self.control)
+            {
+                continue;
+            }
             // A motor already holding keeps its hold where it first stopped: re-targeting it
             // at where it sagged to since would ratchet it down a little at every re-stop (the
             // refute of 2026-11-03, when another joint is released).
@@ -1621,11 +2006,7 @@ impl<P: CanPort> DamiaoChain<P> {
                     gravity,
                 },
             );
-            let motor = &self.motors[index];
-            if let Ok((frame, _)) =
-                self.control
-                    .mit_frame(self.ids[index], motor.kp, motor.kd, at, 0.0, tau)
-            {
+            if let Ok(frame) = self.stop_frame(index, at, tau) {
                 holds[index] = Some((frame, applied));
             }
         }
@@ -1645,12 +2026,25 @@ impl<P: CanPort> DamiaoChain<P> {
                 .control
                 .motor(bus_id)
                 .map(|motor| MotorState::from_err(motor.get_error()));
+            if let (true, Ok(MotorState::Fault(code))) = (answered[index], &state) {
+                report.faults.push((bus_id, *code));
+                report.unproven.push(bus_id);
+                continue;
+            }
             let holding = holds[index].is_some();
+            if holding
+                && self.jaw_turn_guards.iter().any(|guard| {
+                    guard.index == index
+                        && (guard.outside_window
+                            || guard
+                                .accepted
+                                .is_none_or(|at| at.elapsed() > JAW_FEEDBACK_MAX_AGE))
+                })
+            {
+                report.unproven.push(bus_id);
+                continue;
+            }
             match (answered[index], state) {
-                (true, Ok(MotorState::Fault(code))) => {
-                    report.faults.push((bus_id, code));
-                    report.unproven.push(bus_id);
-                }
                 // Answered enabled; or, firmware that never reports its enable state, answered
                 // with no fault; or sent its hold and silent at the stop (the second refute of
                 // 2026-11-03: one missed answer dropped it), kept holding with its frame re-sent
@@ -1679,6 +2073,60 @@ impl<P: CanPort> DamiaoChain<P> {
         report
     }
 
+    /// Confirm held motors after the release phase. A jaw may have changed
+    /// encoder turns while draining the bus, so recheck it before sending.
+    fn confirm_holds(
+        &mut self,
+        holds: &mut [Option<(CanFrame, Feedforward)>],
+        answered: &mut [bool],
+    ) {
+        let held: Vec<usize> = (0..self.ids.len())
+            .filter(|index| holds[*index].is_some())
+            .collect();
+        if !held.is_empty() {
+            let ids: Vec<u16> = held.iter().map(|index| self.ids[*index]).collect();
+            let frames: Vec<CanFrame> = held
+                .iter()
+                .filter_map(|index| holds[*index].map(|(frame, _)| frame))
+                .collect();
+            let guards = &mut self.jaw_turn_guards;
+            let mut disabled = vec![false; held.len()];
+            let asked = phase(
+                &mut self.control,
+                &every(&ids, Awaits::Feedback),
+                FEEDBACK_WAIT,
+                |control, slot, request| {
+                    disabled[slot] = guards
+                        .iter_mut()
+                        .find(|jaw| jaw.index == held[slot])
+                        .is_some_and(|jaw| !jaw.accepts_hold(control));
+                    if disabled[slot] {
+                        control.send_command(request.bus_id, MotorCommand::Disable)
+                    } else {
+                        Ok(control.port_mut().send(&frames[slot])?)
+                    }
+                },
+            );
+            for (slot, index) in held.iter().copied().enumerate() {
+                answered[index] = asked.drained && asked.answered(slot);
+                if let Some(guard) = guards.iter_mut().find(|jaw| jaw.index == index) {
+                    guard.accepted = asked.received[slot].filter(|_| asked.drained);
+                    let acceptable = guard.accepts_hold(&self.control);
+                    if disabled[slot] {
+                        // Report release only when this position-free disable was answered.
+                        holds[index] = None;
+                        self.holding[index] = None;
+                        self.applied[index] = Feedforward::default();
+                    } else if !acceptable {
+                        // A fresh Enabled reply outside the hold range is not evidence of
+                        // a hold. Keep its actual answer for fault reporting and drop it.
+                        guard.accepted = None;
+                    }
+                }
+            }
+        }
+    }
+
     /// A stop leaving each motor as `rests` says (a missing rest releases): the brake, then a
     /// disable phase to every motor released, up to [`STOP_ATTEMPTS`] times while the link
     /// fails, a refresh to any that stayed silent, and one hold phase to every motor held.
@@ -1690,6 +2138,9 @@ impl<P: CanPort> DamiaoChain<P> {
     /// proven disabled.
     fn settle(&mut self, rests: &[Rest]) -> StopReport {
         self.command_readings = None;
+        for guard in &mut self.jaw_turn_guards {
+            guard.disabled_in_brake = false;
+        }
         let was_enabled = self.enabled;
         let under_torque: Vec<bool> = self
             .holding
@@ -1699,7 +2150,7 @@ impl<P: CanPort> DamiaoChain<P> {
         if under_torque.iter().any(|torque| *torque) {
             self.brake();
         }
-        let holds = self.hold_frames(rests, &under_torque);
+        let mut holds = self.hold_frames(rests, &under_torque);
         self.enabled = false;
         for (index, hold) in holds.iter().enumerate() {
             self.holding[index] = hold.map(|(frame, _)| frame);
@@ -1748,25 +2199,7 @@ impl<P: CanPort> DamiaoChain<P> {
                 answered[index] = asked.drained && asked.answered(slot);
             }
         }
-        let held: Vec<usize> = (0..self.ids.len())
-            .filter(|index| holds[*index].is_some())
-            .collect();
-        if !held.is_empty() {
-            let ids: Vec<u16> = held.iter().map(|index| self.ids[*index]).collect();
-            let frames: Vec<CanFrame> = held
-                .iter()
-                .filter_map(|index| holds[*index].map(|(frame, _)| frame))
-                .collect();
-            let asked = phase(
-                &mut self.control,
-                &every(&ids, Awaits::Feedback),
-                FEEDBACK_WAIT,
-                |control, slot, _| Ok(control.port_mut().send(&frames[slot])?),
-            );
-            for (slot, index) in held.iter().copied().enumerate() {
-                answered[index] = asked.drained && asked.answered(slot);
-            }
-        }
+        self.confirm_holds(&mut holds, &mut answered);
         let report = self.stop_report(&answered, &holds);
         // A motor meant to hold that answered with a fault is not left holding: its hold is
         // never re-sent, and it is sent the disable (it is unproven). A silent one is kept.
@@ -2016,6 +2449,7 @@ impl<P: CanPort> ActuatorChain for DamiaoChain<P> {
             |control, _, request| control.send_refresh(request.bus_id),
             &mut self.tick,
         );
+        observe_jaws(&mut self.jaw_turn_guards, &self.control, &self.tick);
         let asked = &self.tick;
         let link_failed = asked.failure.is_some();
         (0..self.ids.len())
@@ -2040,6 +2474,13 @@ impl<P: CanPort> ActuatorChain for DamiaoChain<P> {
                 let code = cached.get_error();
                 if !self.in_state(index, MotorState::from_err(code), expected) {
                     return AxisReading::Faulted(code);
+                }
+                if self
+                    .jaw_turn_guards
+                    .iter()
+                    .any(|guard| guard.index == index && guard.outside_window)
+                {
+                    return AxisReading::Missing(MissingReason::Corrupt);
                 }
                 AxisReading::Fresh {
                     position: self.motors[index]
@@ -2080,17 +2521,32 @@ impl<P: CanPort> ActuatorChain for DamiaoChain<P> {
             let Some(wanted) = wanted else {
                 continue;
             };
-            let CompliantCommand::Torque { torque, damping } = wanted else {
-                return Err(CompliantError::Unsupported { axis: index });
+            let (torque, gravity, damping) = match *wanted {
+                CompliantCommand::Torque { torque, damping } => (torque, torque, damping),
+                CompliantCommand::Guided { damping } => (
+                    feedforward[index].torque,
+                    feedforward[index].gravity,
+                    damping,
+                ),
+                CompliantCommand::Released => {
+                    return Err(CompliantError::Unsupported { axis: index });
+                }
             };
             let motor = &self.motors[index];
             let gain = motor.axis.actuator_from_joint(motor.axis.zero + 1.0);
             let kd = damping / (gain * gain);
             let configured = self.feedforward_limits[index].torque;
             let limit = f64::from(self.limits[index].t_max) * gain.abs();
-            if !(5.0 / 4095.0..=5.0).contains(&kd)
-                || configured.is_none_or(|bound| bound <= 0.0 || torque.abs() > bound)
-                || torque.abs() > limit
+            let effort = torque.abs().max(gravity.abs());
+            let damping_ok = if motor.axis.is_b601_jaw() {
+                (0.0..=5.0).contains(&kd)
+                    && float_to_uint(kd, 0.0, 5.0, 12).is_ok_and(|code| code > 0)
+            } else {
+                (5.0 / 4095.0..=5.0).contains(&kd)
+            };
+            if !damping_ok
+                || configured.is_none_or(|bound| bound <= 0.0 || effort > bound)
+                || effort > limit
                 || self
                     .tick
                     .received
@@ -2114,7 +2570,12 @@ impl<P: CanPort> ActuatorChain for DamiaoChain<P> {
                 .axis
                 .joint_from_actuator(f64::from(cached.get_position()));
             if !self.in_state(index, MotorState::from_err(cached.get_error()), expected)
-                || !self.commandable[index].admits(position)
+                || !(self.commandable[index].admits(position)
+                    || (position < 0.0
+                        && motor.axis.b601_closed_jaw_position(position) == 0.0
+                        && self.commandable[index].admits(joints[index])
+                        && torque >= 0.0
+                        && gravity >= 0.0))
             {
                 return Err(CompliantError::Invalid { axis: index });
             }
@@ -2174,16 +2635,28 @@ impl<P: CanPort> ActuatorChain for DamiaoChain<P> {
     /// the caller's to release.
     fn keep_holding(&mut self) -> Result<Receipt<MotorFeedback>, DamiaoChainError> {
         let holding = &self.holding;
+        let guards = &mut self.jaw_turn_guards;
         phase_into(
             &mut self.control,
             &self.every_feedback,
             Wait::Tick,
             |control, index, request| match holding[index] {
+                Some(_)
+                    if guards
+                        .iter_mut()
+                        .find(|jaw| jaw.index == index)
+                        .is_some_and(|guard| !guard.accepts_hold(control)) =>
+                {
+                    control.send_command(request.bus_id, MotorCommand::Disable)
+                }
                 Some(frame) => Ok(control.port_mut().send(&frame)?),
                 None => control.send_refresh(request.bus_id),
             },
             &mut self.tick,
         );
+        observe_jaws(guards, &self.control, &self.tick);
+        self.command_readings = None;
+        inspect_fresh_jaws(guards, &self.control)?;
         if let Some(failure) = self.tick.failure.take() {
             // Every axis of a failed link is unread: the caller's silence rule releases them.
             self.command_readings = Some(
@@ -2268,6 +2741,7 @@ impl ChainError for DamiaoChainError {
             Self::Body(_)
             | Self::Target(_)
             | Self::StopPending
+            | Self::JawCommandOutsideWindow(_)
             | Self::ClearWhileEnabled
             | Self::Feedforward { .. }
             | Self::FeedforwardLimit { .. }
@@ -2289,10 +2763,91 @@ impl ChainError for DamiaoChainError {
                 state: MotorState::Fault(code),
                 ..
             } => vec![(*bus_id, *code)],
+            Self::DmCan(DmCanError::JawUnexpectedState { bus_id, code }) if *code > 1 => {
+                vec![(*bus_id, *code)]
+            }
             Self::DisableUnsent { refused, .. } | Self::NothingAnswering { refused, .. } => {
                 refused.motor_faults()
             }
             _ => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod jaw_tests {
+    use super::*;
+    use crate::sim::Sim;
+    use sx_embodiment_drivers::binding::{ActuatorBinding, AxisMotion};
+
+    fn jaw() -> (Sim, DamiaoChain<Sim>) {
+        let motor = DamiaoAxis {
+            axis: BoundAxis {
+                joint: "left_gripper_joint1".into(),
+                port: "can".into(),
+                lower: 0.0,
+                upper: 0.05,
+                binding: ActuatorBinding {
+                    model: DAMIAO_DM4310,
+                    bus: DAMIAO_CAN,
+                    bus_id: 7,
+                    sign: -1,
+                    reduction: 114.0,
+                },
+                zero: 0.0,
+                direction: 1,
+                home: None,
+                gripper: true,
+                motion: AxisMotion {
+                    speed: 0.1,
+                    acceleration: 1.0,
+                    inertia: 0.0,
+                },
+            },
+            master_id: 0x17,
+            kp: 0.8,
+            kd: 0.001,
+            motor_lower: -5.7,
+            motor_upper: 0.0,
+            can_timeout: None,
+            coast: MAX_COAST,
+            reports_enable_state: true,
+        };
+        let bus = Sim::for_axes(std::slice::from_ref(&motor))
+            .with_mit_dynamics()
+            .with_manual_time();
+        bus.state().motors.get_mut(&7).unwrap().q = -2.85;
+        let chain = DamiaoChain::open(bus.clone(), vec![motor]).unwrap();
+        (bus, chain)
+    }
+
+    #[test]
+    fn stale_jaw_feedback_cannot_authorize_enable_or_hold() {
+        let (bus, mut chain) = jaw();
+        chain.command(&[0.025]).unwrap();
+        let guard = &mut chain.jaw_turn_guards[0];
+        assert!(guard.accepts_hold(&chain.control));
+        guard.accepted =
+            Instant::now().checked_sub(JAW_FEEDBACK_MAX_AGE + Duration::from_millis(1));
+        assert!(!guard.accepts_hold(&chain.control));
+        bus.kill(7);
+        assert!(chain.refresh_guarded_jaws().is_err());
+        assert!(!chain.jaw_turn_guards[0].accepts_hold(&chain.control));
+    }
+
+    #[test]
+    fn enabled_confirmation_outside_jaw_travel_is_unproven() {
+        let (bus, mut chain) = jaw();
+        chain.command(&[0.025]).unwrap();
+        let mut holds = chain.hold_frames(&[Rest::Hold { gravity: 0.0 }], &[true]);
+        assert!(holds[0].is_some());
+        // The jaw snaps 0.5 mm beyond closed between preparing the stop and its answer.
+        bus.state().motors.get_mut(&7).unwrap().q = chain.axes[0].actuator_from_joint(-0.0005);
+        let mut answered = [false];
+        chain.confirm_holds(&mut holds, &mut answered);
+        assert!(answered[0]);
+        let report = chain.stop_report(&answered, &holds);
+        assert!(report.held.is_empty());
+        assert_eq!(report.unproven, [7]);
     }
 }

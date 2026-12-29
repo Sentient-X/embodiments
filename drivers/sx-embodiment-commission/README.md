@@ -260,7 +260,7 @@ and `observe`.
 terminal on the robot host; an SSH PTY also works. It requires no account or
 Fleet session, and direct host operation needs no network. It records measured
 joint and gripper trajectories to local JSONL files, without camera video.
-In Teach, active grippers release torque for manual guidance while arm gravity
+In Teach, active Feetech grippers release torque for manual guidance while arm gravity
 support continues. For keyboard gripper actions during a take, press `h` to hold
 while recording continues, use `-`/`+`, then `t` to resume hand guidance.
 Other active noncompliant axes use normal governed position control.
@@ -452,24 +452,35 @@ Guidance bytes are part of the recording configuration identity. Recordings made
 before this profile was enabled require the old invocation without `--guidance`;
 do not rewrite episode headers to force them through a changed configuration.
 
-### Local Sentient Bimanual Arm (D405) shoulder replacement
+### Sentient Bimanual Arm (D405) assignment
 
-Run the renderer from the `sx` workspace with its pinned Python dependencies.
-Supply the parent collector assignment, its local opener registry and the
-captured left-arm calibration. Choose a fresh output directory.
+From the `sx` workspace, use the same embodiments checkout for the renderer and
+its Python imports. Supply the verified assignment, its `calibrated-opener.json`
+(or local registry containing that opener) and a fresh output directory.
 
 ```bash
-uv run --no-sync python /path/to/embodiments/tools/render_bimanual_arm_d405_j2.py \
-  "$assignment" "$registry" "$capture" "$output"
+embodiments=packages/sx-embodiments
+PYTHONPATH="$embodiments" uv run --no-sync python "$embodiments/tools/render_bimanual_arm_d405_j2.py" \
+  "$assignment" "$opener" "$output"
 ```
 
-The generated body and opener use `sentient-bimanual-arm-d405`. The renderer
-accepts the recorded `allisa-b601` and `allisa-b601-d405` names and recomputes
-the assignment's content identity and references. Register the new opener
-alongside its parent and check the new assignment with offline Teach
-configuration parsing. The replacement uses CAN
-TX `0x03`, RX `0x23`, and a straight-down raw reference of −1.318188754 rad.
-Verify the physical datum, direction and scaling before powered use.
+This migrates a matching collector to the registered development body
+`sentient-bimanual-arm-d405`. The renderer accepts the recorded `allisa-b601`
+and `allisa-b601-d405` names. It checks the 100 Hz controls and opener axes,
+keeps the station instance recorded in commissioning, and preserves measured
+zeros, camera calibrations, gravity offsets and oracle poses. It regenerates
+body and interface identities, guidance hashes and embedded Exo guidance in
+`$output/assignment`. The registered URDF is used there. The original unit
+description remains available in `$output/commissioned.urdf`. The external
+D435 anchor is a placeholder. It supplies no measured camera-to-robot pose.
+Keep the output private and leave the source assignment and prior recordings intact.
+
+For the historical shoulder replacement only, insert the captured
+`left_arm_calibrated_config.json` before `"$output"`. That procedure changes
+J2 calibration, travel and the gravity reference. It produces a separate local
+body and opener with CAN TX `0x03`, RX `0x23` and a straight-down reference
+of −1.318188754 rad. Verify the physical datum, direction and scaling before
+powered use.
 
 ### Local policy targets in Teach
 
@@ -477,9 +488,12 @@ The library's `teach::policy::Session` owns a disarmed `Controller`. Bind all
 selected axes once in actor order. The caller supplies the intersection of
 verified assignment and guidance ranges plus a tracking bound in each joint's
 own units. The controller also checks selection, profile coverage and native
-commandability. The Spark assignment has a modified pair of jaws and additional
-hand-guidance constraints. The standard controller still rejects selected
-grippers. Keep its existing arm-only restriction.
+commandability. The Sentient Bimanual Arm's two B601 jaws can join the selected axes when their guidance profile supplies
+encoder assistance. Other grippers remain outside that selection. For the
+D405 assignment, map the 16 selected joints by name. Exo lists both arms
+before both jaws. The DGX actor groups each arm with its jaw. Tracking values
+are radians for the arms and metres per finger for the jaws. The torso
+remains out of service. Station integration and the learner are separate.
 
 Run one native tick at a time. Keep inference, recording and display outside
 the motor thread. The local operator owns engagement, policy start, takeover,

@@ -50,6 +50,7 @@ def test_every_row_keeps_its_directory_audience() -> None:
         "sentient_rwh",
         "sentient_humanoid",
         "sentient_static_upper_body",
+        "sentient_bimanual_arm_d405",
         "yubi_description",
         "yubi_parallel_description",
         "piper_umi_description",
@@ -112,6 +113,11 @@ def test_a_file_under_disagreeing_siblings_is_not_licensed_by_their_union(tmp_pa
 
 def test_no_row_carries_a_union_of_sibling_licences() -> None:
     joined = [e.relpath for e in asset_manifest().values() if " AND " in e.license_id]
+    # The D405 description combines the proprietary arms with the Apache B601 jaws.
+    d405 = "sentient_bimanual_arm_d405/sentient_bimanual_arm_d405.urdf"
+    assert asset_manifest()[d405].license_id == "Apache-2.0 AND LicenseRef-Sentient-Proprietary"
+    assert asset_manifest()[d405].audience is AssetAudience.ENTITLED
+    joined.remove(d405)
     # These declarations compose the public original core/head with proprietary
     # corrected arms. They are intentionally entitled; sibling files gain no license.
     assert set(joined) == {

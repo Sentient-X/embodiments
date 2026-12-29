@@ -232,9 +232,17 @@ _ARM_READY: Final = {
 }
 
 
-def _arm(side: str, lower: tuple[float, ...], upper: tuple[float, ...]) -> ChainSpec:
+def upper_body_arm(
+    side: str,
+    lower: tuple[float, ...],
+    upper: tuple[float, ...],
+    *,
+    family: str = "sentient-static-upper-body",
+    ids: tuple[int, ...] | None = None,
+    home: tuple[float, ...] | None = None,
+) -> ChainSpec:
     return ChainSpec(
-        part_id=PartId(f"sentient-static-upper-body-{side}-arm"),
+        part_id=PartId(f"{family}-{side}-arm"),
         layout=bounded_layout(
             names=tuple(f"{side}_{name}_joint" for name in _ARM_JOINTS),
             units=(CoordinateUnit.RADIAN,) * 7,
@@ -242,16 +250,18 @@ def _arm(side: str, lower: tuple[float, ...], upper: tuple[float, ...]) -> Chain
             upper=upper,
             actuations=tuple(
                 _damiao(model, bus_id, sign)
-                for model, bus_id, sign in zip(_ARM_MODELS, _ARM_IDS[side], _ARM_SIGNS, strict=True)
+                for model, bus_id, sign in zip(
+                    _ARM_MODELS, ids if ids is not None else _ARM_IDS[side], _ARM_SIGNS, strict=True
+                )
             ),
             observations=(ActuatorFeedback(),) * 7,
         ),
-        home=(0.0,) * 7,
-        ready=_ARM_READY[side],
+        home=(0.0,) * 7 if home is None else home,
+        ready=_ARM_READY[side] if home is None else None,
     )
 
 
-STATIC_UPPER_BODY_LEFT_ARM: Final = _arm(
+STATIC_UPPER_BODY_LEFT_ARM: Final = upper_body_arm(
     "left",
     lower=(
         -2.642671854734111,
@@ -273,7 +283,7 @@ STATIC_UPPER_BODY_LEFT_ARM: Final = _arm(
     ),
 )
 
-STATIC_UPPER_BODY_RIGHT_ARM: Final = _arm(
+STATIC_UPPER_BODY_RIGHT_ARM: Final = upper_body_arm(
     "right",
     lower=(
         -2.9139009689478907,
