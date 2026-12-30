@@ -26,7 +26,7 @@ lives on the definition outside the revision's identity: recording it moves no e
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -104,7 +104,7 @@ def _joint(joint: Joint) -> JsonValue:
     }
 
 
-def _placed(path: list[Joint]) -> list[JsonValue]:
+def _placed(path: Sequence[Joint]) -> list[JsonValue]:
     """The path's joints as they place the tool point: each fixed joint before another joint
     composed into that one's origin, which then hangs from the fixed run's first parent. A
     fixed link inserted on the path that leaves every joint below it where it was (the static

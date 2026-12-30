@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 from sx_contracts.identity import canonical_json, content_digest
 
@@ -147,13 +147,13 @@ class NominalProfile:
     collision_mode: CollisionMode = CollisionMode.FULL
 
     def __post_init__(self) -> None:
-        _require(isinstance(self.collision_mode, CollisionMode), "Explicit collision mode required")
+        _require(isinstance(self.collision_mode, CollisionMode), "Explicit collision mode required")  # pyright: ignore[reportUnnecessaryIsInstance]  # a caller can pass a plain string at run time
         _require(
-            isinstance(self.joints, tuple)
-            and isinstance(self.passive_holds, tuple)
-            and isinstance(self.tracked_links, tuple)
-            and isinstance(self.contacts, tuple)
-            and isinstance(self.assumptions, tuple),
+            isinstance(self.joints, tuple)  # pyright: ignore[reportUnnecessaryIsInstance]  # a caller can pass a list at run time
+            and isinstance(self.passive_holds, tuple)  # pyright: ignore[reportUnnecessaryIsInstance]  # a caller can pass a list at run time
+            and isinstance(self.tracked_links, tuple)  # pyright: ignore[reportUnnecessaryIsInstance]  # a caller can pass a list at run time
+            and isinstance(self.contacts, tuple)  # pyright: ignore[reportUnnecessaryIsInstance]  # a caller can pass a list at run time
+            and isinstance(self.assumptions, tuple),  # pyright: ignore[reportUnnecessaryIsInstance]  # a caller can pass a list at run time
             "Profiles require immutable tuples",
         )
         _require(
@@ -162,7 +162,7 @@ class NominalProfile:
         )
         _require(
             all(
-                isinstance(pair, tuple) and len(pair) == 2 and pair[0] and math.isfinite(pair[1])
+                isinstance(pair, tuple) and len(pair) == 2 and pair[0] and math.isfinite(pair[1])  # pyright: ignore[reportUnnecessaryIsInstance]  # a caller can pass lists as pairs at run time
                 for pair in self.passive_holds
             )
             and len(dict(self.passive_holds)) == len(self.passive_holds),
@@ -179,7 +179,7 @@ class NominalProfile:
             "Contact links must be distinct tracked links",
         )
         _require(
-            self.assumptions and all(isinstance(a, str) and a.strip() for a in self.assumptions),
+            self.assumptions and all(isinstance(a, str) and a.strip() for a in self.assumptions),  # pyright: ignore[reportUnnecessaryIsInstance]  # a caller can pass items that are not text at run time
             "Document the nominal assumptions explicitly",
         )
         for values, length in (
@@ -189,7 +189,7 @@ class NominalProfile:
             (self.friction, 3),
         ):
             _require(
-                isinstance(values, tuple) and len(values) == length and _finite(values),
+                isinstance(values, tuple) and len(values) == length and _finite(values),  # pyright: ignore[reportUnnecessaryIsInstance]  # a caller can pass a list at run time
                 "Invalid profile vector",
             )
         _require(
@@ -591,18 +591,18 @@ def nominal_profile_from_json(payload: bytes) -> NominalProfile:
             result[key] = value
         return result
 
-    document = json.loads(payload, object_pairs_hook=pairs)
+    document: object = json.loads(payload, object_pairs_hook=pairs)
     # Initial exporter artifacts predate this explicit collision policy. Preserve
     # their original all-pairs semantics; newly serialized profiles name it.
     if isinstance(document, dict) and "collision_mode" not in document:
         document["collision_mode"] = CollisionMode.FULL.value
     raw = decode.exactly(
-        document,
+        cast("object", document),
         {f.name for f in fields(NominalProfile)},
         where="nominal profile",
         error=NominalExportError,
     )
-    joints = []
+    joints: list[NominalJoint] = []
     for value in decode.sequence(raw, "joints"):
         row = decode.exactly(
             value,
@@ -623,12 +623,20 @@ def nominal_profile_from_json(payload: bytes) -> NominalProfile:
         )
     holds: list[tuple[str, float]] = []
     for value in decode.sequence(raw, "passive_holds"):
-        _require(isinstance(value, (list, tuple)) and len(value) == 2, "Invalid passive hold")
-        if not isinstance(value, (list, tuple)) or len(value) != 2:
+        _require(
+            isinstance(value, (list, tuple))
+            and len(cast("list[object] | tuple[object, ...]", value)) == 2,
+            "Invalid passive hold",
+        )
+        if (
+            not isinstance(value, (list, tuple))
+            or len(cast("list[object] | tuple[object, ...]", value)) != 2
+        ):
             raise NominalExportError("Invalid passive hold")
-        row = decode.document({"name": value[0], "position": value[1]}, error=NominalExportError)
+        pair = cast("list[object] | tuple[object, ...]", value)
+        row = decode.document({"name": pair[0], "position": pair[1]}, error=NominalExportError)
         holds.append((decode.text(row, "name"), decode.number(row, "position")))
-    contacts = []
+    contacts: list[SupportContact] = []
     for value in decode.sequence(raw, "contacts"):
         row = decode.exactly(
             value,
