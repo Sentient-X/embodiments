@@ -72,10 +72,38 @@ fn a_recording_reads_every_joint_through_the_layer_and_writes_nothing_to_the_bus
     });
     let commissioning =
         Commissioning::parse(&document.to_string(), &drive.instance).expect("commissioning");
+    let lines = polls(&drive, &commissioning, &ServoCalibrations::new(), &bus);
+    let mut previous = 0;
+    for line in &lines {
+        assert_eq!(line["bus"], "can");
+        let positions = line["positions"].as_object().expect("positions");
+        assert_eq!(positions.len(), 15, "every axis, the torso in its place");
+        assert!(positions["torso_joint"].is_null());
+        let receipts = line["received_ns"].as_object().expect("host timestamps");
+        assert_eq!(receipts.len(), 14);
+        assert!(!receipts.contains_key("torso_joint"));
+        let stamp = receipts["right_elbow_pitch_joint"].as_u64().expect("ns");
+        assert!(stamp > previous);
+        previous = stamp;
+        assert_eq!(line["missing"]["torso_joint"], "out_of_service");
+        let at = positions["right_elbow_pitch_joint"]
+            .as_f64()
+            .expect("the elbow");
+        assert!((at - 1.25).abs() < 1e-3, "{at}");
+        assert_eq!(line["missing"].as_object().expect("missing").len(), 1);
+    }
+}
+
+fn polls(
+    drive: &InstanceDrive,
+    commissioning: &Commissioning,
+    calibrations: &ServoCalibrations,
+    bus: &Sim,
+) -> Vec<Value> {
     let observer = observe(
-        &drive,
-        &commissioning,
-        &ServoCalibrations::new(),
+        drive,
+        commissioning,
+        calibrations,
         OpenOptions::default(),
         &mut Can(bus.clone()),
     )
@@ -97,18 +125,6 @@ fn a_recording_reads_every_joint_through_the_layer_and_writes_nothing_to_the_bus
         .map(|line| serde_json::from_str(line).expect("a JSON line"))
         .collect();
     assert_eq!(u64::try_from(lines.len()).expect("count"), recorded.lines);
-    for line in &lines {
-        assert_eq!(line["bus"], "can");
-        let positions = line["positions"].as_object().expect("positions");
-        assert_eq!(positions.len(), 15, "every axis, the torso in its place");
-        assert!(positions["torso_joint"].is_null());
-        assert_eq!(line["missing"]["torso_joint"], "out_of_service");
-        let at = positions["right_elbow_pitch_joint"]
-            .as_f64()
-            .expect("the elbow");
-        assert!((at - 1.25).abs() < 1e-3, "{at}");
-        assert_eq!(line["missing"].as_object().expect("missing").len(), 1);
-    }
     assert!(
         bus.state()
             .frames
@@ -116,4 +132,40 @@ fn a_recording_reads_every_joint_through_the_layer_and_writes_nothing_to_the_bus
             .all(sx_damiao_can::observe::only_asks),
         "only register reads and status refreshes reached the bus"
     );
+    lines
+}
+
+#[test]
+#[ignore = "Set SX_LI_ASSIGNMENT to the archived D405 assignment"]
+fn packaged_observer_reads_all_sixteen_policy_joints() {
+    use sx_embodiment_commission::bench::BodyFlags;
+
+    let assignment = std::path::PathBuf::from(std::env::var_os("SX_LI_ASSIGNMENT").unwrap());
+    let flags = BodyFlags {
+        drive: assignment.join("drive.json").display().to_string(),
+        commissioning: assignment.join("commissioning.json").display().to_string(),
+        exclude: vec!["torso_joint".into()],
+        ..BodyFlags::default()
+    };
+    let (drive, commissioning, calibrations) = flags.inputs().unwrap();
+    let motors = sx_embodiment_bodies::damiao_motors(&drive, "can").unwrap();
+    let bus = Sim::for_axes(&motors);
+    let lines = polls(&drive, &commissioning, &calibrations, &bus);
+    // An excluded torso can still answer a read-only poll. The learner selects its 16 columns.
+    let exo: Value =
+        serde_json::from_slice(&std::fs::read(assignment.join("exooperation.json")).unwrap())
+            .unwrap();
+    let names = exo["joints"].as_array().unwrap();
+    assert_eq!(names.len(), 16);
+    for joint in names {
+        let name = joint.as_str().unwrap();
+        let mut previous = 0;
+        for line in &lines {
+            assert_eq!(line["bus"], "can");
+            assert!(line["positions"][name].is_number());
+            let stamp = line["received_ns"][name].as_u64().unwrap();
+            assert!(stamp > previous);
+            previous = stamp;
+        }
+    }
 }

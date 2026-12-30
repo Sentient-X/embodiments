@@ -5,7 +5,7 @@ use nix::time::{ClockId, clock_gettime};
 use prost::Message;
 use std::io::{self, Read, Write};
 use std::os::unix::{fs::MetadataExt, net::UnixDatagram};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{TryRecvError, sync_channel};
 use std::time::{Duration, Instant};
@@ -146,20 +146,20 @@ fn inherited_exclusive(path: &Path) -> Result<(), String> {
 const GEOMETRY: &str = "acecb0ffe0e98e1b23b46f668402689345e1732f42c36049384e99e7900ecb51";
 
 fn calibration_id() -> Result<String, String> {
-    let base = std::env::home_dir()
-        .ok_or("missing operator home")?
-        .join("sx-li-1212");
-    let data = calibration_bytes(&base.join("li-v17.18/calibration.json"))?;
-    let release = base.join("learner-releases/li-v17.18/SHA256SUMS");
+    let base = std::env::var_os("SX_LI_COMMISSIONING")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .ok_or("SX_LI_COMMISSIONING must name an absolute directory")?;
+    let data = calibration_bytes(&base.join("calibration.json"))?;
     let calibration: Calibration = serde_json::from_slice(&data).map_err(err)?;
-    let manifest = hash(&std::fs::read(&release).map_err(err)?);
+    let manifest = hash(&std::fs::read(base.join("SHA256SUMS")).map_err(err)?);
     // A named learner owns its evolving weights. The hardware calibration stays fixed.
     let weights = match std::env::var_os("SX_LI_WEIGHTS").filter(|path| !path.is_empty()) {
         Some(model) => Some(hash(&std::fs::read(model).map_err(err)?)),
         None if std::env::var_os("SX_LI_RUN").is_some_and(|run| !run.is_empty()) => None,
         None => return Err("Supply a named run or the frozen towel checkpoint".into()),
     };
-    let mapping = std::fs::read(release.with_file_name("coordinates.json")).map_err(err)?;
+    let mapping = std::fs::read(base.join("coordinates.json")).map_err(err)?;
     check_reviewed_trial(&calibration, &manifest, weights.as_deref(), &mapping)?;
     Ok(hash(&data))
 }
@@ -1129,6 +1129,17 @@ mod tests {
 
     use super::super::Column;
     use super::*;
+
+    #[test]
+    #[ignore = "Set SX_LI_COMMISSIONING to the packaged calibration and SX_LI_RUN to a run name"]
+    fn packaged_calibration_matches_the_installed_digest() {
+        let digest = calibration_id().unwrap();
+        let dir = PathBuf::from(std::env::var_os("SX_LI_COMMISSIONING").unwrap());
+        assert_eq!(
+            digest,
+            hash(&std::fs::read(dir.join("calibration.json")).unwrap())
+        );
+    }
 
     #[test]
     fn reviewed_trial_rejects_demo_only_and_other_assignments_before_controller_open() {

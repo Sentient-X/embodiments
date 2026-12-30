@@ -246,10 +246,14 @@ sx-record --drive <drive.json> --commissioning <commissioning.json>
           [--exclude <joint,...>] --out <file.jsonl> [--seconds 60] [--rate 50]
 ```
 
-Each line is one bus's poll: `{"t", "bus", "positions": {joint: value or null}, "missing":
-{joint: why}}`, the joint values through the drive and the units' calibration (a serial servo
-with none supplied is read with the calibration its registers hold). Observing a provisional
-port writes nothing, so `--allow-provisional` needs no supervision there.
+Each JSON line reports one poll with elapsed seconds `t`, the `bus`, and joint
+`positions` through the drive and the units' calibration. A serial servo with no
+supplied calibration uses its registers. For each fresh reading, `received_ns`
+maps the joint to its host receipt time in `CLOCK_MONOTONIC` nanoseconds.
+An unanswered joint has a null position, a reason in `missing` and no receipt time.
+Observing a provisional port writes nothing, so `--allow-provisional` needs no supervision there.
+The attended learner reads each flushed line using `--rate 100 --out /dev/stdout` with
+`--exclude torso_joint`. Read-only feedback does not establish whether torque is enabled.
 
 `tests/bench_layering.rs` refuses a bench binary that names a vendor crate, a CAN or serial
 port or a USB stack. `sx-identify` is the one still listed, until it moves onto `open_with`
@@ -516,7 +520,7 @@ No hardware launcher or automatic activation is included.
 Build the Linux controller from the repository root with Rust and `protoc`.
 
 ```sh
-cargo build --locked --release -p sx-embodiment-commission --features live-imitation --bin sx-live-imitation
+cargo build --locked --release -p sx-embodiment-commission --features live-imitation --bin sx-live-imitation --bin sx-record
 ```
 
 The ACT `li-v17.75.23-act` and Diffusion `li-v17.75.18` launchers use the
@@ -529,18 +533,28 @@ deadline rules above still apply to ordinary Teach.
 Use the launcher's existing arguments. `--check-config` opens no devices.
 A successful parse alone does not qualify the session. The learner matches
 the full `Joint policy checks matched.` line against its private calibration
-digest. The controller reads `~/sx-li-1212/li-v17.18/calibration.json` and
-`~/sx-li-1212/learner-releases/li-v17.18/{SHA256SUMS,coordinates.json}`.
+digest. Set `SX_LI_COMMISSIONING` to the absolute path of the packaged
+`live-imitation` directory. It contains the commissioned `calibration.json` and
+the original `coordinates.json` and `SHA256SUMS` from `li-v17.18`. The digest
+binds those original bytes. Keep the manifest intact when packaging a new release.
 The archived mirrored-J4 drive resolves through the registered D405 revision.
 The controller still requires the commissioned body and configuration pair.
 Renaming assignment files or replacing their IDs invalidates that evidence.
 
-To test the socket offline, set `SX_LI_ASSIGNMENT` to the private assignment
-directory and run this from the commission crate with each release directory.
-Python needs the release's protobuf runtime.
+To check the packaged calibration and simulate the 100 Hz observer offline, run
+from the commission crate with the extracted package root in `PACKAGE`.
 
 ```sh
-python3 -B tests/support/live_imitation.py "$RELEASE_DIR"
+export SX_LI_ASSIGNMENT="$(realpath "$PACKAGE/assignment")"
+export SX_LI_COMMISSIONING="$(realpath "$PACKAGE/live-imitation")"
+SX_LI_RUN=offline cargo test --locked --features live-imitation --lib --test record packaged_ -- --ignored
+```
+
+To test the socket offline, run this with each release directory and its Python
+protobuf runtime.
+
+```sh
+SX_LI_RUN=offline python3 -B tests/support/live_imitation.py "$RELEASE_DIR"
 ```
 
 This uses a simulated CAN bus and the release's generated Python messages.
