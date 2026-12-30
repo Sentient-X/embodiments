@@ -93,6 +93,14 @@ struct FrictionAssist {
     ramp: f64,
 }
 
+impl HandFeel {
+    /// Reference-coordinate hand-guidance interval, if a calibrated posture guard is present.
+    #[must_use]
+    pub const fn permitted_position(&self) -> Option<[f64; 2]> {
+        self.permitted_position
+    }
+}
+
 /// The reference elbow's quiet-position hold during Teach. Reset on entry into Teach.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HandFeelState {
@@ -331,7 +339,37 @@ fn digest_valid(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+impl JointSettings {
+    /// Drop the posture spring and the settle hold. Gravity support, bias and friction
+    /// assistance stay.
+    fn free_posture(&mut self) {
+        if let Some(feel) = &mut self.hand_feel {
+            feel.spring = None;
+            feel.settle_stiffness = 0.0;
+        }
+    }
+}
+
 impl GuidanceProfile {
+    /// Leave the elbows free in hand guidance: nothing pulls an elbow back into a range and
+    /// nothing holds it where it came to rest (li-v17.49, operator request).
+    pub fn free_elbows(&mut self) {
+        for joint in &mut self.settings {
+            if joint.joint.ends_with("_elbow_pitch_joint") {
+                joint.free_posture();
+            }
+        }
+    }
+
+    /// Leave position limits to the native controller while retaining assistance settings.
+    pub fn use_native_travel(&mut self) {
+        for joint in &mut self.settings {
+            if let Some(feel) = &mut joint.hand_feel {
+                feel.permitted_position = None;
+            }
+        }
+    }
+
     /// Parse a strict guidance profile bound to the target's exact content identities.
     /// Uses the explicit source gravity vector. Source joint-origin rotations belong in
     /// `model_urdf`, rather than being reapplied as coordinate offsets.

@@ -1267,6 +1267,9 @@
         "acceleration": 1.0999560355756453,
         "inertia": 23.56822549356262
       }
+    ],
+    "supersedes": [
+      "fb2c31c03f44983e2a8913f36f76076fd99ac430b3bcbf2fcb7e279c53a5bf9e"
     ]
   },
   {

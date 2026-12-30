@@ -512,6 +512,12 @@ def document(name: str) -> dict[str, object]:
     # Earlier ids of this body that drive as it does: a robot still assigned one opens it.
     if supersedes := superseded_ids(robot.name):
         rendered["supersedes"] = list(supersedes)
+    # The archived D405 assignment predates the registry. Only this exact revision
+    # has been compared against all 17 commissioned axes, including their motion limits.
+    elif str(robot.id) == "4d2ccf4b6aed8332ec1a715dfdea1379523995faa87eb71e785ddb932fb0e406":
+        rendered["supersedes"] = [
+            "fb2c31c03f44983e2a8913f36f76076fd99ac430b3bcbf2fcb7e279c53a5bf9e"
+        ]
     # The chain from the root to each checked tool point, per id a robot may be assigned (this
     # one and each it supersedes): the station drives a tool point only when the id it was
     # assigned has the chain the check was of, so an earlier revision wired the same but with

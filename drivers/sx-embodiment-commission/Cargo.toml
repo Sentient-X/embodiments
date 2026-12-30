@@ -12,6 +12,7 @@ name = "sx-commission"
 path = "src/main.rs"
 
 [dependencies]
+prost = { version = "0.14.4", optional = true }
 sx-embodiment-drivers.workspace = true
 sx-embodiment-ik = { path = "../sx-embodiment-ik" }
 sx-feetech-serial = { path = "../sx-feetech-serial" }
@@ -42,3 +43,14 @@ sx-feetech-serial = { path = "../sx-feetech-serial", features = ["sim"] }
 
 [lints]
 workspace = true
+
+[features]
+live-imitation = ["dep:prost", "dep:prost-build", "nix/time", "nix/user"]
+
+[[bin]]
+name = "sx-live-imitation"
+path = "src/bin/sx-live-imitation.rs"
+required-features = ["live-imitation"]
+
+[build-dependencies]
+prost-build = { version = "0.14.4", optional = true }

@@ -39,3 +39,6 @@ pub mod sysfs;
 pub mod teach;
 pub mod teach_episode;
 pub mod tty;
+
+#[cfg(all(feature = "live-imitation", target_os = "linux"))]
+pub mod live_imitation;

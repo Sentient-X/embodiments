@@ -1730,7 +1730,7 @@ impl<P: CanPort> DamiaoChain<P> {
                 Some(CompliantCommand::Torque { torque, .. }) => {
                     self.compliant_feedforward(index, torque, torque)
                 }
-                Some(CompliantCommand::Guided { .. }) => {
+                Some(CompliantCommand::Guided { .. } | CompliantCommand::SoftLimit { .. }) => {
                     self.compliant_feedforward(index, wanted.torque, wanted.gravity)
                 }
                 Some(CompliantCommand::Released) => {
@@ -1754,7 +1754,9 @@ impl<P: CanPort> DamiaoChain<P> {
             let (dq, tau) = sent[index];
             let (kp, kd) = match compliant.and_then(|all| all[index]) {
                 Some(
-                    CompliantCommand::Torque { damping, .. } | CompliantCommand::Guided { damping },
+                    CompliantCommand::Torque { damping, .. }
+                    | CompliantCommand::Guided { damping }
+                    | CompliantCommand::SoftLimit { damping, .. },
                 ) => {
                     let gain = motor.axis.actuator_from_joint(motor.axis.zero + 1.0);
                     (0.0, damping / (gain * gain))
@@ -2523,7 +2525,8 @@ impl<P: CanPort> ActuatorChain for DamiaoChain<P> {
             };
             let (torque, gravity, damping) = match *wanted {
                 CompliantCommand::Torque { torque, damping } => (torque, torque, damping),
-                CompliantCommand::Guided { damping } => (
+                CompliantCommand::Guided { damping }
+                | CompliantCommand::SoftLimit { damping, .. } => (
                     feedforward[index].torque,
                     feedforward[index].gravity,
                     damping,
@@ -2569,13 +2572,32 @@ impl<P: CanPort> ActuatorChain for DamiaoChain<P> {
             let position = motor
                 .axis
                 .joint_from_actuator(f64::from(cached.get_position()));
+            let range = self.commandable[index];
+            let tolerated_closure = position < 0.0
+                && motor.axis.b601_closed_jaw_position(position) == 0.0
+                && range.admits(joints[index])
+                && torque >= 0.0
+                && gravity >= 0.0;
+            #[allow(clippy::float_cmp)] // The command must name the exact assigned boundary.
+            let position_ok = match *wanted {
+                CompliantCommand::SoftLimit { range: wall, .. } => {
+                    // Only a running motor can use the wall. Recheck the caller's direction
+                    // against the driver's own fresh encoder before any frame is sent.
+                    self.enabled
+                        && position.is_finite()
+                        && range.admits(wall.lower)
+                        && range.admits(wall.upper)
+                        && ((position <= wall.lower
+                            && joints[index] == wall.lower
+                            && torque >= feedforward[index].gravity)
+                            || (position >= wall.upper
+                                && joints[index] == wall.upper
+                                && torque <= feedforward[index].gravity))
+                }
+                _ => range.admits(position) || tolerated_closure,
+            };
             if !self.in_state(index, MotorState::from_err(cached.get_error()), expected)
-                || !(self.commandable[index].admits(position)
-                    || (position < 0.0
-                        && motor.axis.b601_closed_jaw_position(position) == 0.0
-                        && self.commandable[index].admits(joints[index])
-                        && torque >= 0.0
-                        && gravity >= 0.0))
+                || !position_ok
             {
                 return Err(CompliantError::Invalid { axis: index });
             }

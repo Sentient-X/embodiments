@@ -95,6 +95,7 @@ use sx_feetech_serial::chain::{FeetechChain, FeetechChainError, FeetechServo};
 use sx_feetech_serial::observe::FeetechObserver;
 use thiserror::Error;
 
+pub mod b601_jaw;
 pub mod bench;
 #[cfg(feature = "socketcan")]
 pub mod socketcan;
@@ -798,6 +799,13 @@ impl Mask {
             return Ok(chain);
         }
         let observer = self.read_only_observer(port, read_only, true);
+        // A jaw's disabled feedback can select an adjacent encoder turn at open.
+        // Keep that resolved zero in the full vector when the torso is read-only.
+        for jaw in chain.axes().iter().filter(|axis| axis.is_b601_jaw()) {
+            if let Some(axis) = self.whole.iter_mut().find(|axis| axis.joint == jaw.joint) {
+                axis.zero = jaw.zero;
+            }
+        }
         let masked = Masked::new(chain, self.whole, &self.out)
             .map_err(DamiaoChainError::from)?
             .answering(|axis| MotorFeedback::unavailable(axis.binding.bus_id));
@@ -1274,7 +1282,33 @@ fn plan(
 /// One port's part and mask, with its bridge or the bridge's absence.
 type PortLink = (String, Part, Mask, Result<Link, OpenError>);
 
+/// Resolve the assigned drive and commissioned bridge names without opening a device.
+///
+/// # Errors
+/// Refuses an invalid motor assignment, port selection or bridge mapping.
+pub fn validate_setup(
+    drive: &InstanceDrive,
+    commissioning: &Commissioning,
+    calibrations: &ServoCalibrations,
+    options: OpenOptions,
+) -> Result<(), OpenError> {
+    plan(drive, commissioning, calibrations, options)?.bridge_assignments(commissioning)?;
+    Ok(())
+}
+
 impl Plan {
+    fn bridge_assignments(
+        &self,
+        commissioning: &Commissioning,
+    ) -> Result<Vec<(String, Wire)>, OpenError> {
+        let declared: Vec<(String, Wire)> = self
+            .parts
+            .iter()
+            .map(|(port, part, _)| (port.clone(), part.wire()))
+            .collect();
+        bridge_assignments(&declared, &self.closed, commissioning)
+    }
+
     /// Open each part's bridge, after `before` has had its say on the plan. A bridge that does
     /// not open refuses them all, asking for none after it; with `each`, a bridge that is not
     /// attached is that port's answer alone, and any other refusal still refuses them all.
@@ -1284,12 +1318,7 @@ impl Plan {
         source: &mut dyn PortSource,
         each: bool,
     ) -> Result<Vec<PortLink>, OpenError> {
-        let declared: Vec<(String, Wire)> = self
-            .parts
-            .iter()
-            .map(|(port, part, _)| (port.clone(), part.wire()))
-            .collect();
-        let links = bridges(&declared, &self.closed, commissioning, source, each)?;
+        let links = open_links(&self.bridge_assignments(commissioning)?, source, each)?;
         Ok(self
             .parts
             .into_iter()
@@ -1356,6 +1385,40 @@ pub fn open_with(
 ) -> Result<Body, OpenError> {
     let plan = plan(drive, commissioning, calibrations, options)?;
     open_plan(plan, commissioning, source)
+}
+
+/// Open with the same left and right jaw turns observed at startup.
+///
+/// # Errors
+/// In addition to [`open_with`] errors, refuses a missing jaw or a changed encoder turn.
+pub fn open_with_b601_jaw_turn_guard(
+    drive: &InstanceDrive,
+    commissioning: &Commissioning,
+    calibrations: &ServoCalibrations,
+    options: OpenOptions,
+    source: &mut dyn PortSource,
+    turns: [i8; 2],
+) -> Result<Body, OpenError> {
+    // DamiaoChain::open resolves and guards the turn from disabled feedback.
+    // Compare against preflight without translating either jaw a second time.
+    let body = open_with(drive, commissioning, calibrations, options, source)?;
+    for (name, turn) in b601_jaw::JAW_NAMES.into_iter().zip(turns) {
+        let (axis, joint) = body
+            .axes()
+            .iter()
+            .zip(&drive.joints)
+            .find(|(axis, joint)| axis.joint == name && joint.joint == name && axis.is_b601_jaw())
+            .ok_or_else(|| OpenError::NotInPlace(format!("missing jaw {name}")))?;
+        let expected =
+            joint.zero - f64::from(turn) * std::f64::consts::TAU / axis.binding.reduction;
+        if commissioning.out_of_service.contains(name)
+            || !matches!(turn, -1 | 0)
+            || (axis.zero - expected).abs() > f64::EPSILON
+        {
+            return Err(DamiaoChainError::JawEncoderTurn(axis.binding.bus_id).into());
+        }
+    }
+    Ok(body)
 }
 
 fn open_plan(
@@ -2152,16 +2215,12 @@ enum Link {
     Serial(SerialLink),
 }
 
-/// Open each declared port's bridge once, refusing before opening any a commissioned port
-/// that is not declared, a declared port that is not commissioned, and a serial bus whose
-/// bridge another port also names.
-fn bridges(
+/// Resolve every declared port before opening any bridge.
+fn bridge_assignments(
     declared: &[(String, Wire)],
     closed: &[String],
     commissioning: &Commissioning,
-    source: &mut dyn PortSource,
-    each: bool,
-) -> Result<Vec<Result<Link, OpenError>>, OpenError> {
+) -> Result<Vec<(String, Wire)>, OpenError> {
     if let Some(extra) = commissioning
         .ports
         .keys()
@@ -2190,7 +2249,7 @@ fn bridges(
         .into_iter()
         .map(|(serial, wire)| (serial.to_owned(), wire))
         .collect();
-    open_links(&serials, source, each)
+    Ok(serials)
 }
 
 /// Open each bridge, in order; a CAN bridge named more than once is opened once and shared.
@@ -2773,6 +2832,93 @@ mod registry_is_the_one_source {
                 .expect("setups");
             assert_eq!(setups, body.setups().expect("constant's setups"));
         }
+    }
+
+    #[test]
+    fn archived_jaws_are_bound_once_with_the_torso_out_of_service() {
+        use std::time::Instant;
+        use sx_damiao_can::sim::Sim;
+
+        struct Bridge(Sim);
+        impl PortSource for Bridge {
+            fn open(&mut self, serial: &str) -> Result<Port, OpenError> {
+                assert_eq!(serial, "SIM");
+                Ok(Box::new(self.0.clone()))
+            }
+        }
+
+        let mut drive = nominal(&registered(BIMANUAL_ARM_D405).to_string());
+        let current = registered_body(&drive.embodiment).unwrap();
+        let archived = "fb2c31c03f44983e2a8913f36f76076fd99ac430b3bcbf2fcb7e279c53a5bf9e";
+        assert_eq!(current.supersedes, [archived]);
+        assert_eq!(registered_body(archived).unwrap(), current);
+        assert!(registered_body(b601_jaw::REVIEW_BODY).is_err());
+        drive.embodiment = archived.into();
+        let mut commissioning = Commissioning::parse(
+            r#"{"schema":"sx.station-commissioning/v1","instance":"unit",
+                "pod_id":"simulation","pod_revision":1,"ports":{"can":"SIM"},
+                "out_of_service":["torso_joint"]}"#,
+            &drive.instance,
+        )
+        .unwrap();
+        let calibrations = ServoCalibrations::new();
+        validate_setup(
+            &drive,
+            &commissioning,
+            &calibrations,
+            OpenOptions::default(),
+        )
+        .unwrap();
+        let motors = damiao_motors(&drive, "can").unwrap();
+        let bus = Sim::for_axes(&motors);
+        let left = &motors[15].axis;
+        let period = std::f64::consts::TAU / left.binding.reduction;
+        bus.state().motors.get_mut(&7).unwrap().q = left.actuator_from_joint(0.025 - period);
+        let mut bridge = Bridge(bus);
+        let turns = {
+            let mut observer = observe(
+                &drive,
+                &commissioning,
+                &calibrations,
+                OpenOptions::default(),
+                &mut bridge,
+            )
+            .unwrap();
+            let readings = observer.read_positions();
+            b601_jaw::resolve_startup_turns(
+                observer.axes(),
+                &readings,
+                Instant::now(),
+                b601_jaw::alternate_turn(archived),
+            )
+            .unwrap()
+        };
+        assert_eq!(turns, [-1, 0]);
+        let mut guarded = |turns| {
+            open_with_b601_jaw_turn_guard(
+                &drive,
+                &commissioning,
+                &calibrations,
+                OpenOptions::default(),
+                &mut bridge,
+                turns,
+            )
+        };
+        assert!(guarded([0, 0]).is_err());
+        let mut body = guarded(turns).unwrap();
+        assert!((body.axes()[15].zero - left.zero - period).abs() < 1e-12);
+        assert!((body.axes()[16].zero - motors[16].axis.zero).abs() < 1e-12);
+        assert!(body.stop().is_proven());
+        commissioning.ports.clear();
+        assert!(matches!(
+            validate_setup(
+                &drive,
+                &commissioning,
+                &calibrations,
+                OpenOptions::default()
+            ),
+            Err(OpenError::MissingPort(_))
+        ));
     }
 
     #[test]

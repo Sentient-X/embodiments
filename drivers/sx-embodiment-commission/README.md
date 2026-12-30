@@ -510,3 +510,39 @@ new policy observation is issued. After any error continue servicing the
 native fault hold. Never infer torque release from a closed application.
 The default terminal key bindings and standalone binary remain unchanged.
 No hardware launcher or automatic activation is included.
+
+### Attended DGX live imitation
+
+Build the Linux controller from the repository root with Rust and `protoc`.
+
+```sh
+cargo build --locked --release -p sx-embodiment-commission --features live-imitation --bin sx-live-imitation
+```
+
+The ACT `li-v17.75.23-act` and Diffusion `li-v17.75.18` launchers use the
+`li-v17.75.7-native` protocol. Each owns its actor socket, run, model and terminal.
+The optional binary owns the motors. Its 13 ms tick and two ticks per endpoint
+are independent of the 10 ms assignment period. A late running policy reply
+causes Hold and its stale goal is discarded. The separate `teach::policy`
+deadline rules above still apply to ordinary Teach.
+
+Use the launcher's existing arguments. `--check-config` opens no devices.
+A successful parse alone does not qualify the session. The learner matches
+the full `Joint policy checks matched.` line against its private calibration
+digest. The controller reads `~/sx-li-1212/li-v17.18/calibration.json` and
+`~/sx-li-1212/learner-releases/li-v17.18/{SHA256SUMS,coordinates.json}`.
+The archived mirrored-J4 drive resolves through the registered D405 revision.
+The controller still requires the commissioned body and configuration pair.
+Renaming assignment files or replacing their IDs invalidates that evidence.
+
+To test the socket offline, set `SX_LI_ASSIGNMENT` to the private assignment
+directory and run this from the commission crate with each release directory.
+Python needs the release's protobuf runtime.
+
+```sh
+python3 -B tests/support/live_imitation.py "$RELEASE_DIR"
+```
+
+This uses a simulated CAN bus and the release's generated Python messages.
+It observes one disarmed frame, checks all 16 policy columns and stops.
+It does not run inference, engage the arms or change either installed release.
