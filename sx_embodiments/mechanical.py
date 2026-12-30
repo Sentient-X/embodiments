@@ -305,7 +305,7 @@ class Module:
                     break
                 module = fitted
             else:
-                module.socket(path[-1])
+                module.socket(path[-1])  # pyright: ignore[reportGeneralTypeIssues]  # a slot's path comes from str.split, so it is never empty
         instances = {entry.instance for entry in self.components if not isinstance(entry, Slot)}
         if len({site.name for site in self.sites}) != len(self.sites):
             raise CompositionError(str(self.module_id), "body site names must be unique")
