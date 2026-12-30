@@ -2526,5 +2526,6 @@
 {"path": "yubi_parallel_description/package.xml", "sha256": "5f98cebf4ebd11741a576e02c9b5d47cb57c1b2c1d23fee3bb321dac585ef9b5", "size": 1011, "license_id": "LicenseRef-Sentient-Proprietary"},
 {"path": "yubi_parallel_description/source/yubi_left_gripper.urdf", "sha256": "66b759af4449f9c17992fe96f227b2c91522b7c71003b131670e8ec1702c66d4", "size": 9582, "license_id": "LicenseRef-Sentient-Proprietary"},
 {"path": "yubi_parallel_description/source/yubi_right_gripper.urdf", "sha256": "bb18347e8e8b212c94942bd39530c2266b725a1c5e8fd3eb4bd13d536f4619a9", "size": 9726, "license_id": "LicenseRef-Sentient-Proprietary"},
-{"path": "yubi_parallel_description/urdf/yubi_hands.urdf", "sha256": "86b50d054545677e60807427090e26ed5f4cb737533d824d21de91cf123c6239", "size": 21332, "license_id": "LicenseRef-Sentient-Proprietary"}
+{"path": "yubi_parallel_description/urdf/yubi_hands.urdf", "sha256": "86b50d054545677e60807427090e26ed5f4cb737533d824d21de91cf123c6239", "size": 21332, "license_id": "LicenseRef-Sentient-Proprietary"},
+{"path": "yubi_parallel_description/urdf/yubi_hands_v2.urdf", "sha256": "ed9dfa37be843392b40079a22566bcd2f306bc9ef825d1b463417602adae8738", "size": 22749, "license_id": "LicenseRef-Sentient-Proprietary"}
 ]
