@@ -63,6 +63,10 @@ class Joint:
     origin: Transform
     axis: tuple[float, float, float]
     mimic: Mimic | None
+    #: The origin as the description writes it (translation, fixed-axis roll, pitch, yaw), for a
+    #: reader that must compose the same numbers its own way (a record pinned to its old bytes).
+    xyz: tuple[float, float, float]
+    rpy: tuple[float, float, float]
 
 
 def compose(*transforms: Transform) -> Transform:
@@ -190,20 +194,21 @@ class Kinematics:
                     float(mimic_element.get("multiplier", "1")),
                     float(mimic_element.get("offset", "0")),
                 )
+            xyz, rpy = _triple(origin, "xyz", "0 0 0"), _triple(origin, "rpy", "0 0 0")
             joints[name] = Joint(
                 name=name,
                 type=kind,
                 parent=parent_link,
                 child=child_link,
-                origin=from_xyz_rpy(
-                    _triple(origin, "xyz", "0 0 0"), _triple(origin, "rpy", "0 0 0")
-                ),
+                origin=from_xyz_rpy(xyz, rpy),
                 axis=(
                     (axis[0] / norm, axis[1] / norm, axis[2] / norm)
                     if norm >= 1e-12
                     else (1.0, 0.0, 0.0)
                 ),
                 mimic=mimic,
+                xyz=xyz,
+                rpy=rpy,
             )
         for joint in joints.values():
             seen = {joint.name}

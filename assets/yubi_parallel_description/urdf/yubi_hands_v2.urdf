@@ -1,0 +1,550 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- yubi_parallel_v2 (sx-embodiments body yubi-parallel-v2): the kinematics of the owner's master
+     yubi_hands.urdf of 28 Dec 2026 (sha256 d84f577847d71ca455aed0bfe50c0634d7af98929ca78a89e0cc078a07e5d1f7),
+     with the {left,right}_controller joints from the bench fit of session 20261228T111253Z, because the master's
+     controller was 173 degrees about z off (bench file yubi_hands_coarse.urdf, sha256
+     ccd2bde49c8ec0fb0319b74effd78bddccde04b0f4ef5a96121b63268497f600). Every joint is that file's, unchanged;
+     only the mesh filenames moved from package://yubi_description/meshes/{side}/ to this package's
+     yubi_parallel meshes (the master's right meshes are those bytes; the mechanism meshes are shared). -->
+<!-- yubi parallel v2: generated from D:\sentientx\umi\yubi-parallel\v2\Assem3.SLDASM on 2026-12-23.
+     Frames copied from "yubi parallel with aruco" yubi_hands.urdf; nail joints re-measured, controller frame moved to the
+     centre of the controller button face (z = face normal, x = towards the handle). Meshes are in their link frames. -->
+<!-- finger zero moved: the fingertips (front 5 mm of the nails) are 6.4 mm apart at q = 0 (folded into the linkage joint origins, 2026-12-28) -->
+<!-- Bench build only, 28 Dec 2026: the controller joints are a coarse fit from session 20261228T111253Z (v2 right gripper, 318 frames, board spread 3.2 mm; the master's controller was 173 deg about its z off). Left is the right's mirror. The calibration app's run on this file gives the measured mount. -->
+<robot name="yubi_parallel_v2">
+  <link name="quest_origin" />
+  <link name="left_hand_root">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_base_link.stl" />
+      </geometry>
+      <material name="left_link_base_link_material">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_base_link.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_world_to_base_link" type="fixed">
+    <origin xyz="0.014368 0 0.05331" rpy="0 0.174533 0" />
+    <parent link="left_hand_root" />
+    <child link="left_base_link" />
+  </joint>
+  <link name="left_base_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/left/link_housing.stl" />
+      </geometry>
+      <material name="left_link_housing_material">
+        <color rgba="0.768627 0.886275 0.952941 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/left/link_housing.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="left_hand_cam_optical" data-frame-convention="camera_optical">
+    <origin xyz="0 0 0" rpy="0 -0 0" />
+  </link>
+  <joint name="left_camera_link_frame" type="fixed">
+    <origin xyz="-0.00952825 0 0.0362439" rpy="-1.74533 0 -1.5708" />
+    <parent link="left_base_link" />
+    <child link="left_hand_cam_optical" />
+  </joint>
+  <link name="left_controller_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/left/link_controller.stl" />
+      </geometry>
+      <material name="left_link_controller_material">
+        <color rgba="0.627451 0.627451 0.627451 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/left/link_controller.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_controller" type="fixed">
+    <origin xyz="-0.07185633142 -0.05289391129 -0.01371276807" rpy="0.8171156746 0.5496829267 -1.111353739" />
+    <parent link="left_base_link" />
+    <child link="left_controller_link" />
+  </joint>
+  <link name="left_link_right_finger">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_right_finger.stl" />
+      </geometry>
+      <material name="left_link_right_finger_material">
+        <color rgba="0.823529 0.823529 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_right_finger.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="left_right_finger_grip">
+    <origin xyz="0 0 0" rpy="0 -0 0" />
+  </link>
+  <joint name="left_right_finger_grip_frame" type="fixed">
+    <origin xyz="0.0646994 -0.00556635 -0.01775" rpy="1e-12 0 0" />
+    <parent link="left_link_right_finger" />
+    <child link="left_right_finger_grip" />
+  </joint>
+  <link name="left_right_nail">
+    <origin xyz="0 0 0" rpy="0 -0 0" />
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_right_nail.stl" />
+      </geometry>
+      <material name="left_link_right_nail_material">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_right_nail.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_right_nail" type="revolute">
+    <origin xyz="0.06761898519 0.007309407138 0.002099992257" rpy="-5.151983626e-12 -9.360091558e-11 0.030445874" />
+    <parent link="left_link_connector_right" />
+    <child link="left_right_nail" />
+    <axis xyz="0 0 1" />
+    <limit effort="10" velocity="10" lower="-3.141592653589793" upper="3.141592653589793" />
+    <mimic joint="left_left_finger" multiplier="1" offset="0" />
+  </joint>
+  <joint name="left_right_finger" type="revolute">
+    <origin xyz="-0.01600004037 -0.01500001935 0.01200007658" rpy="0 -0 0.004460701299" />
+    <parent link="left_base_link" />
+    <child link="left_link_right_finger" />
+    <axis xyz="0 0 1" />
+    <limit effort="10" velocity="10" lower="-0.785398" upper="0" />
+    <mimic joint="left_left_finger" multiplier="-1" offset="0" />
+  </joint>
+  <link name="left_link_left_finger">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_left_finger.stl" />
+      </geometry>
+      <material name="left_link_left_finger_material">
+        <color rgba="0.823529 0.823529 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_left_finger.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="left_left_finger_grip">
+    <origin xyz="0 0 0" rpy="0 -0 0" />
+  </link>
+  <joint name="left_left_finger_grip_frame" type="fixed">
+    <origin xyz="0.0647084 0.00546061 -0.01775" rpy="-1e-12 0 0" />
+    <parent link="left_link_left_finger" />
+    <child link="left_left_finger_grip" />
+  </joint>
+  <link name="left_left_nail">
+    <origin xyz="0 0 0" rpy="0 -0 0" />
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_left_nail.stl" />
+      </geometry>
+      <material name="left_link_left_nail_material">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_left_nail.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_left_nail" type="revolute">
+    <origin xyz="0.06747874227 -0.008508241619 -0.0004996711993" rpy="-3.902347022e-12 8.444056526e-11 -0.030445874" />
+    <parent link="left_link_connector_left" />
+    <child link="left_left_nail" />
+    <axis xyz="0 0 1" />
+    <limit effort="10" velocity="10" lower="-3.141592653589793" upper="3.141592653589793" />
+    <mimic joint="left_left_finger" multiplier="-1" offset="0" />
+  </joint>
+  <joint name="left_left_finger" type="revolute">
+    <origin xyz="-0.0159999253 0.01500011285 0.01200007484" rpy="0 -0 -0.004460723399" />
+    <parent link="left_base_link" />
+    <child link="left_link_left_finger" />
+    <axis xyz="0 0 1" />
+    <limit effort="10" velocity="10" lower="0" upper="0.785398" />
+  </joint>
+  <link name="left_gripper_tip">
+    <origin xyz="0 0 0" rpy="0 -0 0" />
+  </link>
+  <joint name="left_gripper_tip_frame" type="fixed">
+    <origin xyz="0.0875496611 0 -0.00605006867" rpy="0 0 0" />
+    <parent link="left_base_link" />
+    <child link="left_gripper_tip" />
+  </joint>
+  <link name="left_link_connector_right">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_connector_right.stl" />
+      </geometry>
+      <material name="left_link_connector_right_material">
+        <color rgba="0.627451 0.627451 0.627451 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_connector_right.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_right_connector" type="revolute">
+    <origin xyz="-0.016 -0.05499751008 -0.003799854059" rpy="-6.652865171e-09 9.295017881e-08 -0.005905198701" />
+    <parent link="left_base_link" />
+    <child link="left_link_connector_right" />
+    <axis xyz="0 0 1" />
+    <limit effort="10" velocity="10" lower="-3.141592653589793" upper="3.141592653589793" />
+    <mimic joint="left_left_finger" multiplier="-1" offset="0" />
+  </joint>
+  <link name="left_link_connector_left">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_connector_left.stl" />
+      </geometry>
+      <material name="left_link_connector_left_material">
+        <color rgba="0.627451 0.627451 0.627451 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_connector_left.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_left_connector" type="revolute">
+    <origin xyz="-0.016 0.05500248992 -0.003800145954" rpy="-1.057403863e-08 -1.707197482e-07 0.0147104766" />
+    <parent link="left_base_link" />
+    <child link="left_link_connector_left" />
+    <axis xyz="0 0 1" />
+    <limit effort="10" velocity="10" lower="-3.141592653589793" upper="3.141592653589793" />
+    <mimic joint="left_left_finger" multiplier="1" offset="0" />
+  </joint>
+  <link name="left_left_aruco" />
+  <joint name="left_left_aruco_frame" type="fixed">
+    <origin xyz="0.0531431042 0.00603300474 -0.00654796138" rpy="-4.12124426e-06 6.83553469e-06 -0.0959960562" />
+    <parent link="left_link_left_finger" />
+    <child link="left_left_aruco" />
+  </joint>
+  <link name="left_right_aruco" />
+  <joint name="left_right_aruco_frame" type="fixed">
+    <origin xyz="0.0531326825 -0.00612316071 -0.00654715604" rpy="-4.1156853e-06 -6.84273108e-06 0.0942434247" />
+    <parent link="left_link_right_finger" />
+    <child link="left_right_aruco" />
+  </joint>
+  <link name="quest_left_controller" />
+  <joint name="left_controller_tracking_frame" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 -1.5707963267948966" />
+    <parent link="left_controller_link" />
+    <child link="quest_left_controller" />
+  </joint>
+  <link name="right_hand_root">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_base_link.stl" />
+      </geometry>
+      <material name="right_link_base_link_material">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_base_link.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_world_to_base_link" type="fixed">
+    <origin xyz="0.014368 0 0.05331" rpy="0 0.174533 0" />
+    <parent link="right_hand_root" />
+    <child link="right_base_link" />
+  </joint>
+  <link name="right_base_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/right/link_housing.stl" />
+      </geometry>
+      <material name="right_link_housing_material">
+        <color rgba="0.768627 0.886275 0.952941 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/right/link_housing.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="right_hand_cam_optical" data-frame-convention="camera_optical">
+    <origin xyz="0 0 0" rpy="0 -0 0" />
+  </link>
+  <joint name="right_camera_link_frame" type="fixed">
+    <origin xyz="-0.00952825 0 0.0362439" rpy="-1.74533 0 -1.5708" />
+    <parent link="right_base_link" />
+    <child link="right_hand_cam_optical" />
+  </joint>
+  <link name="right_controller_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/right/link_controller.stl" />
+      </geometry>
+      <material name="right_link_controller_material">
+        <color rgba="0.627451 0.627451 0.627451 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/right/link_controller.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_controller" type="fixed">
+    <origin xyz="-0.07185633142 0.05289391129 -0.01371276807" rpy="-0.8171156746 0.5496829267 1.111353739" />
+    <parent link="right_base_link" />
+    <child link="right_controller_link" />
+  </joint>
+  <link name="right_link_right_finger">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_right_finger.stl" />
+      </geometry>
+      <material name="right_link_right_finger_material">
+        <color rgba="0.823529 0.823529 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_right_finger.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="right_right_finger_grip">
+    <origin xyz="0 0 0" rpy="0 -0 0" />
+  </link>
+  <joint name="right_right_finger_grip_frame" type="fixed">
+    <origin xyz="0.0646994 -0.00556635 -0.01775" rpy="1e-12 0 0" />
+    <parent link="right_link_right_finger" />
+    <child link="right_right_finger_grip" />
+  </joint>
+  <link name="right_right_nail">
+    <origin xyz="0 0 0" rpy="0 -0 0" />
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_right_nail.stl" />
+      </geometry>
+      <material name="right_link_right_nail_material">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_right_nail.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_right_nail" type="revolute">
+    <origin xyz="0.06747868478 0.008507551561 0.002099992257" rpy="-5.981875407e-12 -9.355154461e-11 0.03931443326" />
+    <parent link="right_link_connector_right" />
+    <child link="right_right_nail" />
+    <axis xyz="0 0 1" />
+    <limit effort="10" velocity="10" lower="-3.141592653589793" upper="3.141592653589793" />
+    <mimic joint="right_left_finger" multiplier="1" offset="0" />
+  </joint>
+  <joint name="right_right_finger" type="revolute">
+    <origin xyz="-0.01600004037 -0.01500001935 0.01200007658" rpy="0 -0 -0.004407857965" />
+    <parent link="right_base_link" />
+    <child link="right_link_right_finger" />
+    <axis xyz="0 0 1" />
+    <limit effort="10" velocity="10" lower="-0.785398" upper="0" />
+    <mimic joint="right_left_finger" multiplier="-1" offset="0" />
+  </joint>
+  <link name="right_link_left_finger">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_left_finger.stl" />
+      </geometry>
+      <material name="right_link_left_finger_material">
+        <color rgba="0.823529 0.823529 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_left_finger.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="right_left_finger_grip">
+    <origin xyz="0 0 0" rpy="0 -0 0" />
+  </link>
+  <joint name="right_left_finger_grip_frame" type="fixed">
+    <origin xyz="0.0647084 0.00546061 -0.01775" rpy="-1e-12 0 0" />
+    <parent link="right_link_left_finger" />
+    <child link="right_left_finger_grip" />
+  </joint>
+  <link name="right_left_nail">
+    <origin xyz="0 0 0" rpy="0 -0 0" />
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_left_nail.stl" />
+      </geometry>
+      <material name="right_link_left_nail_material">
+        <color rgba="0.792157 0.819608 0.933333 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_left_nail.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_left_nail" type="revolute">
+    <origin xyz="0.06747872223 -0.008508239106 -0.0004996711993" rpy="-4.651049901e-12 8.440263686e-11 -0.03931443326" />
+    <parent link="right_link_connector_left" />
+    <child link="right_left_nail" />
+    <axis xyz="0 0 1" />
+    <limit effort="10" velocity="10" lower="-3.141592653589793" upper="3.141592653589793" />
+    <mimic joint="right_left_finger" multiplier="-1" offset="0" />
+  </joint>
+  <joint name="right_left_finger" type="revolute">
+    <origin xyz="-0.0159999253 0.01500011285 0.01200007484" rpy="0 -0 0.004407835865" />
+    <parent link="right_base_link" />
+    <child link="right_link_left_finger" />
+    <axis xyz="0 0 1" />
+    <limit effort="10" velocity="10" lower="0" upper="0.785398" />
+  </joint>
+  <link name="right_gripper_tip">
+    <origin xyz="0 0 0" rpy="0 -0 0" />
+  </link>
+  <joint name="right_gripper_tip_frame" type="fixed">
+    <origin xyz="0.0875496611 0 -0.00605006867" rpy="0 0 0" />
+    <parent link="right_base_link" />
+    <child link="right_gripper_tip" />
+  </joint>
+  <link name="right_link_connector_right">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_connector_right.stl" />
+      </geometry>
+      <material name="right_link_connector_right_material">
+        <color rgba="0.627451 0.627451 0.627451 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_connector_right.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_right_connector" type="revolute">
+    <origin xyz="-0.016 -0.05499751008 -0.003799854059" rpy="-7.476926908e-09 9.288752295e-08 -0.01477375796" />
+    <parent link="right_base_link" />
+    <child link="right_link_connector_right" />
+    <axis xyz="0 0 1" />
+    <limit effort="10" velocity="10" lower="-3.141592653589793" upper="3.141592653589793" />
+    <mimic joint="right_left_finger" multiplier="-1" offset="0" />
+  </joint>
+  <link name="right_link_connector_left">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_connector_left.stl" />
+      </geometry>
+      <material name="right_link_connector_left_material">
+        <color rgba="0.627451 0.627451 0.627451 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://yubi_parallel_description/meshes/shared/link_connector_left.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_left_connector" type="revolute">
+    <origin xyz="-0.016 0.05500248992 -0.003800145954" rpy="-1.208764116e-08 -1.706192593e-07 0.02357903586" />
+    <parent link="right_base_link" />
+    <child link="right_link_connector_left" />
+    <axis xyz="0 0 1" />
+    <limit effort="10" velocity="10" lower="-3.141592653589793" upper="3.141592653589793" />
+    <mimic joint="right_left_finger" multiplier="1" offset="0" />
+  </joint>
+  <link name="right_left_aruco" />
+  <joint name="right_left_aruco_frame" type="fixed">
+    <origin xyz="0.0531431042 0.00603300474 -0.00654796138" rpy="-4.12124426e-06 6.83553469e-06 -0.0959960562" />
+    <parent link="right_link_left_finger" />
+    <child link="right_left_aruco" />
+  </joint>
+  <link name="right_right_aruco" />
+  <joint name="right_right_aruco_frame" type="fixed">
+    <origin xyz="0.0531326825 -0.00612316071 -0.00654715604" rpy="-4.1156853e-06 -6.84273108e-06 0.0942434247" />
+    <parent link="right_link_right_finger" />
+    <child link="right_right_aruco" />
+  </joint>
+  <link name="quest_right_controller" />
+  <joint name="right_controller_tracking_frame" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 -1.5707963267948966" />
+    <parent link="right_controller_link" />
+    <child link="quest_right_controller" />
+  </joint>
+  <joint name="quest_origin_to_left" type="floating">
+    <origin xyz="0 0.16 0" rpy="0 0 0" />
+    <parent link="quest_origin" />
+    <child link="left_hand_root" />
+  </joint>
+  <joint name="quest_origin_to_right" type="floating">
+    <origin xyz="0 -0.16 0" rpy="0 0 0" />
+    <parent link="quest_origin" />
+    <child link="right_hand_root" />
+  </joint>
+</robot>
