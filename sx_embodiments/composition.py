@@ -429,7 +429,9 @@ def compose_embodiments(
         MappingProxyType(dict(members)),
         front if front is not None else _facing(members),
     )
-    return replace(composed, composition=recipe)
+    carried = replace(composed)  # its own instance: the recipe is this composition's alone
+    object.__setattr__(carried, "_recipe", recipe)
+    return carried
 
 
 def compose_build(

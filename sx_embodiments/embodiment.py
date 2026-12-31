@@ -152,11 +152,10 @@ class Embodiment:
     operator_mounts: tuple[OperatorMount, ...] = ()
     sites: tuple[BodySite, ...] = ()
     schema_version: int = SCHEMA_VERSION
-    #: How a composed body was made (:class:`sx_embodiments.composition.Composition`): its
-    #: members, where each stands and which way the whole faces. Outside equality, the id and
-    #: the document, since the id digests what the recipe rendered; a body read back from its
-    #: document has none until its recipe composes it again (``compose_document``).
-    composition: Composition | None = field(default=None, repr=False, compare=False)
+    # How a composed body was made, set by the composer (:attr:`composition`). Outside the
+    # constructor, equality, the id and the document, and typed opaquely so a codec that
+    # reads this class's fields (the Catalog's request schemas) never meets it.
+    _recipe: object | None = field(default=None, init=False, repr=False, compare=False)
     # The facts derived from this content, shared by every instance with the same id; set on
     # first use, outside equality, hashing and the document.
     _derived: _Derived | None = field(default=None, init=False, repr=False, compare=False)
@@ -232,6 +231,15 @@ class Embodiment:
     @property
     def id(self) -> EmbodimentId:
         return self._facts().id
+
+    @property
+    def composition(self) -> Composition | None:
+        """How a composed body was made (:class:`sx_embodiments.composition.Composition`): its
+        members, where each stands and which way the whole faces. The id digests what the
+        recipe rendered, not the recipe, so a body read back from its document, or changed
+        with ``replace``, has none until its recipe composes it again (``compose_document``).
+        """
+        return cast("Composition | None", self._recipe)
 
     @property
     def state(self) -> StateSpace:

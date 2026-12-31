@@ -2,9 +2,11 @@
 it faces a way, has hands and a gaze, draws, streams, and takes its members' units and
 measurements."""
 
+import dataclasses
 import json
 import math
 import random
+import typing
 from datetime import UTC, datetime
 
 import pytest
@@ -151,6 +153,18 @@ def test_a_facing_is_what_the_members_agree_on_or_what_the_composer_says() -> No
     for name in ("", "a/b", "a.b"):
         with pytest.raises(CompositionError, match="a member's name"):
             compose_embodiments("bad", {name: PlacedEmbodiment(arm)}, label="Bad")
+
+
+def test_the_recipe_is_no_field_a_codec_of_the_body_would_read() -> None:
+    """The Catalog builds request schemas from ``Embodiment``'s fields: each resolves at run
+    time, and none of them is the recipe, which is no part of the body's document."""
+    hints = typing.get_type_hints(Embodiment)
+    public = {field.name for field in dataclasses.fields(Embodiment) if field.init}
+    assert public <= set(hints) and "composition" not in public
+    cell = _cell()
+    assert "composition" not in cell.to_dict()
+    # A changed body is another body: it does not keep the recipe that made the first.
+    assert dataclasses.replace(cell, label="Other").composition is None
 
 
 def _built_so101(serial: str) -> MemberInstance:
