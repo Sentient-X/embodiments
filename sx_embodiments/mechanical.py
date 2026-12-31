@@ -36,8 +36,10 @@ from sx_contracts import ComponentId
 
 from .assembly import Assembly, Frame, Member, MountJoint, Pose, Subtree, namespaced
 from .assets import PackagedAsset, description_asset_uri
-from .compose import Component, MountedOn, RootMount
+from .compose import BodyAttachment, Component, ComponentAttachment, MountedOn, RootMount
 from .errors import CompositionError, InterfaceMismatchError, SocketError
+from .kinematics import from_xyz_rpy
+from .parts import GripperSpec
 from .sites import BodySite
 
 if TYPE_CHECKING:
@@ -80,14 +82,27 @@ class MechanicalInterface:
 
     ``pattern`` is its bolt pattern when the standard or drawing that defines it is captured;
     an authored part's plug is checked against it, and ``None`` says it is not captured yet.
+
+    ``face`` is where the parts touch, in the interface's own frame (the frame a socket's pose
+    places and a plugged module's root link is): its origin on the host's mating face, z out of
+    the host into the part, y along the line a two-jaw tool there closes on. A vendor's frame is
+    often elsewhere (the B601's is at its gripper's grasp point), so only the face says where
+    another part may stand; ``None`` says it is not captured, and no plate is made for it.
     """
 
     interface: InterfaceId
     label: str
     standard: str
     pattern: BoltPattern | None = None
+    face: Pose | None = None
 
 
+#: A face looking along its frame's +x, and one looking along -z; both keep the frame's y.
+_FACES_X: Final = (0.0, math.pi / 2, 0.0)
+_FACES_DOWN: Final = (0.0, math.pi, 0.0)
+
+#: Faces are read off the descriptions' own solids: where the host's last link ends, or where the
+#: part's first solid begins. ``tests/test_refit.py`` holds them to the vendors' jaws.
 MECHANICAL_INTERFACES: Final[Mapping[InterfaceId, MechanicalInterface]] = {
     record.interface: record
     for record in (
@@ -96,6 +111,48 @@ MECHANICAL_INTERFACES: Final[Mapping[InterfaceId, MechanicalInterface]] = {
             "ISO 9409-1 tool flange, 50 mm pitch circle, four M6",
             "ISO 9409-1:2004, form A, d1 = 50 mm",
             BoltPattern(4, "M6", 6.0, 50.0, pilot_diameter_mm=31.5),
+            face=Pose(),
+        ),
+        MechanicalInterface(
+            InterfaceId("yubi-palm"),
+            "YUBI palm, the back of the base plate its fingers are pinned to",
+            "Sentient YUBI CAD, link_base_link on <side>_hand_root; the handheld has no robot "
+            "flange, so no bolt pattern exists to capture",
+            # Behind the palm, below the housing, and square to the plane the jaws move in,
+            # which the CAD pitches 10 degrees in the hand's root (<side>_world_to_base_link).
+            face=Pose((-0.0235, 0.0, 0.0), (0.0, math.pi / 2 + 0.174533, 0.0)),
+        ),
+        MechanicalInterface(
+            InterfaceId("so101-wrist-roll"),
+            "SO-101 wrist-roll horn, where the gripper housing screws on",
+            "TheRobotStudio/SO-ARM100 SO-101, wrist_roll: the housing is the gripper_link itself",
+            face=Pose((0.0, 0.0, 0.0), (math.pi, 0.0, math.pi / 2)),
+        ),
+        MechanicalInterface(
+            InterfaceId("stararm102-wrist-roll"),
+            "StarArm102 wrist-roll horn, where the jaw housing screws on",
+            "servodevelop/Star-Arm-102 stararm102_description, joint6: the housing is link6 itself",
+            face=Pose((0.0, 0.0, -0.0934), (0.0, 0.0, -math.pi / 2)),
+        ),
+        MechanicalInterface(
+            InterfaceId("yor-gripper-base"),
+            "YOR's gripper seat on its Piper arms' wrist flange",
+            "YOR-robot/YOR robot.mjcf, *_arm_gripper_base on *_arm_link6",
+            face=Pose(
+                (0.0275, 0.01875, 0.0798), (2.03444355531, 1.5690156861, -1.10714846414)
+            ).inverse(),
+        ),
+        MechanicalInterface(
+            InterfaceId("unitree-g1-wrist"),
+            "Unitree G1 wrist-yaw end face, where a hand bolts on",
+            "unitreerobotics/unitree_ros g1_29dof_rev_1_0, *_hand_palm_joint",
+            face=Pose(rpy=_FACES_X),
+        ),
+        MechanicalInterface(
+            InterfaceId("sentient-rwh-wrist"),
+            "Sentient RWH wrist-yaw end face, where the hand's palm bolts on",
+            "Sentient-X/sentient-rwh v3 export, RA_8 and LA_8_wrist: the palm is that link itself",
+            face=Pose(rpy=_FACES_DOWN),
         ),
         MechanicalInterface(
             InterfaceId("unc-1-4-20"),
@@ -107,26 +164,40 @@ MECHANICAL_INTERFACES: Final[Mapping[InterfaceId, MechanicalInterface]] = {
             InterfaceId("agilex-piper-flange"),
             "AgileX Piper wrist flange",
             "agilexrobotics/piper_ros piper_description, joint6_to_gripper_base",
+            face=Pose(),
         ),
         MechanicalInterface(
             InterfaceId("seeed-b601-flange"),
             "Seeed reBot B601-DM wrist flange",
             "Seeed-Projects/reBotArmController_ROS2 reBot_B601_DM_with_gripper, gripper_joint",
+            # The vendor's frame is at the gripper's grasp point, 0.15971 m out from link6.
+            face=Pose((-0.15071, 0.0, 0.0), _FACES_X),
+        ),
+        MechanicalInterface(
+            InterfaceId("sentient-d405-arm-flange"),
+            "Sentient Bimanual Arm (D405) gripper seat on the wrist-roll link",
+            "Sentient-X/embodiments sentient_bimanual_arm_d405, *_wrist_roll_link_to_*: a B601 "
+            "gripper held on Sentient's own wrist, whose bolts are not captured",
+            # The frame is the gripper's, 0.15971 m out from the wrist-roll link.
+            face=Pose((-0.15071, 0.0, 0.0), _FACES_X),
         ),
         MechanicalInterface(
             InterfaceId("rainbow-rby1-flange"),
             "Rainbow Robotics RB-Y1 wrist flange",
             "RainbowRobotics/rby1-sdk model_v1.3, END_right and END_left",
+            face=Pose((0.0, 0.0, 0.053), _FACES_DOWN),
         ),
         MechanicalInterface(
             InterfaceId("interbotix-xs-gripper"),
             "Interbotix X-Series gripper seat on the wrist-rotate link",
             "Interbotix/interbotix_ros_manipulators vx300s, ee_arm",
+            face=Pose(rpy=_FACES_X),
         ),
         MechanicalInterface(
             InterfaceId("robotis-rh-p12-rn"),
             "ROBOTIS RH-P12-RN gripper mount",
             "ROBOTIS-GIT/ai_worker ffw_bg2_rev4_follower, gripper_l_joint and gripper_r_joint",
+            face=Pose(),
         ),
         MechanicalInterface(
             InterfaceId("seeed-b601-base"),
@@ -165,6 +236,7 @@ MECHANICAL_INTERFACES: Final[Mapping[InterfaceId, MechanicalInterface]] = {
             InterfaceId("sentient-static-upper-body-wrist"),
             "Sentient corrected arm gripper seat",
             "Sentient-X/humanoid_pkg static upper body CAD, *_gripper_mount_joint",
+            face=Pose((0.012, 0.0, 0.0), _FACES_X),
         ),
         MechanicalInterface(
             InterfaceId("sentient-static-upper-body-neck"),
@@ -175,6 +247,7 @@ MECHANICAL_INTERFACES: Final[Mapping[InterfaceId, MechanicalInterface]] = {
             InterfaceId("sentient-humanoid-wrist"),
             "Sentient humanoid wrist, the wrist-yaw link's frame",
             "Sentient-X/humanoid_pkg urdf_robot_acc, *_wrist_yaw_link",
+            face=Pose((0.0, 0.0, -0.095), _FACES_DOWN),
         ),
         MechanicalInterface(
             InterfaceId("sentient-humanoid-neck"),
@@ -212,7 +285,9 @@ class Socket:
     does), so what mates here rides on it; ``tests/test_mechanical.py`` holds it to the
     description. ``fitted`` is the module the description already carries here, cut from it
     below the joint it hangs from; ``link`` and ``pose`` are then that joint's parent and
-    origin. ``FLOATING`` is a site whose pose is set per installation, the nominal one a default.
+    origin, or the link itself for a part cut :class:`~sx_embodiments.assembly.AtLink`. Every
+    arm offers its tool flange this way, whatever its maker ships on it. ``FLOATING`` is a site
+    whose pose is set per installation, the nominal one a default.
     """
 
     name: str
@@ -241,9 +316,10 @@ class Socket:
 @dataclass(frozen=True, slots=True)
 class Slot:
     """Where, in a module's component order, the components of the module fitted or mated on
-    ``socket`` go. Without one they follow the module's own, in socket order (a mated module's,
-    in mate order); with one, a vendor's state order (left arm, left gripper, right arm, right
-    gripper) stays the vendor's.
+    ``socket`` go. Without one a fitted module's follow the module's own, in socket order, and
+    what is mated in its place takes that place; what is mated on an empty socket follows every
+    placed module, in mate order. With one, a vendor's state order (left arm, left gripper,
+    right arm, right gripper) stays the vendor's.
 
     ``socket`` may be a path into what sits on a socket (``left_shoulder/arm/wrist``): that
     module's components go here instead of after their carrier's. A body whose buses span
@@ -411,6 +487,23 @@ class Mate:
 
 
 @dataclass(frozen=True, slots=True)
+class Seat:
+    """One socket of a build, with what moves it and what sits on it, in the build's names.
+
+    ``path`` is the socket on the placed or mated module ``host``, or the sockets from it down
+    into the modules it is fitted with (``("left_shoulder", "arm", "wrist")``).
+    """
+
+    host: str
+    path: tuple[str, ...]
+    socket: Socket
+    #: The component whose joints move the socket; ``None`` on a fixed root.
+    rides: str | None
+    #: Every component on the socket, whether fitted by the vendor or mated.
+    carries: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
 class Build:
     """Modules placed and mated into one body, rendered by one :class:`Assembly`.
 
@@ -471,8 +564,94 @@ class Build:
         """A body that is one module as its maker shipped it."""
         return cls(placed=(Placed(str(module.module_id), module, namespaced=False),))
 
+    def rooted(self, robot: str) -> Build:
+        """The same body on a root link, so that modules can be mated onto it; it keeps every
+        name its description has."""
+        if self.root is not None:
+            return replace(self, robot=robot)
+        (only,) = self.placed
+        name = re.sub(r"\W", "_", only.name)
+        return replace(self, robot=robot, root="origin", placed=(replace(only, name=name),))
+
     def _opened(self, name: str) -> frozenset[str]:
         return frozenset(mate.socket for mate in self.mates if mate.host == name)
+
+    def _prefixes(self) -> dict[str, str]:
+        return {
+            entry.name: entry.name + self.separator if entry.namespaced and self.root else ""
+            for entry in (*self.placed, *self.mates)
+        }
+
+    def seats(self) -> tuple[Seat, ...]:
+        """Every socket of the body, each before the ones on what it carries."""
+        on = {(mate.host, mate.socket): mate for mate in self.mates}
+        prefixes = self._prefixes()
+        out: list[Seat] = []
+
+        def visit(
+            host: str, module: Module, path: tuple[str, ...], rides: str | None
+        ) -> frozenset[str]:
+            prefix = prefixes[host]
+            carried = {
+                prefix + entry.instance
+                for entry in module.components
+                if not isinstance(entry, Slot)
+            }
+            for socket in module.sockets:
+                at = (*path, socket.name)
+                moved = rides if socket.carrier is None else prefix + socket.carrier
+                mate = on.get((host, socket.name)) if not path else None
+                index = len(out)
+                if mate is not None:
+                    here = visit(mate.name, mate.module, (), moved)
+                elif socket.fitted is not None:
+                    here = visit(host, socket.fitted, at, moved)
+                else:
+                    here = frozenset[str]()
+                out.insert(index, Seat(host, at, socket, moved, here))
+                carried |= here
+            return frozenset(carried)
+
+        for entry in self.placed:
+            visit(entry.name, entry.module, (), None)
+        return tuple(out)
+
+    def fit(self, seat: Seat, *chain: tuple[str, Module]) -> Build:
+        """The build with ``chain`` (named modules, outward from the body) on ``seat`` in place
+        of whatever sat there.
+
+        A module fitted between the host and the seat is mated back under its source's names,
+        so its own socket can be opened.
+        """
+        modules = {entry.name: entry.module for entry in (*self.placed, *self.mates)}
+        gone: set[str] = set()
+        for mate in self.mates:
+            if mate.host in gone or (mate.host, (mate.socket,)) == (seat.host, seat.path):
+                gone.add(mate.name)
+        mates = [mate for mate in self.mates if mate.name not in gone]
+        host = seat.host
+        if len(seat.path) > 1 and self._prefixes()[host]:
+            raise CompositionError(
+                str(self.robot),
+                f"{'/'.join(seat.path)} is inside {host!r}, whose names are prefixed: a part "
+                "rejoins only a description that keeps its own names",
+            )
+        socket = seat.socket.name
+        for name in seat.path[:-1]:
+            fitted = modules[host].socket(name).fitted
+            assert fitted is not None, "a seat's path runs through fitted modules"
+            mates.append(Mate(f"{host}_{name}", fitted, host, name, namespaced=False))
+            host = f"{host}_{name}"
+            modules[host] = fitted
+        for index, (name, module) in enumerate(chain):
+            mates.append(Mate(name, module, host, socket))
+            if index + 1 < len(chain):
+                if len(module.sockets) != 1:
+                    raise SocketError(
+                        str(module.module_id), "a part between two others offers one socket"
+                    )
+                host, socket = name, module.sockets[0].name
+        return replace(self, mates=tuple(mates))
 
     def assembly(
         self, mesh_uri: Callable[[Module], Callable[[str], str] | None] | None = None
@@ -563,10 +742,7 @@ class Build:
         """All retained physical sites, with the same namespaces and cuts as components."""
         out: list[BodySite] = []
         modules = {entry.name: entry.module for entry in (*self.placed, *self.mates)}
-        prefixes = {
-            entry.name: entry.name + self.separator if entry.namespaced and self.root else ""
-            for entry in (*self.placed, *self.mates)
-        }
+        prefixes = self._prefixes()
         for entry in self.placed:
             out.extend(_sites(entry.module, self._opened(entry.name), prefixes[entry.name], None))
         for mate in self.mates:
@@ -589,13 +765,14 @@ class Build:
         A mated module's own root-mounted components ride on its socket's carrier, and a fitted
         module's on its socket's carrier in the host; a fitted module's root link is named by
         its socket's link, since the host's description has no separate one, and so is a cut
-        part's that rejoins its source under the source's names.
+        part's that rejoins its source under the source's names. A part's own metric facts (a
+        gripper's grasp centre) are stated in its mount frame, so they move with that renaming.
         """
         out = list(self.devices)
         modules: dict[str, Module] = {}
         prefixes: dict[str, str] = {}
         carriers: dict[str, str | None] = {}
-        seats: dict[str, tuple[str, str] | None] = {}
+        seats: dict[str, tuple[str, str, Pose] | None] = {}
         on: dict[tuple[str, str], str] = {}
         for entry in self.placed:
             prefix = entry.name + self.separator if entry.namespaced and self.root else ""
@@ -614,7 +791,7 @@ class Build:
             prefix = mate.name + self.separator if mate.namespaced else ""
             cut = mate.module.description
             seats[mate.name] = (
-                (cut.mount_link, host + socket.link)
+                (cut.mount_link, host + socket.link, socket.pose)
                 if not mate.namespaced and isinstance(cut, Subtree) and cut.mount_link is not None
                 else None
             )
@@ -669,16 +846,16 @@ def _carried(
     opened: frozenset[str],
     prefix: str,
     rides: str | None,
-    seat: tuple[str, str] | None,
+    seat: tuple[str, str, Pose] | None,
     taken: frozenset[tuple[str, ...]] = frozenset(),
     mated: Mated = None,
 ) -> list[Component]:
     """A module's own components and its fitted modules', in its declared order, namespaced.
 
     ``rides`` is the component a root-mounted one rides on; ``seat`` renames the module's root
-    link (its own name) to the link it sits on (a rendered name). ``taken`` are socket paths a
-    module carrying this one slots elsewhere, left out here; ``mated`` gives what sits on an
-    opened socket a :class:`Slot` names.
+    link (its own name) to the link it sits on (a rendered name) at a pose. ``taken`` are socket
+    paths a module carrying this one slots elsewhere, left out here; ``mated`` gives what sits
+    on an opened socket that is fitted or that a :class:`Slot` names.
     """
     paths = [entry.path for entry in module.components if isinstance(entry, Slot)]
     elsewhere = taken | {path for path in paths if len(path) > 1}
@@ -695,14 +872,18 @@ def _carried(
             continue
         component = namespaced(entry, prefix, prefix)
         if seat is not None and component.mount.frame == prefix + seat[0]:
-            component = replace(component, mount=replace(component.mount, frame=seat[1]))
+            component = replace(
+                component,
+                mount=replace(component.mount, frame=seat[1]),
+                attachment=_restated(component.attachment, seat[2]),
+            )
         if rides is not None and isinstance(component.mount, RootMount):
             component = replace(component, mount=MountedOn(rides, component.mount.frame))
         out.append(component)
     for socket in module.sockets:
         path = (socket.name,)
-        if path not in paths and path not in taken and socket.name not in opened:
-            out.extend(_at(module, path, opened, prefix, rides, below(path), None))
+        if path not in paths and path not in taken and socket.fitted is not None:
+            out.extend(_at(module, path, opened, prefix, rides, below(path), mated))
     return out
 
 
@@ -730,8 +911,30 @@ def _at(
     if len(path) > 1:
         return _at(fitted, path[1:], frozenset(), prefix, rides, taken, None)
     return _carried(
-        fitted, frozenset(), prefix, rides, (cut.mount_link, prefix + socket.link), taken
+        fitted,
+        frozenset(),
+        prefix,
+        rides,
+        (cut.mount_link, prefix + socket.link, socket.pose),
+        taken,
     )
+
+
+def _restated(attachment: ComponentAttachment, seat: Pose) -> ComponentAttachment:
+    """A part's metric facts moved from its own root link into the link it is seated on."""
+    part = attachment.part
+    if not isinstance(attachment, BodyAttachment) or not isinstance(part, GripperSpec):
+        return attachment
+    if part.grasp_centre_m is None:
+        return attachment
+    x, y, z = part.grasp_centre_m
+    m = from_xyz_rpy(seat.xyz, seat.rpy)
+    centre = (
+        m[0] * x + m[1] * y + m[2] * z + m[3],
+        m[4] * x + m[5] * y + m[6] * z + m[7],
+        m[8] * x + m[9] * y + m[10] * z + m[11],
+    )
+    return replace(attachment, part=replace(part, grasp_centre_m=centre))
 
 
 def _sites(
@@ -865,12 +1068,14 @@ def rigid_module(
     mass_kg: float,
     plug: InterfaceId | None,
     sockets: Mapping[str, InterfaceId] | None = None,
+    base: Pose | None = None,
 ) -> Module:
     """A passive element: one rigid solid rising along +z from its plug face.
 
-    The description has one link, ``mount``, whose frame is the plug face; the solid's inertia
-    is the solid's, about its centre. Each named socket sits on the top face (an adapter plate's
-    other side, a bracket's camera thread); a fingertip pad or a spacer offers none.
+    The description has one link, ``mount``, whose frame is the plug's; the solid stands on it,
+    or on ``base`` when the plug's frame is not its face. The solid's inertia is the solid's,
+    about its centre. Each named socket sits on the top face (an adapter plate's other side, a
+    bracket's camera thread); a fingertip pad or a spacer offers none.
     """
     dimensions = shape.size if isinstance(shape, Box) else (shape.radius, shape.length)
     if (
@@ -881,7 +1086,10 @@ def rigid_module(
         raise CompositionError(module_id, "a rigid element needs a positive mass and size")
     robot = ET.Element("robot", {"name": module_id})
     link = ET.SubElement(robot, "link", {"name": "mount"})
-    centre = {"xyz": f"0 0 {_number(shape.height / 2)}", "rpy": "0 0 0"}
+    middle, top = Pose((0.0, 0.0, shape.height / 2)), Pose((0.0, 0.0, shape.height))
+    if base is not None:
+        middle, top = base.compose(middle), base.compose(top)
+    centre = middle.origin()
     inertial = ET.SubElement(link, "inertial")
     ET.SubElement(inertial, "origin", centre)
     ET.SubElement(inertial, "mass", {"value": _number(mass_kg)})
@@ -904,7 +1112,6 @@ def rigid_module(
         geometry = ET.SubElement(element, "geometry")
         geometry.append(shape.element())
     ET.indent(robot, space="  ")
-    top = Pose((0.0, 0.0, shape.height))
     return Module(
         module_id=ModuleId(module_id),
         label=label,
@@ -914,3 +1121,34 @@ def rigid_module(
             Socket(name, interface, "mount", top) for name, interface in (sockets or {}).items()
         ),
     )
+
+
+def adapter_plate(plug: InterfaceId, takes: InterfaceId, *, thickness_m: float = 0.01) -> Module:
+    """A nominal plate that joins two interfaces: it bolts to ``plug`` and offers ``takes``.
+
+    A 70 mm, 50 g disc from one mating face to the other, their y axes in line, so a jaw closes
+    along the line the host's own did. It is a design placeholder, not a drawn part: when the real
+    bracket exists, pass its own module. Both interfaces must have a captured
+    :attr:`~MechanicalInterface.face`; one without is refused by name, never guessed.
+    """
+    name = f"adapter-{plug}-to-{takes}"
+    plate = rigid_module(
+        name,
+        f"Nominal adapter plate, {interface_label(plug)} to {interface_label(takes)}",
+        shape=Cylinder(radius=0.035, length=thickness_m),
+        mass_kg=0.05,
+        plug=plug,
+        sockets={"tool": takes},
+        base=_face(plug, name),
+    )
+    (top,) = plate.sockets
+    seat = replace(top, pose=top.pose.compose(_face(takes, name).inverse()))
+    # What the plate carries takes the plate's place in the state order.
+    return replace(plate, sockets=(seat,), components=(Slot(seat.name),))
+
+
+def _face(interface: InterfaceId, name: str) -> Pose:
+    record = MECHANICAL_INTERFACES.get(interface)
+    if record is None or record.face is None:
+        raise CompositionError(name, f"the mating face of {interface!r} is not captured")
+    return record.face

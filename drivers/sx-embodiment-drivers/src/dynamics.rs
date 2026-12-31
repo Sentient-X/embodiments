@@ -22,6 +22,8 @@
 //! `dynamics-parity.json` fixture holds this, that and `MuJoCo`'s `mj_inverse` equal.
 
 use serde::Deserialize;
+use serde::de::IgnoredAny;
+use serde_json::value::RawValue;
 use thiserror::Error;
 
 use crate::kinematics::{
@@ -36,6 +38,9 @@ pub const UPRIGHT: [f64; 3] = [0.0, 0.0, -STANDARD_GRAVITY];
 
 /// The `kind` of a dynamics calibration document (`sx.calibration/v1`).
 pub const DYNAMICS_KIND: &str = "dynamics";
+
+/// The friction kind [`JointFriction`] evaluates (`sx_embodiments.friction.BAM`).
+pub const BAM_KIND: &str = "bam";
 
 /// The worst gravity residual, N·m, a reference model fit may record and still be applied
 /// (`sx_embodiments.calibration.REFERENCE_RESIDUAL_BOUND_NM`): it is near zero only when the
@@ -149,13 +154,20 @@ impl LinkInertia {
 /// What one independent joint's drive (motor, gearbox, bearings) adds to the rigid-body torque.
 ///
 /// The friction family is BAM's ("Better Actuator Models", Duclusaud and Passault, Rhoban,
-/// <https://github.com/Rhoban/bam>, Apache-2.0; `bam/model.py` at e9a619d, models M1 to M5):
+/// <https://github.com/Rhoban/bam>, Apache-2.0; `bam/model.py` at 1a5cd29, models M1 to M6):
 /// a friction *budget* that resistive friction may reach,
 ///
 /// ```text
 /// budget = coulomb + |e τ_ext − m τ_motor|
-///        + s(q̇) (stribeck + |e_s τ_ext − m_s τ_motor|),   s(q̇) = exp(−|q̇ / v_s|^α)
+///        + s(q̇) (stribeck + |e_s τ_ext − m_s τ_motor| + quadratic),
+///   s(q̇) = exp(−|q̇ / v_s|^α)
 /// ```
+///
+/// It is the evaluator of the friction kind [`BAM_KIND`], the one kind this crate feeds
+/// forward: a calibration naming any other is refused where it is read
+/// ([`DynamicsError::UnknownFriction`]), never run without friction. `quadratic` (M6) counts
+/// only while drive and load oppose each other: `e_q τ_ext²` where the drive is the larger,
+/// `m_q τ_motor²` where the load is.
 ///
 /// with `τ_motor` the torque the drive delivers and `τ_ext` the load's torque on the joint
 /// (gravity's, `−g(q)`). A non-directional load term is `e = m`. In motion the friction is
@@ -185,6 +197,11 @@ pub struct JointFriction {
     /// `m_s` and `e_s`: the same near standstill.
     pub load_motor_stribeck: f64,
     pub load_external_stribeck: f64,
+    /// `m_q` and `e_q`, 1/(N·m): M6's quadratic load terms, near standstill.
+    #[serde(default)]
+    pub load_motor_quadratic: f64,
+    #[serde(default)]
+    pub load_external_quadratic: f64,
     /// rad/s (m/s): below this speed dry-friction feedforward is zero. Above it,
     /// the smooth sign rises as `tanh((|q̇| − deadband) / stiction_velocity)`.
     /// Reflected inertia and viscous drag retain their acceleration/speed terms.
@@ -206,11 +223,15 @@ impl JointFriction {
             self.load_external,
             self.load_motor_stribeck,
             self.load_external_stribeck,
+            self.load_motor_quadratic,
+            self.load_external_quadratic,
             self.velocity_deadband,
         ];
         let stribeck_used = self.stribeck > 0.0
             || self.load_motor_stribeck > 0.0
-            || self.load_external_stribeck > 0.0;
+            || self.load_external_stribeck > 0.0
+            || self.load_motor_quadratic > 0.0
+            || self.load_external_quadratic > 0.0;
         values.iter().all(|v| v.is_finite() && *v >= 0.0)
             && (!stribeck_used || (self.stribeck_velocity > 0.0 && self.stribeck_exponent >= 1.0))
     }
@@ -222,6 +243,8 @@ impl JointFriction {
             || self.load_external > 0.0
             || self.load_motor_stribeck > 0.0
             || self.load_external_stribeck > 0.0
+            || self.load_motor_quadratic > 0.0
+            || self.load_external_quadratic > 0.0
     }
 
     /// The friction a joint already sliding meets, with the drive delivering `motor` against a
@@ -249,7 +272,22 @@ impl JointFriction {
             + fade
                 * (self.stribeck
                     + (self.load_external_stribeck * external - self.load_motor_stribeck * motor)
-                        .abs())
+                        .abs()
+                    + self.quadratic(motor, external))
+    }
+
+    /// M6's term: the smaller of two opposing torques, squared. Zero where a coefficient is.
+    fn quadratic(&self, motor: f64, external: f64) -> f64 {
+        let together = (motor > 0.0 && external > 0.0) || (motor < 0.0 && external < 0.0);
+        if together {
+            0.0
+        } else if external.abs() < motor.abs() {
+            self.load_external_quadratic * external * external
+        } else if external.abs() > motor.abs() {
+            self.load_motor_quadratic * motor * motor
+        } else {
+            0.0
+        }
     }
 
     /// What the drive adds to move at `speed` and `acceleration`: armature, viscous, and the
@@ -285,6 +323,9 @@ pub enum DynamicsError {
     Repeated(String),
     #[error("{0:?} has mass properties no body has, or friction that is negative")]
     Unphysical(String),
+    /// The calibration's friction is a model this crate cannot evaluate.
+    #[error("joint {joint:?} has friction of kind {kind:?}, which this driver cannot evaluate")]
+    UnknownFriction { joint: String, kind: String },
     /// A reference model fit would run in a model other than the one it was certified in.
     #[error("{file}: {reason}")]
     Uncertified { file: String, reason: String },
@@ -324,9 +365,64 @@ struct LinkEntry {
     inertia: [f64; 6],
 }
 
+/// One joint of the document: its armature, the feed-forward's deadband, and its friction, a
+/// kind with that kind's own parameters.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct JointEntry {
+struct JointEntry<'a> {
+    joint: String,
+    armature: f64,
+    #[serde(borrow)]
+    friction: FrictionEntry<'a>,
+    #[serde(default)]
+    velocity_deadband: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FrictionEntry<'a> {
+    kind: String,
+    #[serde(borrow)]
+    parameters: &'a RawValue,
+}
+
+/// Which of the two joint entries a text is: only [`JointEntry`] names a `friction`.
+#[derive(Deserialize)]
+struct JointShape {
+    friction: Option<IgnoredAny>,
+}
+
+/// The parameters of a [`BAM_KIND`] friction: a term left out is zero.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BamParameters {
+    coulomb: f64,
+    viscous: f64,
+    #[serde(default)]
+    stribeck: f64,
+    #[serde(default)]
+    stribeck_velocity: f64,
+    #[serde(default)]
+    stribeck_exponent: f64,
+    #[serde(default)]
+    load_motor: f64,
+    #[serde(default)]
+    load_external: f64,
+    #[serde(default)]
+    load_motor_stribeck: f64,
+    #[serde(default)]
+    load_external_stribeck: f64,
+    #[serde(default)]
+    load_motor_quadratic: f64,
+    #[serde(default)]
+    load_external_quadratic: f64,
+}
+
+/// The joint entry stored before friction named its kind: M1 to M5's terms, every one
+/// written, flat beside the joint.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FlatJointEntry {
     joint: String,
     coulomb: f64,
     viscous: f64,
@@ -342,15 +438,72 @@ struct JointEntry {
     velocity_deadband: f64,
 }
 
+/// One entry of the document's `joints`: the joint and the friction it feeds forward. The flat
+/// form is converted to the same terms, bit for bit. Each is parsed from its text, never through
+/// a map, which would keep the last of a key written twice.
+fn joint_friction(entry: &RawValue) -> Result<(String, JointFriction), DynamicsError> {
+    let malformed = |error: serde_json::Error| DynamicsError::Document(error.to_string());
+    let shape: JointShape = serde_json::from_str(entry.get()).map_err(malformed)?;
+    if shape.friction.is_none() {
+        let flat: FlatJointEntry = serde_json::from_str(entry.get()).map_err(malformed)?;
+        return Ok((
+            flat.joint,
+            JointFriction {
+                coulomb: flat.coulomb,
+                viscous: flat.viscous,
+                armature: flat.armature,
+                stribeck: flat.stribeck,
+                stribeck_velocity: flat.stribeck_velocity,
+                stribeck_exponent: flat.stribeck_exponent,
+                load_motor: flat.load_motor,
+                load_external: flat.load_external,
+                load_motor_stribeck: flat.load_motor_stribeck,
+                load_external_stribeck: flat.load_external_stribeck,
+                load_motor_quadratic: 0.0,
+                load_external_quadratic: 0.0,
+                velocity_deadband: flat.velocity_deadband,
+            },
+        ));
+    }
+    let named: JointEntry = serde_json::from_str(entry.get()).map_err(malformed)?;
+    if named.friction.kind != BAM_KIND {
+        return Err(DynamicsError::UnknownFriction {
+            joint: named.joint,
+            kind: named.friction.kind,
+        });
+    }
+    let bam: BamParameters =
+        serde_json::from_str(named.friction.parameters.get()).map_err(malformed)?;
+    Ok((
+        named.joint,
+        JointFriction {
+            coulomb: bam.coulomb,
+            viscous: bam.viscous,
+            armature: named.armature,
+            stribeck: bam.stribeck,
+            stribeck_velocity: bam.stribeck_velocity,
+            stribeck_exponent: bam.stribeck_exponent,
+            load_motor: bam.load_motor,
+            load_external: bam.load_external,
+            load_motor_stribeck: bam.load_motor_stribeck,
+            load_external_stribeck: bam.load_external_stribeck,
+            load_motor_quadratic: bam.load_motor_quadratic,
+            load_external_quadratic: bam.load_external_quadratic,
+            velocity_deadband: named.velocity_deadband,
+        },
+    ))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Document {
+struct Document<'a> {
     schema: String,
     kind: String,
     description_sha256: String,
     stiction_velocity: f64,
     links: Vec<LinkEntry>,
-    joints: Vec<JointEntry>,
+    #[serde(borrow)]
+    joints: Vec<&'a RawValue>,
     units: Vec<String>,
     measurement: MeasurementEntry,
 }
@@ -466,7 +619,8 @@ impl DynamicsCalibration {
     /// # Errors
     ///
     /// [`DynamicsError::Document`] for any other document, or a reference model fit whose
-    /// recorded residual is missing or over [`REFERENCE_RESIDUAL_BOUND_NM`], and
+    /// recorded residual is missing or over [`REFERENCE_RESIDUAL_BOUND_NM`],
+    /// [`DynamicsError::UnknownFriction`] for friction of a kind other than [`BAM_KIND`], and
     /// [`DynamicsError::Unphysical`] for parameters no body has.
     pub fn parse(document: &str) -> Result<Self, DynamicsError> {
         let parsed: Document = serde_json::from_str(document)
@@ -501,25 +655,8 @@ impl DynamicsCalibration {
         let joints: Vec<(String, JointFriction)> = parsed
             .joints
             .into_iter()
-            .map(|entry| {
-                (
-                    entry.joint,
-                    JointFriction {
-                        coulomb: entry.coulomb,
-                        viscous: entry.viscous,
-                        armature: entry.armature,
-                        stribeck: entry.stribeck,
-                        stribeck_velocity: entry.stribeck_velocity,
-                        stribeck_exponent: entry.stribeck_exponent,
-                        load_motor: entry.load_motor,
-                        load_external: entry.load_external,
-                        load_motor_stribeck: entry.load_motor_stribeck,
-                        load_external_stribeck: entry.load_external_stribeck,
-                        velocity_deadband: entry.velocity_deadband,
-                    },
-                )
-            })
-            .collect();
+            .map(joint_friction)
+            .collect::<Result<_, _>>()?;
         if let Some((name, _)) = links.iter().find(|(_, inertia)| !inertia.is_physical()) {
             return Err(DynamicsError::Unphysical(name.clone()));
         }

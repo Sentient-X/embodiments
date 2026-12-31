@@ -9,7 +9,7 @@ import pytest
 
 from sx_embodiments.assembly import Pose, Subtree
 from sx_embodiments.assets import asset_manifest, asset_root, description_asset_uri
-from sx_embodiments.compose import MountedOn, RootMount
+from sx_embodiments.compose import Component, MountedOn, RootMount
 from sx_embodiments.composition import compose_build
 from sx_embodiments.errors import CompositionError, InterfaceMismatchError, SocketError
 from sx_embodiments.kinematics import Kinematics, Transform, compose, from_xyz_rpy
@@ -172,7 +172,7 @@ def test_a_fitted_socket_is_where_its_cut_hangs() -> None:
 
 def test_a_fitted_module_is_detachable() -> None:
     """Cut out and mated back, a fitted module leaves every vendor link where it was, carries
-    the same components, and means the same: its metric facts do not move with its seat."""
+    the same components, and means the same: its grasp centre is where its seat puts it."""
     rng = random.Random(16)
     for module, socket in _fitted_sockets():
         assert socket.fitted is not None
@@ -189,20 +189,22 @@ def test_a_fitted_module_is_detachable() -> None:
         found = link_poses(rejoined, joints, _root(source))
         for name, pose in expected.items():
             assert _close(pose, found[name]), (module.module_id, socket.name, name)
-        assert {c.instance: c for c in shipped.components()} == {
-            c.instance: c for c in reopened.components()
-        }
+        seated = {c.instance: c for c in shipped.components()}
+        assert seated == {c.instance: c for c in reopened.components()}
         seat = _pose(socket.pose)
         for component in socket.fitted.components:
             part = getattr(component, "part", None)
             centre = getattr(part, "grasp_centre_m", None)
             if centre is None:
                 continue
+            assert isinstance(component, Component)
             moved = [
                 sum(seat[4 * i + k] * centre[k] for k in range(3)) + seat[4 * i + 3]
                 for i in range(3)
             ]
-            assert moved == pytest.approx(list(centre), abs=1e-6), module.module_id
+            shown = seated[component.instance].part
+            assert isinstance(shown, GripperSpec) and shown.grasp_centre_m is not None
+            assert moved == pytest.approx(list(shown.grasp_centre_m), abs=1e-6), module.module_id
 
 
 def _root(urdf: bytes) -> str:

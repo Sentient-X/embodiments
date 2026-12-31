@@ -8,6 +8,7 @@ from typing import cast
 
 import pytest
 from sx_contracts import Sha256Digest
+from sx_contracts.identity import content_digest
 
 from sx_embodiments.calibration import (
     IDENTITY_TRANSFORM,
@@ -20,6 +21,7 @@ from sx_embodiments.calibration import (
     EvidenceKind,
     JointUnitCalibration,
     Measurement,
+    OtherCalibration,
     Residual,
     ResidualUnit,
     RigidCalibration,
@@ -161,7 +163,28 @@ def test_each_kind_round_trips_through_its_one_document(calibration: Calibration
     assert calibration_id(calibration_from_dict(document)) == calibration_id(calibration)
 
 
-def test_an_unknown_field_or_kind_is_refused() -> None:
+def test_a_calibration_of_another_kind_is_carried_whole() -> None:
+    document = {
+        "schema": "sx.calibration/v1",
+        "kind": "thermal_drift",
+        "measurement": MEASURED.to_dict(),
+        "unit": "motor-1",
+        "model": {"kind": "spline", "knots": [0, 1.0, 2.5e-7]},
+    }
+    before = json.dumps(document, sort_keys=True)
+    calibration = calibration_from_dict(document)
+    assert isinstance(calibration, OtherCalibration)
+    assert json.dumps(calibration_to_dict(calibration), sort_keys=True) == before
+    assert calibration_id(calibration) == content_digest(json.loads(before))
+    arm = _so101()
+    robot = resolve(arm, RobotConfiguration.of(arm.id, {}, (calibration,)), (calibration,))
+    assert robot.others == (calibration,)
+    # A kind this package reads is read as that kind, or not at all.
+    with pytest.raises(CalibrationError, match="not another kind"):
+        OtherCalibration("rigid", {}, MEASURED)
+
+
+def test_an_unknown_field_is_refused() -> None:
     """A field the reader would drop is one the id does not cover, so it is refused."""
     document = calibration_to_dict(_joint())
     with pytest.raises(CalibrationError):
@@ -177,8 +200,6 @@ def test_an_unknown_field_or_kind_is_refused() -> None:
     evidence = [{"kind": "image", "reference": "a" * 64, "note": "x"}]
     with pytest.raises(CalibrationError):
         calibration_from_dict({**camera, "measurement": {**measured, "evidence": evidence}})
-    with pytest.raises(CalibrationError):
-        calibration_from_dict({**document, "kind": "hand_eye"})
     with pytest.raises(CalibrationError):
         calibration_from_dict({**document, "schema": "sx.calibration/v0"})
 

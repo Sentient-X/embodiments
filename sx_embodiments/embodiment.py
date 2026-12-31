@@ -239,7 +239,24 @@ class Embodiment:
         recipe rendered, not the recipe, so a body read back from its document, or changed
         with ``replace``, has none until its recipe composes it again (``compose_document``).
         """
+        if isinstance(self._recipe, EmbodimentDefinition):
+            return None
         return cast("Composition | None", self._recipe)
+
+    @property
+    def definition(self) -> EmbodimentDefinition | None:
+        """The definition the body was built from: its modules, their sockets and which way it
+        faces, which is what a tool is refitted from
+        (:func:`sx_embodiments.composition.refit`). Outside the id like :attr:`composition`,
+        and absent for the same reasons: a body read from its document has none."""
+        return self._recipe if isinstance(self._recipe, EmbodimentDefinition) else None
+
+    def made_by(self, recipe: Composition | EmbodimentDefinition) -> Embodiment:
+        """The same body, carrying how it was made. Its own instance: a recipe belongs to one
+        body, never to every body with its content."""
+        carried = dataclasses.replace(self)
+        object.__setattr__(carried, "_recipe", recipe)
+        return carried
 
     @property
     def state(self) -> StateSpace:
@@ -1351,7 +1368,7 @@ def embodiment_from_definition(definition: EmbodimentDefinition) -> Embodiment:
         base_mount=definition.base_mount,
         operator_mounts=definition.operator_mounts,
         sites=definition.build.sites(),
-    )
+    ).made_by(definition)
 
 
 def packaged_assets(definition: EmbodimentDefinition) -> list[PackagedAsset]:

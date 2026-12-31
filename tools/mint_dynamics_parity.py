@@ -45,6 +45,7 @@ from sx_embodiments.calibration import (  # noqa: E402
     Measurement,
     calibration_to_dict,
 )
+from sx_embodiments.friction import BamFriction, FrictionState  # noqa: E402
 
 URDF = ROOT / "assets/sentient_static_upper_body/sentient_static_upper_body.urdf"
 FIXTURE = ROOT / "drivers/sx-embodiment-drivers/tests/fixtures/dynamics-parity.json"
@@ -164,8 +165,9 @@ def main() -> None:
     friction = [
         JointFriction(
             joint=joint,
-            coulomb=float(rng.uniform(0.1, 1.0)),
-            viscous=float(rng.uniform(0.05, 0.5)),
+            model=BamFriction(
+                coulomb=float(rng.uniform(0.1, 1.0)), viscous=float(rng.uniform(0.05, 0.5))
+            ).model,
             armature=float(rng.uniform(0.001, 0.05)),
         )
         for joint in arm_joints
@@ -184,14 +186,14 @@ def main() -> None:
     for item in calibration.links:
         body = mujoco.mj_name2id(calibrated, mujoco.mjtObj.mjOBJ_BODY, item.link)
         write_inertia(calibrated, body, np.array([item.mass, *item.first_moment, *item.inertia]))
-    for item in calibration.joints:
-        at = dof[tree.axes.index(item.joint)]
-        calibrated.dof_armature[at] = item.armature
-        calibrated.dof_damping[at] = item.viscous
-    calibrated_data = mujoco.MjData(calibrated)
     coulomb = np.zeros(len(tree.axes))
     for item in calibration.joints:
-        coulomb[tree.axes.index(item.joint)] = item.coulomb
+        law = BamFriction.of(item.model)
+        at = dof[tree.axes.index(item.joint)]
+        calibrated.dof_armature[at] = item.armature
+        calibrated.dof_damping[at] = law.viscous
+        coulomb[tree.axes.index(item.joint)] = law.coulomb
+    calibrated_data = mujoco.MjData(calibrated)
     calibrated_theta = tree.parameters(calibration)
 
     try:
@@ -265,12 +267,38 @@ def main() -> None:
     )
 
 
+def moving_friction(
+    terms: dict[str, float],
+    speed: np.ndarray,
+    acceleration: np.ndarray,
+    motor: np.ndarray,
+    external: np.ndarray,
+) -> np.ndarray:
+    """``JointFriction.torque`` of the fixture's flat terms at each sample."""
+    law = {k: v for k, v in terms.items() if k not in ("armature", "velocity_deadband")}
+    friction = JointFriction(
+        "j",
+        BamFriction(**law).model,
+        armature=terms["armature"],
+        velocity_deadband=terms.get("velocity_deadband", 0.0),
+    )
+    return np.array(
+        [
+            friction.torque(FrictionState(v, m, e), a, STICTION)
+            for v, a, m, e in zip(
+                speed.tolist(),
+                acceleration.tolist(),
+                motor.tolist(),
+                external.tolist(),
+                strict=True,
+            )
+        ]
+    )
+
+
 def mint_friction() -> None:
     """BAM-family joint friction (M1 to M5 terms all on) at random speeds and loads, from
-    ``sx_embodiments.calibrate.friction.moving_friction``, for ``JointFriction::torque``."""
-    from sx_embodiments.calibrate.friction import moving_friction
-    from sx_embodiments.calibration import FRICTION_TERMS, JointFriction
-
+    ``sx_embodiments.calibration.JointFriction.torque``, for the crate's."""
     rng = np.random.default_rng(7)
     cases = []
     for _ in range(8):
@@ -286,15 +314,15 @@ def mint_friction() -> None:
             "load_motor_stribeck": rng.uniform(0.0, 0.2),
             "load_external_stribeck": rng.uniform(0.0, 0.2),
         }
-        friction = JointFriction("j", **{k: float(terms[k]) for k in FRICTION_TERMS})
+        terms = {name: float(value) for name, value in terms.items()}
         speed = rng.uniform(-1.0, 1.0, 16)
         acceleration = rng.uniform(-5.0, 5.0, 16)
         motor = rng.uniform(-20.0, 20.0, 16)
         external = rng.uniform(-20.0, 20.0, 16)
-        torque = moving_friction(friction, speed, acceleration, motor, external, STICTION)
+        torque = moving_friction(terms, speed, acceleration, motor, external)
         cases.append(
             {
-                "friction": {k: float(terms[k]) for k in FRICTION_TERMS},
+                "friction": terms,
                 "speed": speed.tolist(),
                 "acceleration": acceleration.tolist(),
                 "motor": motor.tolist(),
@@ -305,12 +333,11 @@ def mint_friction() -> None:
     # The last case adds a velocity deadband (the reference arm's elbow): no friction below it,
     # rising over the stiction velocity past it, with speeds on both sides of it.
     deadband = {**cases[0]["friction"], "velocity_deadband": 0.3}
-    friction = JointFriction("j", **deadband)
     speed = np.concatenate([rng.uniform(-0.3, 0.3, 8), rng.uniform(-1.0, 1.0, 8)])
     acceleration = rng.uniform(-5.0, 5.0, 16)
     motor = rng.uniform(-20.0, 20.0, 16)
     external = rng.uniform(-20.0, 20.0, 16)
-    torque = moving_friction(friction, speed, acceleration, motor, external, STICTION)
+    torque = moving_friction(deadband, speed, acceleration, motor, external)
     cases.append(
         {
             "friction": deadband,

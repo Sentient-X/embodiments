@@ -88,7 +88,9 @@ python tools/identify_dynamics.py fit-friction --recording sweep-L.csv --recordi
   - M3: + load.
   - M4: + Stribeck load.
 - **Chooses a model** by error on the held-out last pass. A more complex model must win by 5 %.
-- **Leaves out M5.** BAM's directional split cannot be separated in place, because during a sweep the drive torque is gravity plus friction.
+- **Leaves out M5 and M6.** BAM's directional split, and the quadratic terms M6 adds to it, cannot be separated in place, because during a sweep the drive torque is gravity plus friction. A bench rig that varies the load can fit them (`fit_joint(..., models=("m5", "m6"))`), and the calibration and the driver carry both.
+
+Each result is a joint's `friction` of kind `bam`: the terms its model frees, by name. Friction of any other kind can be recorded in a calibration (`sx_embodiments.friction`); a station's driver evaluates `bam` only and refuses the rest.
 
 **Report per joint:** the chosen model, every model's held-out RMS, the forward/backward gravity gap, the parameters, and the segments rejected and why.
 
@@ -142,7 +144,7 @@ python tools/identify_dynamics.py fit --holds holds.csv --excitation left.csv --
 
 **To land it:**
 1. Merge the friction terms from `friction.json` into `dynamics.json`, one joint each; the sweep fit wins for friction.
-2. Add `dynamics.json` to the robot instance's selected calibrations: `RobotInstance.of(body.id, units, (..., calibration))`. `resolve` refuses it for any other description, or for units not placed in the instance.
+2. Check it in Python: `resolve(...).with_dynamics(body, (calibration,), buses)` refuses it for any other description, or for a bus the robot is not commissioned with, and `BodyDynamics.of(body, resolved)` gives its gravity and friction torque.
 3. On the station:
    - `Dynamics::of(urdf, UPRIGHT)?.calibrated(&DynamicsCalibration::parse(doc)?)?`
    - then `DamiaoChain::set_feedforward_limits` with each axis' torque bound.
@@ -180,7 +182,16 @@ python tools/import_reference_dynamics.py --reference-root <handoff>/reference_s
 
 `JointFriction.velocity_deadband`, which defaults to zero, feeds no friction forward below that speed. The handoff's elbow uses 0.02 rad/s. Its friction then rises over the file's single stiction velocity (0.01 rad/s), not the handoff's 0.03. That differs from the handoff by at most about 0.1 N·m, and only between 0.02 and 0.08 rad/s.
 
+## When a motor is replaced
+
+A fit's friction and rotor inertia are the motor's in that joint. `resolve(...).relationships(body)` sets them aside once the joint's `actuator` differs from the unit installed, and uses that motor's own bench calibration or its product's facts instead. The [README](../README.md) states the rule under "A joint and its actuator".
+
+- **Do not name the motors in a fit that a robot will run.** `DynamicsFit.calibration(...)` accepts `actuators={joint: serial}`, but no station reads a fit that carries one: `check_dynamics_set` refuses to assign it, and the station's own tools refuse the file.
+- **After replacing a motor, remove or repeat that joint's fit** and measure its zero again. A fit without a motor's name cannot show the swap, and neither can a bus address, because the new motor answers at it too: the station keeps feeding the old fit forward.
+- **Link inertials stay** when the replacement is the same product. Repeat the gravity holds if it is not.
+
 ## Not yet covered
 
-- Gear backlash, torque ripple and thermal drift. BAM's bench procedure identifies them per motor model and is the next model.
+- A bench procedure for one motor. Its result has a form, `ActuatorUnitCalibration` with method `motor_bench`; no tool here produces one.
+- Gear backlash, torque ripple and thermal drift.
 - Joint zeros. The plans assume the drive's zeros are true.

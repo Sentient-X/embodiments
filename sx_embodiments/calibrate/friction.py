@@ -1,11 +1,10 @@
 """In-place joint friction: BAM's model family, fitted from sweeps the mounted motors run.
 
 The model is Rhoban's "Better Actuator Models" (BAM, Duclusaud and Passault,
-https://github.com/Rhoban/bam at e9a619d, Apache-2.0; ``bam/model.py``, models M1 to M5),
+https://github.com/Rhoban/bam at 1a5cd29, Apache-2.0; ``bam/model.py``, models M1 to M6),
 reimplemented here as a closed form rather than BAM's simulation-rollout fit, because a mounted
-joint's sweep gives friction directly. ``sx_embodiment_drivers::JointFriction`` is the one
-real-time implementation; :func:`budget` and :func:`moving_friction` mirror it for fitting and
-for the simulator's motor model, and the crate's parity fixture holds the two equal.
+joint's sweep gives friction directly. :class:`~sx_embodiments.friction.BamFriction` is the
+law; :func:`budget` is its budget over arrays, which a fit evaluates thousands of times.
 
 A sweep moves one joint at constant speed through a sub-range while every other joint holds.
 In a constant-velocity segment the motor delivers ``tau = g(q) + f(q̇, tau, -g(q))``: gravity
@@ -17,9 +16,10 @@ ramp, a very slow move from rest, adds the torque at which motion starts: the fu
 standstill.
 
 :func:`fit_joint` fits M1 (Coulomb, viscous), M2 (+ Stribeck), M3 (+ load), M4 (M3 + Stribeck
-load) and M5 (directional load) by robust nonlinear least squares and keeps the model with the
-lowest error on a held-out pass (a more complex model must beat a simpler one by 5 %). M5's
-directional terms need backdriving to separate, so in place the choice is among M1 to M4.
+load), M5 (directional load) and M6 (+ quadratic load) by robust nonlinear least squares and
+keeps the model with the lowest error on a held-out pass (a more complex model must beat a
+simpler one by 5 %). M5's directional terms need backdriving to separate, and M6's quadratic
+ones with them, so in place the choice is among M1 to M4.
 :func:`segment_checks` rejects segments a contact or a stall corrupted before anything is fitted.
 """
 
@@ -35,10 +35,23 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..calibration import JointFriction
+from ..friction import BamFriction
 
 Array = NDArray[np.float64]
 
-#: The models, simplest first, with the terms each frees (BAM's M1 to M5).
+_DIRECTIONAL: Final = (
+    "coulomb",
+    "viscous",
+    "load_motor",
+    "load_external",
+    "stribeck",
+    "stribeck_velocity",
+    "stribeck_exponent",
+    "load_motor_stribeck",
+    "load_external_stribeck",
+)
+#: The models, simplest first, with the terms each frees (BAM's M1 to M6). ``load`` and
+#: ``load_stribeck`` are one coefficient for the drive's torque and the load's.
 MODELS: Final[dict[str, tuple[str, ...]]] = {
     "m1": ("coulomb", "viscous"),
     "m2": ("coulomb", "viscous", "stribeck", "stribeck_velocity", "stribeck_exponent"),
@@ -52,17 +65,8 @@ MODELS: Final[dict[str, tuple[str, ...]]] = {
         "stribeck_exponent",
         "load_stribeck",
     ),
-    "m5": (
-        "coulomb",
-        "viscous",
-        "load_motor",
-        "load_external",
-        "stribeck",
-        "stribeck_velocity",
-        "stribeck_exponent",
-        "load_motor_stribeck",
-        "load_external_stribeck",
-    ),
+    "m5": _DIRECTIONAL,
+    "m6": (*_DIRECTIONAL, "load_motor_quadratic", "load_external_quadratic"),
 }
 #: The models a mounted joint's sweeps can tell apart. In a quasi-static sweep the drive's
 #: torque is gravity's plus friction, so BAM's directional pair (M5) sees only the sum of its
@@ -72,57 +76,35 @@ IN_PLACE: Final = ("m1", "m2", "m3", "m4")
 COMPLEXITY_MARGIN: Final = 0.05
 
 
-def budget(friction: JointFriction, speed: Array, motor: Array, external: Array) -> Array:
-    """The friction budget, as ``JointFriction::budget``."""
-    moving = friction.coulomb + np.abs(
-        friction.load_external * external - friction.load_motor * motor
-    )
-    if friction.stribeck_velocity <= 0.0:
+def budget(law: BamFriction, speed: Array, motor: Array, external: Array) -> Array:
+    """:meth:`BamFriction.budget` over arrays."""
+    moving = law.coulomb + np.abs(law.load_external * external - law.load_motor * motor)
+    if law.stribeck_velocity <= 0.0:
         return moving
-    fade = np.exp(-(np.abs(speed / friction.stribeck_velocity) ** friction.stribeck_exponent))
+    fade = np.exp(-(np.abs(speed / law.stribeck_velocity) ** law.stribeck_exponent))
+    drive, load = np.abs(motor), np.abs(external)
+    quadratic = np.where(
+        np.sign(motor) == np.sign(external),
+        0.0,
+        (load < drive) * law.load_external_quadratic * external**2
+        + (load > drive) * law.load_motor_quadratic * motor**2,
+    )
     return moving + fade * (
-        friction.stribeck
-        + np.abs(friction.load_external_stribeck * external - friction.load_motor_stribeck * motor)
+        law.stribeck
+        + np.abs(law.load_external_stribeck * external - law.load_motor_stribeck * motor)
+        + quadratic
     )
 
 
-def moving_friction(
-    friction: JointFriction,
-    speed: Array,
-    acceleration: Array,
-    motor: Array,
-    external: Array,
-    stiction_velocity: float,
-) -> Array:
-    """``JointFriction::torque``: armature, viscous, and the budget with a smooth sign that
-    turns on only past the velocity deadband."""
-    sliding = np.maximum(np.abs(speed) - friction.velocity_deadband, 0.0)
-    return (
-        friction.armature * acceleration
-        + friction.viscous * speed
-        + np.tanh(sliding / stiction_velocity)
-        * np.sign(speed)
-        * budget(friction, speed, motor, external)
-    )
-
-
-def _friction(joint: str, model: str, values: Sequence[float], armature: float) -> JointFriction:
+def _law(model: str, values: Sequence[float]) -> BamFriction:
     named = dict(zip(MODELS[model], values, strict=True))
-    load = named.pop("load", 0.0)
-    load_stribeck = named.pop("load_stribeck", 0.0)
-    return JointFriction(
-        joint=joint,
-        coulomb=named.get("coulomb", 0.0),
-        viscous=named.get("viscous", 0.0),
-        armature=armature,
-        stribeck=named.get("stribeck", 0.0),
-        stribeck_velocity=named.get("stribeck_velocity", 0.0),
-        stribeck_exponent=named.get("stribeck_exponent", 0.0),
-        load_motor=named.get("load_motor", load),
-        load_external=named.get("load_external", load),
-        load_motor_stribeck=named.get("load_motor_stribeck", load_stribeck),
-        load_external_stribeck=named.get("load_external_stribeck", load_stribeck),
-    )
+    for term, pair in (
+        ("load", ("load_motor", "load_external")),
+        ("load_stribeck", ("load_motor_stribeck", "load_external_stribeck")),
+    ):
+        if term in named:
+            named.update(dict.fromkeys(pair, named.pop(term)))
+    return BamFriction(**named)
 
 
 _BOUNDS: Final[dict[str, tuple[float, float, float]]] = {
@@ -138,6 +120,8 @@ _BOUNDS: Final[dict[str, tuple[float, float, float]]] = {
     "load_external": (0.02, 0.0, 0.5),
     "load_motor_stribeck": (0.02, 0.0, 1.0),
     "load_external_stribeck": (0.02, 0.0, 1.0),
+    "load_motor_quadratic": (0.001, 0.0, 0.01),
+    "load_external_quadratic": (0.001, 0.0, 0.01),
 }
 
 
@@ -210,7 +194,8 @@ def segment_checks(segment: Segment, limits: SegmentLimits) -> str | None:
 class JointFit:
     joint: str
     model: str
-    friction: JointFriction
+    law: BamFriction
+    armature: float
     #: ``g(q) = A sin q + B cos q + C``.
     gravity: tuple[float, float, float]
     #: RMS torque error per model on the held-out pass, N·m.
@@ -220,6 +205,11 @@ class JointFit:
     rejected: tuple[Rejection, ...] = field(default=())
     #: Gravity disagreement between forward and backward at matched q, N·m (RMS).
     direction_gap: float = 0.0
+
+    @property
+    def friction(self) -> JointFriction:
+        """The joint's entry in a dynamics calibration."""
+        return JointFriction(self.joint, self.law.model, self.armature)
 
 
 def _gravity(q: Array, a: float, b: float, c: float) -> Array:
@@ -245,14 +235,12 @@ def _stack(segments: Sequence[Segment]) -> tuple[Array, Array, Array, Array]:
     return q, v, tau, direction
 
 
-def _predict(
-    model: str, values: Array, q: Array, v: Array, tau: Array, direction: Array, joint: str
-) -> Array:
+def _predict(model: str, values: Array, q: Array, v: Array, tau: Array, direction: Array) -> Array:
     a, b, c = values[:3]
-    friction = _friction(joint, model, values[3:].tolist(), 0.0)
+    law = _law(model, values[3:].tolist())
     g = _gravity(q, a, b, c)
     # Moving or breaking away: the drive overcomes the whole budget in the direction of motion.
-    return g + direction * budget(friction, v, tau, -g) + friction.viscous * v
+    return g + direction * budget(law, v, tau, -g) + law.viscous * v
 
 
 def fit_joint(
@@ -286,7 +274,7 @@ def fit_joint(
         upper = [np.inf] * 3 + [_BOUNDS[name][2] for name in MODELS[model]]
 
         def residual(x: Array) -> Array:
-            return _predict(model, x, q, v, tau, direction, joint) - tau
+            return _predict(model, x, q, v, tau, direction) - tau
 
         result = least_squares(
             residual,
@@ -299,7 +287,7 @@ def fit_joint(
 
     def rms(model: str, values: Array, data: Sequence[Segment]) -> float:
         q, v, tau, direction = _stack(data)
-        error = _predict(model, values, q, v, tau, direction, joint) - tau
+        error = _predict(model, values, q, v, tau, direction) - tau
         return math.sqrt(float(np.mean(error**2)))
 
     held_out: dict[str, float] = {}
@@ -311,11 +299,13 @@ def fit_joint(
             chosen = model
     values = solve(chosen, kept)
     a, b, c = (float(x) for x in values[:3])
-    gap = _direction_gap(kept, (a, b, c), _friction(joint, chosen, values[3:].tolist(), 0.0))
+    law = _law(chosen, values[3:].tolist())
+    gap = _direction_gap(kept, (a, b, c), law)
     return JointFit(
         joint=joint,
         model=chosen,
-        friction=_friction(joint, chosen, values[3:].tolist(), armature),
+        law=law,
+        armature=armature,
         gravity=(a, b, c),
         held_out=held_out,
         fitted=rms(chosen, values, kept),
@@ -325,7 +315,7 @@ def fit_joint(
 
 
 def _direction_gap(
-    segments: Sequence[Segment], gravity: tuple[float, float, float], friction: JointFriction
+    segments: Sequence[Segment], gravity: tuple[float, float, float], law: BamFriction
 ) -> float:
     """Forward and backward passes each imply gravity once their friction is taken off; the
     RMS of the two estimates' difference on a shared grid of ``q``."""
@@ -337,8 +327,8 @@ def _direction_gap(
         g = _gravity(segment.position, *gravity)
         implied = (
             segment.torque
-            - direction * budget(friction, segment.velocity, segment.torque, -g)
-            - friction.viscous * segment.velocity
+            - direction * budget(law, segment.velocity, segment.torque, -g)
+            - law.viscous * segment.velocity
         )
         estimates[direction].append((segment.position, implied))
     if not estimates[1] or not estimates[-1]:

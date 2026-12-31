@@ -44,3 +44,44 @@ def test_every_body_draws_every_link_with_geometry_within_its_budget(name: str) 
     shaped = {link.get("name", "") for link in root.findall("link") if link.find(tag) is not None}
     drawn = {link["name"] for link in document["links"] if link["triangles"] > 0}
     assert shaped and shaped <= drawn, sorted(shaped - drawn)
+
+
+@pytest.mark.parametrize("name", list(BODIES))
+def test_every_body_states_its_facts_with_a_unit_for_every_ready_joint(name: str) -> None:
+    from sx_embodiments.render_pack import body_facts
+
+    facts = body_facts(BODIES[name][name])
+    anatomy, roles, units = facts["anatomy"], facts["roles"], facts["units"]
+    assert isinstance(anatomy, dict) and isinstance(roles, dict) and isinstance(units, dict)
+    ready = anatomy["ready"]
+    assert isinstance(ready, dict) and units.keys() == ready.keys()
+    assert set(units.values()) <= {"rad", "m"}
+    assert anatomy["embodiment"] == roles["embodiment"] == str(BODIES[name][name].id)
+
+
+@pytest.mark.parametrize("name", ["so101", "yubi"])
+def test_only_the_viewers_pack_carries_body_facts(name: str) -> None:
+    """``sx-teach`` identifies a recorded take by the committed pack's bytes, which
+    :func:`build` renders, so a fact for a page never enters them."""
+    from sx_embodiments.render_pack import body_facts, build, for_viewer
+
+    body = BODIES[name][name]
+    built = build(body, name=name, viewing=viewing_of(name))
+    served = for_viewer(body)
+    plain, shown = json.loads(built.document), json.loads(served.document)
+    assert "body" not in plain
+    assert shown.pop("body") == json.loads(json.dumps(body_facts(body)))
+    assert shown == plain
+    assert {**served.files, "pack.json": b""} == {**built.files, "pack.json": b""}
+
+
+def test_a_body_whose_facts_cannot_be_derived_still_draws(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sx_embodiments import render_pack
+    from sx_embodiments.urr import RoleError
+
+    def refuse(_body: object) -> None:
+        raise RoleError("two frames claim one role")
+
+    monkeypatch.setattr(render_pack, "roles", refuse)
+    served = render_pack.for_viewer(BODIES["so101"]["so101"])
+    assert "body" not in json.loads(served.document)

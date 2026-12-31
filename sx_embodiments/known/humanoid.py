@@ -432,8 +432,8 @@ UPPER_BODY_COMPONENTS: Final = (
 )
 
 #: The torso and arms. The neck and hip seats are the cut joints' parents and origins in the
-#: vendor URDF; a gripper meets a wrist at the wrist-yaw link's frame, the last link the CAD
-#: models (the flange face's offset from it is not captured).
+#: vendor URDF; a gripper's frame is the wrist-yaw link's, the last link the CAD models, and the
+#: interface's face is where that link's solid ends.
 UPPER_BODY_MODULE: Final = Module(
     module_id=ModuleId("sentient-humanoid-upper-body"),
     label="Sentient humanoid torso and arms",

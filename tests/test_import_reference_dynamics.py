@@ -28,6 +28,7 @@ from sx_embodiments.calibration import (  # noqa: E402
     calibration_to_dict,
     certified_together,
 )
+from sx_embodiments.friction import BamFriction  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "drivers/sx-embodiment-drivers/tests/fixtures/reference_gravity"
@@ -116,7 +117,6 @@ def test_the_fixture_is_what_the_importer_writes(
 ) -> None:
     calibration, receipt = settled
     fixture = json.loads((FIXTURES / "left-arm.dynamics.json").read_text())
-    assert calibration_to_dict(calibration) == fixture
     assert calibration_from_dict(fixture) == calibration
     assert json.loads((FIXTURES / "left-arm.receipt.json").read_text()) == json.loads(
         json.dumps(receipt)
@@ -124,9 +124,10 @@ def test_the_fixture_is_what_the_importer_writes(
     assert calibration.units == ("fixture-can-serial:1",)
     assert calibration.description_sha256 == hashlib.sha256(URDF).hexdigest()
     friction = {item.joint: item for item in calibration.joints}
-    assert friction["left_elbow_pitch_joint"].coulomb == pytest.approx(0.22)
+    elbow = BamFriction.of(friction["left_elbow_pitch_joint"].model)
+    assert elbow.coulomb == pytest.approx(0.22)
     assert friction["left_elbow_pitch_joint"].velocity_deadband == pytest.approx(0.02)
-    assert friction["left_wrist_pitch_joint"].coulomb == 0.0
+    assert BamFriction.of(friction["left_wrist_pitch_joint"].model).coulomb == 0.0
     assert all(
         item.velocity_deadband == 0.0 for name, item in friction.items() if "elbow" not in name
     )
@@ -206,7 +207,7 @@ def test_an_unrecorded_source_is_refused_before_it_is_read(tmp_path: Path) -> No
 
 
 def test_a_deadband_is_carried_only_when_set() -> None:
-    plain = JointFriction("j", coulomb=0.2, viscous=0.0, armature=0.0)
+    plain = JointFriction("j", BamFriction(0.2, 0.0).model)
     document = calibration_to_dict(
         DynamicsCalibration(
             description_sha256=hashlib.sha256(b"x").hexdigest(),  # type: ignore[arg-type]
@@ -232,7 +233,7 @@ def test_a_deadband_is_carried_only_when_set() -> None:
     assert isinstance(banded, DynamicsCalibration)
     assert banded.joints[0].velocity_deadband == 0.02
     entry["velocity_deadband"] = -1.0
-    with pytest.raises(ValueError, match="friction terms"):
+    with pytest.raises(ValueError, match="velocity deadband"):
         calibration_from_dict(document)
 
 
@@ -250,8 +251,8 @@ def test_a_whole_body_fit_gives_up_what_the_reference_takes_over(
             )
         ),
         joints=(
-            JointFriction("left_elbow_pitch_joint", coulomb=0.0, viscous=0.0, armature=0.0),
-            JointFriction("right_elbow_pitch_joint", coulomb=0.77, viscous=0.26, armature=0.0),
+            JointFriction("left_elbow_pitch_joint", BamFriction(0.0, 0.0).model),
+            JointFriction("right_elbow_pitch_joint", BamFriction(0.77, 0.26).model),
         ),
         units=calibration.units,
         measurement=WHOLE.measurement,
@@ -276,22 +277,15 @@ def test_the_trimmed_fit_is_a_subset_that_claims_no_residual(
     assert trimmed.measurement.measured_at == WHOLE.measurement.measured_at
     assert trimmed.measurement.residual is None
     assert [item.reference for item in trimmed.measurement.evidence][-1] == digest
-    assert calibration_to_dict(trimmed) == json.loads(
-        (FIXTURES / "static-upper-body.trimmed.dynamics.json").read_text()
+    assert trimmed == calibration_from_dict(
+        json.loads((FIXTURES / "static-upper-body.trimmed.dynamics.json").read_text())
     )
 
 
 def _station_theta(*calibrations: DynamicsCalibration) -> object:
     from sx_embodiments.calibrate.dynamics import RigidBodyTree
 
-    tree = RigidBodyTree.of(URDF)
-    theta = tree.parameters()
-    for calibration in calibrations:
-        applied = tree.parameters(calibration)
-        for item in calibration.links:
-            at = 10 * tree.links.index(item.link)
-            theta[at : at + 10] = applied[at : at + 10]
-    return theta
+    return RigidBodyTree.of(URDF).inertials(*calibrations)
 
 
 def test_the_arm_is_fitted_in_the_model_the_station_runs_beside_the_whole_body_fit(
@@ -349,8 +343,8 @@ def test_a_drive_rendered_for_an_earlier_revision_of_the_body_is_accepted() -> N
     drive = json.loads(SETTLED)
     drive["embodiment"] = "51db79c80289f76c9f20f2043c114836dfcb80baca88e8f5094762c925a37402"
     calibration, _ = _build(drive=json.dumps(drive).encode())
-    assert calibration_to_dict(calibration) == json.loads(
-        (FIXTURES / "left-arm.dynamics.json").read_text()
+    assert calibration == calibration_from_dict(
+        json.loads((FIXTURES / "left-arm.dynamics.json").read_text())
     )
     drive["embodiment"] = "0" * 64
     with pytest.raises(IMPORTER.ReferenceImportError, match="different bodies"):

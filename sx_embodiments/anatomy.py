@@ -18,8 +18,9 @@ body's joints itself.
   head's two eyes are one gaze), with the joints that turn them. One with joints is where
   active perception acts. A camera nothing turns and nobody wears is a fixed view of the
   scene, a gaze of its own.
-* ``groups`` are each component's description joints in state order, and ``ready`` the
-  work-ready position of every joint whose chain declares one.
+* ``groups`` are each component's description joints in state order, and ``ready`` a
+  position for every joint that has one: its chain's declared work-ready position, else the
+  position nearest zero inside its limits.
 
 Everything here is the design: a unit's measured mounts and zeros are its instance's
 (:meth:`sx_embodiments.instance.ResolvedInstance.kinematics`), and whether a tool point was
@@ -44,7 +45,8 @@ from .embodiment import Embodiment
 from .errors import EmbodimentError, GripperKinematicsError, UnknownEmbodimentError
 from .frames import FrameDeclarationError, sides
 from .identity import EmbodimentId
-from .kinematics import JointType, Kinematics, Transform
+from .kinematics import JointType, Kinematics, KinematicsError, Transform, compose
+from .known import facing
 from .layout import Bounds
 from .parts import CameraSpec, ChainSpec, GripperSpec, Limb
 from .tool_frames import Jaws, ToolFrame, tool_frames
@@ -87,6 +89,10 @@ class Hand:
     #: A person carries it: an operator mount holds it, or a free joint lies between the root
     #: and the tool, so no joint position places it.
     held: bool
+    #: The grasp frame as a pose in :attr:`frame`: origin at the grasp point, ``x`` along the
+    #: approach, ``y`` along the line the jaws close on. It means the same on every jawed hand,
+    #: so two hands whose tool frames differ correspond by it. ``None`` for a tool with no jaws.
+    grasp: Transform | None = None
 
     @property
     def frame(self) -> str:
@@ -140,6 +146,7 @@ class Hand:
             "views": list(self.views),
             "tracked": self.tracked,
             "held": self.held,
+            "grasp": None if self.grasp is None else list(self.grasp),
         }
 
 
@@ -178,7 +185,9 @@ class Gaze:
         count = float(len(placed))
         origin = _mean(placed, 3, count)
         axis = _mean(placed, 2, count)
-        norm = math.sqrt(sum(value * value for value in axis))
+        # Added in order: ``sum`` compensates its rounding on some interpreters, and a recorded
+        # look point must come out the same number wherever it is read.
+        norm = math.sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2])
         if norm < 1e-9:
             raise AnatomyError(f"gaze {self.name!r}: its cameras look in opposing directions")
         return origin, (axis[0] / norm, axis[1] / norm, axis[2] / norm)
@@ -212,7 +221,8 @@ class Anatomy:
     gazes: tuple[Gaze, ...]
     #: Each component's description joints, in state order.
     groups: Mapping[str, tuple[str, ...]]
-    #: The work-ready position of every joint whose chain declares one.
+    #: A position for every one-dof joint: the declared work-ready one, else the one nearest
+    #: zero inside its limits. Total, so a program never fills a gap itself.
     ready: Mapping[str, float]
 
     def hand(self, name: str) -> Hand:
@@ -304,7 +314,10 @@ def _carried(kinematics: Kinematics, root: str, frame: str) -> tuple[tuple[str, 
 
 def anatomy(embodiment: Embodiment) -> Anatomy:
     """``embodiment``'s anatomy, derived once per body id and per facing."""
-    front = None if embodiment.composition is None else embodiment.composition.front
+    try:
+        front = facing(embodiment)
+    except UnknownEmbodimentError:
+        front = None
     return _anatomy(embodiment.id, front, _Body(embodiment))
 
 
@@ -402,6 +415,7 @@ def _anatomy(identity: EmbodimentId, front: object, body: _Body) -> Anatomy:
                 taken.add(camera.instance)
         gripper = component.part if isinstance(component.part, GripperSpec) else None
         name = side.value if side is not None and sided.count(side) == 1 else tool.component
+        drive = tuple(groups.get(tool.component, ())) if gripper is not None else ()
         hands.append(
             Hand(
                 name=name,
@@ -411,11 +425,12 @@ def _anatomy(identity: EmbodimentId, front: object, body: _Body) -> Anatomy:
                 arm=arm,
                 base=base,
                 joints=joints,
-                drive=tuple(groups.get(tool.component, ())) if gripper is not None else (),
+                drive=drive,
                 gripper=gripper,
                 views=tuple(views),
                 tracked=None if mount is None else mount[1],
                 held=held or mount is not None,
+                grasp=_grasp(kinematics, tool, tool_point(kinematics, tool) or tool.frame, drive),
             )
         )
     gazes: list[Gaze] = []
@@ -456,5 +471,86 @@ def _anatomy(identity: EmbodimentId, front: object, body: _Body) -> Anatomy:
         tuple(hands),
         tuple(gazes),
         MappingProxyType({name: tuple(joints) for name, joints in groups.items()}),
-        MappingProxyType(ready_pose(embodiment)),
+        MappingProxyType(_ready(embodiment, kinematics)),
     )
+
+
+def _cross(
+    a: tuple[float, float, float], b: tuple[float, float, float]
+) -> tuple[float, float, float]:
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _hinge(
+    kinematics: Kinematics, frame: str, drive: tuple[str, ...]
+) -> tuple[float, float, float] | None:
+    """The axis the jaws turn about, in ``frame``: the first of the ``drive`` joints that is a
+    hinge fixed in it. ``None`` for jaws that slide."""
+    for name in drive:
+        joint = kinematics.joints[name]
+        if joint.type not in (JointType.REVOLUTE, JointType.CONTINUOUS):
+            continue
+        if not kinematics.is_rigid(frame, joint.parent):
+            continue
+        at, axis = compose(kinematics.pose(frame, joint.parent), joint.origin), joint.axis
+        return (
+            at[0] * axis[0] + at[1] * axis[1] + at[2] * axis[2],
+            at[4] * axis[0] + at[5] * axis[1] + at[6] * axis[2],
+            at[8] * axis[0] + at[9] * axis[1] + at[10] * axis[2],
+        )
+    return None
+
+
+def _grasp(
+    kinematics: Kinematics, tool: ToolFrame, frame: str, drive: tuple[str, ...]
+) -> Transform | None:
+    """The grasp frame of a jawed tool, as a pose in ``frame``: its origin at the grasp point,
+    ``x`` along the approach, ``y`` along the line the jaws close on, ``z`` completing them.
+    Every jawed hand has one and it means the same on each, so two hands with different tool
+    frames correspond by it. ``None`` for a tool with no jaws.
+
+    The tool's approach runs from its mount to the grasp point, and a mount can stand beside the
+    plane its jaws swing in. Jaws that turn on a hinge (one of the ``drive`` joints) say where
+    that plane is: ``z`` is then the hinge, made normal to ``y``, and ``x`` lies in the plane."""
+    grip = tool.grip
+    if not isinstance(grip, Jaws):
+        return None
+    x, y = grip.approach_axis, grip.closing_axis
+    z = _cross(x, y)
+    hinge = _hinge(kinematics, tool.frame, drive)
+    if hinge is not None:
+        along = math.sumprod(hinge, y)
+        across = (hinge[0] - along * y[0], hinge[1] - along * y[1], hinge[2] - along * y[2])
+        scale = math.copysign(1.0 / math.hypot(*across), math.sumprod(across, z))
+        z = (across[0] * scale, across[1] * scale, across[2] * scale)
+        x = _cross(y, z)
+    p = grip.grasp_point_m
+    in_tool: Transform = (
+        x[0], y[0], z[0], p[0],
+        x[1], y[1], z[1], p[1],
+        x[2], y[2], z[2], p[2],
+        0.0, 0.0, 0.0, 1.0,
+    )  # fmt: skip
+    try:
+        return compose(kinematics.pose(frame, tool.frame), in_tool)
+    except KinematicsError:
+        return None  # a joint lies between the pose frame and the tool frame
+
+
+def _ready(embodiment: Embodiment, kinematics: Kinematics) -> dict[str, float]:
+    """A position for every joint that has one: the chain's declared work-ready position,
+    else the position nearest zero inside the joint's limits."""
+    declared = ready_pose(embodiment)
+    out: dict[str, float] = {}
+    for name in kinematics.independent:
+        joint = kinematics.joints[name]
+        if joint.type not in (JointType.REVOLUTE, JointType.CONTINUOUS, JointType.PRISMATIC):
+            continue  # a free placement: a person or the floor holds it, no position does
+        if name in declared:
+            out[name] = declared[name]
+            continue
+        limit = joint.limit
+        lower = -math.inf if limit is None or limit.lower is None else limit.lower
+        upper = math.inf if limit is None or limit.upper is None else limit.upper
+        out[name] = min(max(0.0, lower), upper)
+    return out

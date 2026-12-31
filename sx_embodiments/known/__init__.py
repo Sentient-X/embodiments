@@ -41,8 +41,15 @@ from .static_upper_body import STATIC_UPPER_BODY_SPEC
 from .stations import PIPERX_STATION_SPEC
 from .universal_robots import UR5E_SPEC, UR10E_SPEC
 from .yor import YOR_SPEC
-from .yubi import YUBI_SPEC
-from .yubi_parallel import YUBI_PARALLEL_SPEC, YUBI_PARALLEL_V2_SPEC
+from .yubi import YUBI_LEFT_HAND, YUBI_RIGHT_HAND, YUBI_SPEC
+from .yubi_parallel import (
+    YUBI_PARALLEL_LEFT_HAND,
+    YUBI_PARALLEL_RIGHT_HAND,
+    YUBI_PARALLEL_SPEC,
+    YUBI_PARALLEL_V2_LEFT_HAND,
+    YUBI_PARALLEL_V2_RIGHT_HAND,
+    YUBI_PARALLEL_V2_SPEC,
+)
 
 _ALL_SPECS: Final[tuple[EmbodimentDefinition, ...]] = (
     PIPER_SPEC,
@@ -218,11 +225,14 @@ def front_of(name: str) -> Direction | None:
 
 
 def facing(embodiment: Embodiment) -> Direction | None:
-    """Which way a body faces along its root link: a composed body's own front
-    (:class:`~sx_embodiments.composition.Composition`), else the one its registry module
-    declares. Raises `UnknownEmbodimentError` for a body that is neither."""
+    """Which way a body faces along its root link: the front its own recipe states
+    (:class:`~sx_embodiments.composition.Composition`, or its definition), else the one the
+    registry declares for its name. Raises `UnknownEmbodimentError` for a body with neither."""
     if embodiment.composition is not None:
         return embodiment.composition.front
+    definition = embodiment.definition
+    if definition is not None and definition.front is not None:
+        return definition.front
     return front_of(str(embodiment.name))
 
 
@@ -322,8 +332,20 @@ def definitions() -> tuple[EmbodimentDefinition, ...]:
     return (*_ALL_SPECS, *(entry.spec for entry in DEVELOPMENT_EMBODIMENTS.values()))
 
 
+#: Tools no registered body is built from: a handheld's hands, offered for a robot's wrist.
+_TOOLS: Final = (
+    YUBI_LEFT_HAND,
+    YUBI_RIGHT_HAND,
+    YUBI_PARALLEL_LEFT_HAND,
+    YUBI_PARALLEL_RIGHT_HAND,
+    YUBI_PARALLEL_V2_LEFT_HAND,
+    YUBI_PARALLEL_V2_RIGHT_HAND,
+)
+
+
 def modules() -> tuple[Module, ...]:
-    """Every module the registry's bodies are built from, fitted ones included, once each."""
+    """Every module the registry's bodies are built from, fitted ones included, once each, and
+    the tools it offers beside them."""
     found: dict[str, Module] = {}
 
     def visit(module: Module) -> None:
@@ -339,6 +361,8 @@ def modules() -> tuple[Module, ...]:
     for definition in definitions():
         for entry in (*definition.build.placed, *definition.build.mates):
             visit(entry.module)
+    for tool in _TOOLS:
+        visit(tool)
     return tuple(found.values())
 
 

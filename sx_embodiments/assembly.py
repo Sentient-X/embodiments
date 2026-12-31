@@ -32,7 +32,7 @@ from typing import Final, cast
 from .assets import PackagedAsset
 from .compose import Component, MountedOn, RootMount
 from .errors import CompositionError
-from .kinematics import compose, from_xyz_rpy
+from .kinematics import Transform, compose, from_xyz_rpy, invert
 
 #: The note the registry's inspection layouts carry in their committed bytes.
 INSPECTION_NOTE = (
@@ -71,7 +71,16 @@ class Pose:
 
     def compose(self, child: Pose) -> Pose:
         """Place a child pose through this nominal parent pose (parent_from_child)."""
-        matrix = compose(from_xyz_rpy(self.xyz, self.rpy), from_xyz_rpy(child.xyz, child.rpy))
+        return Pose._of(
+            compose(from_xyz_rpy(self.xyz, self.rpy), from_xyz_rpy(child.xyz, child.rpy))
+        )
+
+    def inverse(self) -> Pose:
+        """The parent's pose in the child (child_from_parent)."""
+        return Pose._of(invert(from_xyz_rpy(self.xyz, self.rpy)))
+
+    @staticmethod
+    def _of(matrix: Transform) -> Pose:
         horizontal = math.hypot(matrix[0], matrix[4])
         pitch = math.atan2(-matrix[8], horizontal)
         if horizontal > 1e-12:
@@ -88,20 +97,33 @@ class Pose:
 
 
 @dataclass(frozen=True, slots=True)
+class AtLink:
+    """A cut at a link instead of a joint, for a part whose base the source draws on the link
+    its host moves: a gripper whose housing *is* the wrist-roll link.
+
+    The link's solids and everything hanging from it are the part. The link itself stays on
+    the host, bare, because the joint that moves it is the host's.
+    """
+
+    link: str
+
+
+@dataclass(frozen=True, slots=True)
 class Subtree:
-    """The part of one description below a joint, or from its root without some joints.
+    """The part of one description below a cut, or from its root without some parts.
 
     ``below`` names the joint the part hangs from. The part keeps that joint, so a revolute
     hip still moves, under a root link named ``<joint>_mount``; the joint's origin moves onto
     the member's mount (:meth:`pose`) and the joint itself sits at the identity, which leaves
-    every link where the source put it. Without ``below`` the part is rooted where the source
-    is. ``without`` names joints whose whole subtrees stay out: the legs an upper body leaves,
-    the head a neck replaces.
+    every link where the source put it. Below an :class:`AtLink` the part's root is that link's
+    solids, named ``<link>_mount``, at the link's own frame. Without ``below`` the part is
+    rooted where the source is. ``without`` names the cuts whose parts stay out: the legs an
+    upper body leaves, the head a neck replaces.
     """
 
     source: PackagedAsset
-    below: str | None = None
-    without: tuple[str, ...] = ()
+    below: str | AtLink | None = None
+    without: tuple[str | AtLink, ...] = ()
 
     def _tree(self) -> ET.Element:
         return ET.fromstring(self.source.path().read_bytes())
@@ -114,19 +136,28 @@ class Subtree:
 
     @property
     def mount_link(self) -> str | None:
-        return None if self.below is None else f"{self.below}_mount"
+        match self.below:
+            case None:
+                return None
+            case AtLink(link):
+                return f"{link}_mount"
+            case joint:
+                return f"{joint}_mount"
 
     def parent(self) -> str | None:
         """The source link the part hung from; ``None`` for a part rooted where the source is."""
         if self.below is None:
             return None
+        if isinstance(self.below, AtLink):
+            return self.below.link
         parent = self._joint(self._tree(), self.below).find("parent")
         assert parent is not None
         return parent.attrib["link"]
 
     def pose(self) -> Pose:
-        """Where the part's root sits on :meth:`parent`: the cut joint's own origin."""
-        if self.below is None:
+        """Where the part's root sits on :meth:`parent`: the cut joint's own origin, or the
+        link's own frame."""
+        if self.below is None or isinstance(self.below, AtLink):
             return Pose()
         origin = self._joint(self._tree(), self.below).find("origin")
         if origin is None:
@@ -146,15 +177,25 @@ class Subtree:
             parent = joint.find("parent")
             assert parent is not None
             children.setdefault(parent.attrib["link"], []).append(joint)
-        for name in self.without:
-            self._joint(robot, name)
-        cut = None if self.below is None else self._joint(robot, self.below)
-        start = _root_link(robot) if cut is None else _child(cut)
+        links = {link.get("name") for link in robot.findall("link")}
+        bare: set[str] = set()
+        for left_out in self.without:
+            if isinstance(left_out, AtLink):
+                bare.add(left_out.link)
+            else:
+                self._joint(robot, left_out)
+        at = self.below.link if isinstance(self.below, AtLink) else None
+        for name in (*bare, *(() if at is None else (at,))):
+            if name not in links:
+                raise CompositionError(self.source.relpath, f"the description has no link {name!r}")
+        cut = self._joint(robot, self.below) if isinstance(self.below, str) else None
+        start = at or (_root_link(robot) if cut is None else _child(cut))
         kept_links = {start}
         kept_joints: list[ET.Element] = [] if cut is None else [cut]
         stack = [start]
         while stack:
-            for joint in children.get(stack.pop(), []):
+            link = stack.pop()
+            for joint in () if link in bare else children.get(link, []):
                 if joint.get("name") in self.without:
                     continue
                 kept_joints.append(joint)
@@ -174,7 +215,9 @@ class Subtree:
             assert self.mount_link is not None
             ET.SubElement(part, "link", {"name": self.mount_link})
         for item in robot:
-            if item.tag == "link" and item.get("name") in kept_links:
+            if item.tag == "link" and item.get("name") in bare & kept_links:
+                ET.SubElement(part, "link", dict(item.attrib))
+            elif item.tag == "link" and item.get("name") in kept_links:
                 part.append(copy.deepcopy(item))
             elif item.tag == "joint" and item in kept_joints:
                 joint = copy.deepcopy(item)
@@ -188,7 +231,16 @@ class Subtree:
                 part.append(joint)
             elif item.tag not in ("link", "joint") and _keeps(item, kept_links, kept_joints):
                 part.append(copy.deepcopy(item))
+        if at is not None and self.mount_link is not None:
+            _rename_link(part, at, self.mount_link)
         return ET.tostring(part, encoding="utf-8")
+
+
+def _rename_link(robot: ET.Element, old: str, new: str) -> None:
+    for tag, key in (("link", "name"), ("joint/parent", "link"), ("gazebo", "reference")):
+        for element in robot.findall(tag):
+            if element.get(key) == old:
+                element.set(key, new)
 
 
 def _child(joint: ET.Element) -> str:

@@ -5,14 +5,14 @@ from __future__ import annotations
 import math
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from typing import cast
+from typing import Final, cast
 
 from sx_contracts.identity import JsonValue
 
 from .buses import driven_axes
 from .calibration import (
-    FRICTION_TERMS,
     UNCALIBRATED_ZERO,
+    ActuatorUnitCalibration,
     CalibrationError,
     CameraUnitCalibration,
     DynamicsCalibration,
@@ -21,6 +21,7 @@ from .calibration import (
     calibration_from_dict,
 )
 from .embodiment import Embodiment
+from .friction import BAM, BamFriction, FrictionModel, ShaftFriction
 from .instance import joint_calibration_unit
 from .layout import ActuatorBus, Bounds
 
@@ -290,14 +291,52 @@ def dynamics_readings(record: DynamicsCalibration) -> Iterator[Reading]:
                 link.link, "center_of_mass", "m", tuple(v / link.mass for v in link.first_moment)
             )
         yield Reading(link.link, "inertia", "kg·m²", link.inertia)
-    units = {
-        "coulomb": "N·m",
-        "viscous": "N·m·s/rad",
-        "armature": "kg·m²",
-        "stribeck": "N·m",
-        "stribeck_velocity": "rad/s",
-        "velocity_deadband": "rad/s",
-    }
     for friction in record.joints:
-        for term in (*FRICTION_TERMS, "velocity_deadband"):
-            yield Reading(friction.joint, term, units.get(term, ""), (getattr(friction, term),))
+        yield from _friction_readings(friction.joint, friction.model)
+        yield Reading(friction.joint, "armature", "kg·m²", (friction.armature,))
+        yield Reading(friction.joint, "velocity_deadband", "rad/s", (friction.velocity_deadband,))
+
+
+def actuator_readings(record: ActuatorUnitCalibration) -> Iterator[Reading]:
+    """One motor's own numbers, at its output shaft; the target is the unit."""
+    unit = record.unit or ""
+    if record.friction is not None:
+        yield from shaft_readings(unit, record.friction)
+    if record.armature is not None:
+        yield Reading(unit, "armature", "kg·m²", (record.armature,))
+    if record.torque_constant is not None:
+        yield Reading(unit, "torque_constant", "N·m/A", (record.torque_constant,))
+
+
+def shaft_readings(target: str, friction: ShaftFriction) -> Iterator[Reading]:
+    """One shaft's whole friction; ``target`` names the shaft, a joint's or a motor's."""
+    yield from _friction_readings(target, friction.model)
+    yield Reading(target, "stiction_velocity", "rad/s", (friction.stiction_velocity,))
+    yield Reading(target, "velocity_deadband", "rad/s", (friction.velocity_deadband,))
+
+
+_BAM_UNITS: Final = {
+    "coulomb": "N·m",
+    "viscous": "N·m·s/rad",
+    "stribeck": "N·m",
+    "stribeck_velocity": "rad/s",
+    "load_motor_quadratic": "1/(N·m)",
+    "load_external_quadratic": "1/(N·m)",
+}
+
+
+def _friction_readings(target: str, model: FrictionModel) -> Iterator[Reading]:
+    """A model's every parameter. Any kind but ``bam`` names its own, and what they measure is
+    that kind's to say: one that is not a number is named without a value, and a model with no
+    parameters is named by its kind, so no friction a robot carries is left out."""
+    if model.kind == BAM:
+        for term, value in BamFriction.of(model).terms.items():
+            yield Reading(target, term, _BAM_UNITS.get(term, ""), (value,))
+        return
+    if not model.parameters:
+        yield Reading(target, model.kind, "", ())
+    for name, value in model.parameters.items():
+        values: tuple[float, ...] = ()
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            values = (float(value),)
+        yield Reading(target, f"{model.kind}.{name}", "", values)

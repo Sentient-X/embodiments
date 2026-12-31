@@ -84,6 +84,11 @@ PUBLIC_SURFACE = frozenset(
         "EmbodimentKind",
         "PlacedEmbodiment",
         "compose_embodiments",
+        # A registered body with another tool on a hand, a rig's own hands as such tools, and the
+        # nominal plate between two captured interfaces: validated modules in, results derived.
+        "refit",
+        "hand_tools",
+        "adapter_plate",
         "EmbodimentMigration",
         "EmbodimentName",
         "EmbodimentSchemaError",

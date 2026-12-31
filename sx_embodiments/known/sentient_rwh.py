@@ -47,6 +47,7 @@ instead — do not add a regenerate-and-compare test the way ``yubi`` has one.
 
 from typing import Final
 
+from ..assembly import AtLink, Subtree
 from ..assets import AssetFormat, AssetProvenance, AssetRole, packaged_asset
 from ..compose import (
     BaseMount,
@@ -59,7 +60,7 @@ from ..compose import (
 )
 from ..identity import EmbodimentKind, EmbodimentName, Lineage, PartId
 from ..layout import CoordinateUnit
-from ..mechanical import Build, Module, ModuleId
+from ..mechanical import Build, InterfaceId, Module, ModuleId, Socket
 from ..parts import ChainSpec, Limb, MobileBaseSpec
 from ._authoring import unbounded_layout
 
@@ -120,6 +121,20 @@ SENTIENT_RWH_LEFT_ARM: Final = ChainSpec(
     home=(0.0,) * 8,
 )
 
+_WRIST: Final = InterfaceId("sentient-rwh-wrist")
+
+
+def _hand_module(side: str, palm: str) -> Module:
+    """A four-digit hand. Its palm is the link the wrist's last joint moves, so it is cut from
+    the arm at that link; its joints have no limits, so it carries no component (see above)."""
+    return Module(
+        module_id=ModuleId(f"sentient-rwh-{side}-hand"),
+        label=f"Sentient RWH {side} hand",
+        description=Subtree(SENTIENT_RWH_URDF, below=AtLink(palm)),
+        plug=_WRIST,
+    )
+
+
 SENTIENT_RWH_MODULE: Final = Module(
     module_id=ModuleId("sentient-rwh"),
     label="Sentient RWH",
@@ -137,6 +152,22 @@ SENTIENT_RWH_MODULE: Final = Module(
         ),
         body_component(
             "left_arm", SENTIENT_RWH_LEFT_ARM, MountedOn("torso", "Arm_link5_torso"), limb=Limb.ARM
+        ),
+    ),
+    sockets=(
+        Socket(
+            "right_wrist",
+            _WRIST,
+            "RA_8",
+            carrier="right_arm",
+            fitted=_hand_module("right", "RA_8"),
+        ),
+        Socket(
+            "left_wrist",
+            _WRIST,
+            "LA_8_wrist",
+            carrier="left_arm",
+            fitted=_hand_module("left", "LA_8_wrist"),
         ),
     ),
 )

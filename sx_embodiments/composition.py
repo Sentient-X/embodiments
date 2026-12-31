@@ -23,13 +23,18 @@ from sx_contracts.identity import JsonValue
 
 from .assembly import Assembly, Member, Pose
 from .assets import PackagedAsset, description_asset_uri, generated_description
-from .compose import Component, Direction, OperatorMount, state_space
+from .compose import Component, Direction, EmbodimentDefinition, OperatorMount, state_space
 from .description import joint_names
 from .embodiment import Embodiment, portable_component
-from .errors import CompositionError, EmbodimentSchemaError, UnknownEmbodimentError
+from .errors import (
+    CompositionError,
+    EmbodimentSchemaError,
+    SocketError,
+    UnknownEmbodimentError,
+)
 from .identity import EmbodimentId, EmbodimentKind, EmbodimentName, Lineage
 from .kinematics import from_xyz_rpy
-from .mechanical import Build, Module, Placed, carrier, source, source_mesh_uri
+from .mechanical import Build, InterfaceId, Module, Placed, carrier, source, source_mesh_uri
 from .parts import ChainSpec, GripperSpec, MobileBaseSpec
 from .sites import BodySite
 
@@ -429,9 +434,7 @@ def compose_embodiments(
         MappingProxyType(dict(members)),
         front if front is not None else _facing(members),
     )
-    carried = replace(composed)  # its own instance: the recipe is this composition's alone
-    object.__setattr__(carried, "_recipe", recipe)
-    return carried
+    return composed.made_by(recipe)
 
 
 def compose_build(
@@ -440,6 +443,7 @@ def compose_build(
     name: str,
     label: str,
     kind: EmbodimentKind = EmbodimentKind.ROBOT,
+    front: Direction | None = None,
     sources: tuple[ProvenancedAsset, ...] = (),
 ) -> Embodiment:
     """A body made of modules at runtime: a gripper on another robot's flange, a camera on a
@@ -448,18 +452,139 @@ def compose_build(
     The build renders with each module's mesh references resolved to its packaged source, and
     the generated description is retained like :func:`compose_embodiments`' with every source's
     licence. Every interface check is the build's own; this declares geometry only.
+    ``front`` is which way the body faces along the build's root, stated or not known.
     ``sources`` are the files of modules authored outside the registry (their description
     bytes name their meshes by Catalog location), retained beside the packaged ones.
     """
-    rendered = _render_build(build, name, sources)
-    composed = Embodiment(
+    definition = EmbodimentDefinition(
         name=EmbodimentName(name),
         label=label,
         kind=kind,
         lineage=Lineage(family="composition"),
+        build=build,
+        front=front,
+    )
+    return _compose_definition(definition, sources)
+
+
+def _compose_definition(
+    definition: EmbodimentDefinition, sources: tuple[ProvenancedAsset, ...]
+) -> Embodiment:
+    """Render a definition made at runtime; the body carries it, so it can be refitted again."""
+    rendered = _render_build(definition.build, str(definition.name), sources)
+    composed = Embodiment(
+        name=definition.name,
+        label=definition.label,
+        kind=definition.kind,
+        lineage=definition.lineage,
         components=rendered.components,
         assets=rendered.assets,
+        rates=definition.rates,
+        base_mount=definition.base_mount,
+        operator_mounts=definition.operator_mounts,
         sites=rendered.sites,
     ).with_assets(rendered.assets, urdf=rendered.urdf)
     joint_names(composed.components, composed.state, rendered.urdf)
-    return composed
+    return composed.made_by(definition)
+
+
+Adapter = Callable[[InterfaceId, InterfaceId], Module]
+"""Makes the part between two interfaces: the first is its plug, the second what it offers
+(:func:`~sx_embodiments.mechanical.adapter_plate`, or a caller's own drawn bracket)."""
+
+
+def hand_tools(body: Embodiment) -> Mapping[str, Module]:
+    """``body``'s own hands as tools :func:`refit` puts on an arm, by the hand's name in
+    :func:`~sx_embodiments.anatomy.anatomy`: ``hand_tools(rig)["left"]`` is the rig's left hand.
+
+    The body's definition declares them. One that declares none has none, and neither has a body
+    that carries no definition: one read back from its document."""
+    from .anatomy import anatomy
+
+    declared = {} if body.definition is None else dict(body.definition.hand_tools)
+    return MappingProxyType(
+        {
+            hand.name: declared[hand.tool.component]
+            for hand in (anatomy(body).hands if declared else ())
+            if hand.tool.component in declared
+        }
+    )
+
+
+def refit(
+    body: Embodiment,
+    tools: Mapping[str, Module],
+    *,
+    name: str,
+    label: str,
+    adapter: Adapter | None = None,
+    sources: tuple[ProvenancedAsset, ...] = (),
+) -> Embodiment:
+    """``body`` with each named hand's tool changed: this body, with that tool on that hand.
+
+    ``tools`` is keyed by the hand's name in :func:`~sx_embodiments.anatomy.anatomy`. A tool is
+    any module with a plug. It goes on the arm's flange in place of what is there, the vendor's
+    gripper or an earlier refit's; every other part, name and state coordinate stays. The new
+    tool's components are named after the arm (``left_arm_tool_jaw``).
+
+    A tool whose plug is not the flange's interface is refused
+    (:class:`~sx_embodiments.errors.InterfaceMismatchError`) unless ``adapter`` makes the part
+    between them. The result is a body of its own, with a new name: what was checked, recorded
+    or calibrated on ``body`` was measured with the old tool, so none of it is carried over.
+    """
+    from .anatomy import anatomy
+
+    definition = body.definition
+    if definition is None:
+        raise CompositionError(
+            name,
+            f"{body.name} carries no build to refit: refit the registry's body or a "
+            "composition's member, then compose",
+        )
+    if str(body.name) == name:
+        raise CompositionError(name, "a refitted body is another body and needs its own name")
+    if not tools:
+        raise CompositionError(name, "a refit names at least one hand")
+    build = definition.build.rooted(name.replace("-", "_"))
+    hands = {hand.name: hand for hand in anatomy(body).hands}
+    for hand_name, tool in tools.items():
+        hand = hands.get(hand_name)
+        if hand is None:
+            raise CompositionError(
+                name, f"{body.name} has no hand {hand_name!r}; it has {', '.join(hands) or 'none'}"
+            )
+        if hand.held or hand.arm is None:
+            raise CompositionError(
+                name, f"{body.name}'s {hand_name!r} is on no arm, so it has no flange to refit"
+            )
+        fits = [
+            seat
+            for seat in build.seats()
+            if seat.rides == hand.arm
+            and seat.socket.carrier is not None
+            and (hand.gripper is None or hand.tool.component in seat.carries)
+        ]
+        if len(fits) != 1:
+            offered = ", ".join("/".join(seat.path) for seat in fits) or "none"
+            raise SocketError(
+                name, f"{hand.arm!r} must offer one flange for {hand_name!r}; it offers {offered}"
+            )
+        (seat,) = fits
+        chain = [(f"{hand.arm}_tool", tool)]
+        if adapter is not None and tool.plug is not None and tool.plug != seat.socket.interface:
+            chain.insert(0, (f"{hand.arm}_adapter", adapter(seat.socket.interface, tool.plug)))
+        build = build.fit(seat, *chain)
+    return _compose_definition(
+        EmbodimentDefinition(
+            name=EmbodimentName(name),
+            label=label,
+            kind=definition.kind,
+            lineage=Lineage(family="composition"),
+            build=build,
+            rates=definition.rates,
+            base_mount=definition.base_mount,
+            operator_mounts=definition.operator_mounts,
+            front=definition.front,
+        ),
+        sources,
+    )

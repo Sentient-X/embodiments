@@ -31,7 +31,8 @@ A pack is a directory of three files, generated from the body's composed descrip
   (:mod:`sx_embodiments.viewing`), ``tracking`` (each XR controller's grip frame on a link, by
   side), ``mount`` (the base mount's frame, kind and edge, as ``collision.json``'s
   ``support``, and that surface's height above the floor) and ``virtual_gripper`` (the body's
-  gripper drawn at an empty controller).
+  gripper drawn at an empty controller). A pack served to a viewer (:func:`for_viewer`) also
+  carries ``body`` (:func:`body_facts`): its hands, joint groups, ready pose and roles.
 * ``collision.json``, when a link has collision geometry: capsules containing it and the link
   pairs a self-collision check skips (:mod:`sx_embodiments.collision_proxies`), which the
   ``sx-embodiment-ik`` solver keeps apart.
@@ -54,7 +55,7 @@ import math
 import struct
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.metadata import distribution
 from pathlib import Path, PurePosixPath
 from typing import Final, cast
@@ -64,18 +65,19 @@ import numpy.typing as npt
 from sx_contracts.identity import JsonValue, canonical_bytes
 from sx_geometry.frames import RFU, RUB, QuaternionLayout, basis_quaternion
 
+from .anatomy import anatomy, tool_point
 from .anatomy import ready_pose as body_ready
-from .anatomy import tool_point
 from .assets import PACKAGE_URI_PREFIX, asset_manifest, description_asset_uri
 from .collision_proxies import support_document
 from .embodiment import Embodiment
 from .errors import EmbodimentError
 from .frames import body_frames, sides
-from .kinematics import Kinematics, Transform, from_xyz_rpy
+from .kinematics import JointType, Kinematics, Transform, from_xyz_rpy
 from .known import tool_points_checked_of, viewing_of
 from .materialize import materialize
 from .tool_frames import Jaws, ToolFrame, tool_frames, tool_grips
 from .tool_points import tool_chain
+from .urr import roles
 from .viewing import Viewing
 
 SCHEMA: Final = "sx.render-pack/v1"
@@ -1092,11 +1094,38 @@ def _read_pack(directory: Path, records: dict[str, str], body: Embodiment) -> Re
 
 
 def for_viewer(body: Embodiment) -> RenderPack:
-    """Default registry rendering only. Custom budgets and views always use build()."""
+    """Default registry rendering only, with ``pack.json``'s ``body`` (:func:`body_facts`).
+    Custom budgets and views always use build()."""
     name = str(body.name)
     root = Path(__file__).parent / "_render_packs"
     if root.is_dir() and name not in ("", ".", "..") and Path(name).name == name:
         records = _pack_records()
         if (root / name).is_dir() or f"sx_embodiments/_render_packs/{name}/{JSON_FILE}" in records:
-            return _read_pack(root / name, records, body)
-    return build(body, name=name, viewing=viewing_of(name))
+            return _with_body_facts(_read_pack(root / name, records, body), body)
+    return _with_body_facts(build(body, name=name, viewing=viewing_of(name)), body)
+
+
+def body_facts(body: Embodiment) -> dict[str, JsonValue]:
+    """What a person reads about a body beside its drawing: its ``anatomy``
+    (:mod:`sx_embodiments.anatomy`), the ``roles`` its frames fill (:mod:`sx_embodiments.urr`)
+    and ``units``, the unit (``rad`` or ``m``) of each joint in the anatomy's ready pose."""
+    found = anatomy(body)
+    joints = Kinematics.of(body.urdf_bytes).joints
+    return {
+        "anatomy": found.to_json(),
+        "roles": roles(body).to_json(),
+        "units": {
+            joint: "m" if joints[joint].type is JointType.PRISMATIC else "rad"
+            for joint in found.ready
+        },
+    }
+
+
+def _with_body_facts(pack: RenderPack, body: Embodiment) -> RenderPack:
+    """``pack`` as a viewer is served it. The key stays out of :func:`build` and the committed
+    packs: ``sx-teach`` identifies a recorded take by those bytes."""
+    try:
+        facts = body_facts(body)
+    except EmbodimentError:
+        return pack  # a body whose facts cannot be derived still draws; its reader says so
+    return replace(pack, document=canonical_bytes({**json.loads(pack.document), "body": facts}))

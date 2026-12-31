@@ -46,9 +46,9 @@ from sx_embodiments.calibrate.dynamics import (  # noqa: E402
 )
 from sx_embodiments.calibrate.targets import CalibrationSolveError  # noqa: E402
 from sx_embodiments.calibrate.friction import Segment, SegmentLimits, fit_joint  # noqa: E402
-from sx_embodiments.calibrate.dynamics import PER_LINK, STICTION_VELOCITY  # noqa: E402
+from sx_embodiments.calibrate.dynamics import PER_LINK  # noqa: E402
+from sx_embodiments.friction import STICTION_VELOCITY  # noqa: E402
 from sx_embodiments.calibration import (  # noqa: E402
-    FRICTION_TERMS,
     CalibrationMethod,
     DynamicsCalibration,
     JointFriction,
@@ -685,10 +685,7 @@ def fit_friction(urdf: bytes, paths: Sequence[Path], units: Sequence[str], out: 
             f"forward/backward gravity gap {found.direction_gap:.3f} N·m"
         )
         print("  held out: " + ", ".join(f"{m} {e:.3f}" for m, e in found.held_out.items()))
-        print(
-            "  "
-            + ", ".join(f"{name} {getattr(found.friction, name):.4g}" for name in FRICTION_TERMS)
-        )
+        print("  " + ", ".join(f"{name} {value:.4g}" for name, value in found.law.terms.items()))
         total = len(segments)
         print(f"  rejected {len(found.rejected)} of {total} segments")
         for rejection in found.rejected:

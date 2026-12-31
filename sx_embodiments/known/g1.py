@@ -4,11 +4,12 @@ from typing import Final, Literal
 
 from sx_contracts import ComponentId
 
+from ..assembly import Pose, Subtree
 from ..assets import AssetFormat, AssetProvenance, AssetRole, packaged_asset
 from ..compose import Direction, EmbodimentDefinition, MountedOn, RootMount, body_component
 from ..identity import EmbodimentId, EmbodimentKind, EmbodimentName, Lineage, PartId
 from ..layout import CoordinateUnit
-from ..mechanical import Build, Module, ModuleId
+from ..mechanical import Build, InterfaceId, Module, ModuleId, Socket
 from ..parts import ChainSpec, Limb
 from ..sites import BodySite
 from ._authoring import bounded_layout
@@ -121,6 +122,19 @@ UNITREE_G1_TORSO: Final = ChainSpec(
 UNITREE_G1_LEFT_ARM: Final = _g1_arm("left")
 UNITREE_G1_RIGHT_ARM: Final = _g1_arm("right")
 
+_WRIST: Final = InterfaceId("unitree-g1-wrist")
+
+
+def _rubber_hand(side: Literal["left", "right"]) -> Module:
+    """The fixed rubber hand Unitree ships on the wrist; nothing in it moves."""
+    return Module(
+        module_id=ModuleId(f"unitree-g1-{side}-rubber-hand"),
+        label=f"Unitree G1 {side} rubber hand",
+        description=Subtree(UNITREE_G1_URDF, below=f"{side}_hand_palm_joint"),
+        plug=_WRIST,
+    )
+
+
 UNITREE_G1_MODULE: Final = Module(
     module_id=ModuleId("unitree-g1"),
     label="Unitree G1",
@@ -146,6 +160,24 @@ UNITREE_G1_MODULE: Final = Module(
         ),
         body_component(
             "right_arm", UNITREE_G1_RIGHT_ARM, MountedOn("torso", "torso_link"), limb=Limb.ARM
+        ),
+    ),
+    sockets=(
+        Socket(
+            "left_wrist",
+            _WRIST,
+            "left_wrist_yaw_link",
+            Pose((0.0415, 0.003, 0.0)),
+            carrier="left_arm",
+            fitted=_rubber_hand("left"),
+        ),
+        Socket(
+            "right_wrist",
+            _WRIST,
+            "right_wrist_yaw_link",
+            Pose((0.0415, -0.003, 0.0)),
+            carrier="right_arm",
+            fitted=_rubber_hand("right"),
         ),
     ),
 )

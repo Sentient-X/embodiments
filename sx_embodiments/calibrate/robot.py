@@ -1,10 +1,11 @@
 """Calibrate one built robot's cameras: the solvers bound to a robot instance and its body.
 
-A camera is named by the body (``embodiment.cameras``) and filled by a unit the instance
-places in that camera's slot. Intrinsics are measured at the raster the body declares; a mount
-is measured on the link that carries the camera rigidly, against a target held by another
-link, with every view's carrier-from-holder transform from the body's own description at the
-joint positions recorded with that view. The results are sealed ``sx.calibration/v1`` kinds
+A camera is named by the body (``embodiment.cameras``), or added to this robot by its
+configuration, and filled by a unit the instance places in that camera's slot. Intrinsics are
+measured at the raster the body or the added module declares; a mount is measured on the link
+that carries the camera rigidly, against a target held by another link, with every view's
+carrier-from-holder transform from the body's own description at the joint positions recorded
+with that view. The results are sealed ``sx.calibration/v1`` kinds
 for the instance to select; nothing here moves the embodiment's id.
 """
 
@@ -70,9 +71,7 @@ def measure_intrinsics(
     ``model`` defaults to the declared optics' distortion model, or ``plumb_bob`` where the
     body declares an undistorted nominal.
     """
-    if instance.embodiment != embodiment.id:
-        raise InstanceError("the instance is of a different embodiment")
-    binding = _camera(embodiment, camera)
+    binding = _camera(instance.fitted(embodiment), camera)
     optics = binding.camera.optics
     declared = optics.distortion_model
     return solve_intrinsics(
@@ -132,14 +131,20 @@ def measure_mount(
     The lens is the unit's selected intrinsics when the instance selects one, else the body's
     nominal optics. ``carrier`` defaults to the rigid body the camera frame rides; the result
     is ``carrier → camera frame``, a correction of the description's own transform when
-    ``reference`` is ``DESCRIPTION``.
+    ``reference`` is ``DESCRIPTION``. A camera added to this robot is in no description, so its
+    mount is measured ``ABSOLUTE``.
     """
     resolved = resolve(embodiment, instance, calibrations)
-    binding = _camera(embodiment, camera)
+    fitted = instance.fitted(embodiment)
+    binding = _camera(fitted, camera)
+    if reference is RigidReference.DESCRIPTION and all(
+        declared.name != camera for declared in embodiment.cameras
+    ):
+        raise InstanceError(f"{camera!r} was added to this robot: measure its mount absolutely")
     unit = _unit(instance, camera)
     measured = resolved.camera(camera).calibration
     lens = Lens.of(measured if measured is not None else binding.camera.optics)
-    kinematics = Kinematics.of(embodiment.urdf_bytes)
+    kinematics = Kinematics.of(fitted.urdf_bytes)
     frame = binding.frame
     link = carrier or carrier_of(kinematics, frame)
     if not kinematics.is_rigid(link, frame):

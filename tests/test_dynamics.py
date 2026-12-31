@@ -30,6 +30,7 @@ from sx_embodiments.calibration import (  # noqa: E402
     calibration_to_dict,
 )
 from sx_embodiments.embodiment import embodiment_from_definition  # noqa: E402
+from sx_embodiments.friction import BamFriction  # noqa: E402
 from sx_embodiments.instance import InstanceError, RobotConfiguration, resolve  # noqa: E402
 from sx_embodiments.known.static_upper_body import STATIC_UPPER_BODY_SPEC  # noqa: E402
 
@@ -134,7 +135,7 @@ def test_holds_and_an_excitation_recover_gravity_and_friction(tree: RigidBodyTre
     assert calibration_from_dict(calibration_to_dict(record)) == record
     assert {item.joint for item in record.joints} == set(ARM)
     by_joint = {item.joint: item for item in record.joints}
-    assert abs(by_joint["right_elbow_pitch_joint"].coulomb - 0.4) < 0.05
+    assert abs(BamFriction.of(by_joint["right_elbow_pitch_joint"].model).coulomb - 0.4) < 0.05
 
 
 def _record(sha: str, link: str = "right_elbow_pitch_link") -> DynamicsCalibration:
@@ -144,7 +145,7 @@ def _record(sha: str, link: str = "right_elbow_pitch_link") -> DynamicsCalibrati
         description_sha256=sha,  # pyright: ignore[reportArgumentType]
         stiction_velocity=0.02,
         links=(LinkInertia(link, 0.5, (0.0, 0.0, -0.05), (0.008, 0.0, 0.0, 0.008, 0.0, 0.0005)),),
-        joints=(JointFriction("right_elbow_pitch_joint", 0.3, 0.1, 0.01),),
+        joints=(JointFriction("right_elbow_pitch_joint", BamFriction(0.3, 0.1).model, 0.01),),
         units=(),
         measurement=Measurement(
             CalibrationMethod.DYNAMICS_IDENTIFICATION, datetime(2026, 10, 26, tzinfo=UTC)
@@ -156,9 +157,9 @@ def test_a_dynamics_calibration_is_selected_for_exactly_its_description() -> Non
     body = embodiment_from_definition(STATIC_UPPER_BODY_SPEC)
     record = _record(body.urdf.sha256)
     resolved = resolve(body, RobotConfiguration.of(body.id, {}, (record,)), (record,))
-    assert resolved.dynamics is not None
-    assert resolved.dynamics.calibration == record
-    assert resolved.dynamics.measured == calibration_id(record)
+    (dynamics,) = resolved.dynamics
+    assert dynamics.calibration == record
+    assert dynamics.measured == calibration_id(record)
     other = _record("0" * 64)
     with pytest.raises(InstanceError):
         resolve(body, RobotConfiguration.of(body.id, {}, (other,)), (other,))
@@ -173,7 +174,7 @@ def test_unphysical_inertia_is_refused() -> None:
     with pytest.raises(CalibrationError):
         LinkInertia("l", -1.0, (0.0, 0.0, 0.0), (0.1, 0.0, 0.0, 0.1, 0.0, 0.1))
     with pytest.raises(CalibrationError):
-        JointFriction("j", -0.1, 0.0, 0.0)
+        JointFriction("j", BamFriction(0.1, 0.0).model, -0.1)
     document = calibration_to_dict(_record("ab" * 32))
     with pytest.raises(CalibrationError):
         calibration_from_dict({**document, "extra": 1})
