@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Final
 
@@ -55,6 +55,18 @@ class Mimic:
 
 
 @dataclass(frozen=True, slots=True)
+class Limit:
+    """A joint's ``<limit>`` as the description writes it: travel in the joint's own unit
+    (radians or metres), effort in N·m or N and speed in rad/s or m/s. ``None`` is an
+    attribute the description leaves out, never a zero: a continuous joint has no travel."""
+
+    lower: float | None
+    upper: float | None
+    effort: float | None
+    velocity: float | None
+
+
+@dataclass(frozen=True, slots=True)
 class Joint:
     name: str
     type: JointType
@@ -67,6 +79,8 @@ class Joint:
     #: reader that must compose the same numbers its own way (a record pinned to its old bytes).
     xyz: tuple[float, float, float]
     rpy: tuple[float, float, float]
+    #: The description's ``<limit>``; ``None`` where it writes none.
+    limit: Limit | None = None
 
 
 def compose(*transforms: Transform) -> Transform:
@@ -141,6 +155,37 @@ def _triple(element: ET.Element | None, key: str, default: str) -> tuple[float, 
     return (values[0], values[1], values[2])
 
 
+def _rpy(transform: Transform) -> tuple[float, float, float]:
+    """The fixed-axis roll, pitch, yaw :func:`from_xyz_rpy` turns back into this rotation."""
+    pitch = math.asin(max(-1.0, min(1.0, -transform[8])))
+    if abs(transform[8]) > 1.0 - 1e-12:  # the gimbal pole: roll and yaw share an axis
+        return (math.atan2(-transform[6], transform[5]), pitch, 0.0)
+    return (
+        math.atan2(transform[9], transform[10]),
+        pitch,
+        math.atan2(transform[4], transform[0]),
+    )
+
+
+def _limit(joint: str, element: ET.Element | None) -> Limit | None:
+    if element is None:
+        return None
+
+    def number(key: str) -> float | None:
+        text = element.get(key)
+        if text is None:
+            return None
+        try:
+            value = float(text)
+        except ValueError as error:
+            raise KinematicsError(f"joint {joint!r} has a limit {key} of {text!r}") from error
+        if not math.isfinite(value):
+            raise KinematicsError(f"joint {joint!r} has a non-finite limit {key}")
+        return value
+
+    return Limit(number("lower"), number("upper"), number("effort"), number("velocity"))
+
+
 @dataclass(frozen=True, slots=True)
 class Kinematics:
     """A description's joint tree, parsed once."""
@@ -209,6 +254,7 @@ class Kinematics:
                 mimic=mimic,
                 xyz=xyz,
                 rpy=rpy,
+                limit=_limit(name, element.find("limit")),
             )
         for joint in joints.values():
             seen = {joint.name}
@@ -228,6 +274,38 @@ class Kinematics:
                     raise KinematicsError(f"the description's links form a cycle through {link!r}")
                 climbed.add(link)
         return cls(links, joints, parent_of)
+
+    @property
+    def root(self) -> str:
+        """The one link no joint hangs from another."""
+        roots = sorted(self.links - set(self.parent_joint))
+        if len(roots) != 1:
+            raise KinematicsError(f"the description has roots {roots}, not one")
+        return roots[0]
+
+    def placed(self, parent: str, child: str, parent_from_child: Transform) -> Kinematics:
+        """The same tree with ``child`` standing at ``parent_from_child`` in ``parent``: what a
+        measurement of that rigid edge says the built robot is.
+
+        Only fixed joints may lie between the two links. The fixed joint that hangs ``child``
+        (or, when ``child`` is above ``parent``, the one that hangs ``parent``) takes the
+        origin that makes the edge the measured one, so everything below it moves with it and
+        nothing else does.
+        """
+        if not self.is_rigid(parent, child):
+            raise KinematicsError(f"{parent!r} -> {child!r} is not a rigid edge")
+        _, down = self.path(parent, child)
+        if not down:
+            if parent == child:
+                raise KinematicsError("a link is not placed in itself")
+            return self.placed(child, parent, invert(parent_from_child))
+        hung = down[-1]
+        origin = compose(invert(self.pose(parent, hung.parent)), parent_from_child)
+        joints = dict(self.joints)
+        joints[hung.name] = replace(
+            hung, origin=origin, xyz=(origin[3], origin[7], origin[11]), rpy=_rpy(origin)
+        )
+        return Kinematics(self.links, joints, self.parent_joint)
 
     @property
     def independent(self) -> tuple[str, ...]:

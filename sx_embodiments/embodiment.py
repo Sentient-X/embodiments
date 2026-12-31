@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Final, cast
+from typing import TYPE_CHECKING, Final, cast
 
 from sx_contracts import CapabilityProfile, CapabilitySet, ComponentCapabilities, decode
 from sx_contracts.assets import (
@@ -106,6 +106,9 @@ from .parts import (
 )
 from .sites import BodySite
 
+if TYPE_CHECKING:
+    from .composition import Composition
+
 SCHEMA_VERSION = 16
 
 
@@ -149,6 +152,11 @@ class Embodiment:
     operator_mounts: tuple[OperatorMount, ...] = ()
     sites: tuple[BodySite, ...] = ()
     schema_version: int = SCHEMA_VERSION
+    #: How a composed body was made (:class:`sx_embodiments.composition.Composition`): its
+    #: members, where each stands and which way the whole faces. Outside equality, the id and
+    #: the document, since the id digests what the recipe rendered; a body read back from its
+    #: document has none until its recipe composes it again (``compose_document``).
+    composition: Composition | None = field(default=None, repr=False, compare=False)
     # The facts derived from this content, shared by every instance with the same id; set on
     # first use, outside equality, hashing and the document.
     _derived: _Derived | None = field(default=None, init=False, repr=False, compare=False)
