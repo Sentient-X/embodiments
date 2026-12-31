@@ -39,6 +39,8 @@ _EXTRAS = {
     # A YUBI unit's jaw calibration, fitted from its protocol take (the `calibrate` extra).
     "jaw_unit.py": frozenset({"numpy"}),
     "frames.py": frozenset({"numpy", "sx_geometry"}),
+    # Sides are the frames kernel's; the tool frames it reads need the render extra anyway.
+    "anatomy.py": frozenset({"sx_geometry"}),
 }
 
 # The sanctioned environment reads live in assets.py alone: the local-tree override,

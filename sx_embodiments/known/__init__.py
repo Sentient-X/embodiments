@@ -217,6 +217,15 @@ def front_of(name: str) -> Direction | None:
     return _definition_of(name).front
 
 
+def facing(embodiment: Embodiment) -> Direction | None:
+    """Which way a body faces along its root link: a composed body's own front
+    (:class:`~sx_embodiments.composition.Composition`), else the one its registry module
+    declares. Raises `UnknownEmbodimentError` for a body that is neither."""
+    if embodiment.composition is not None:
+        return embodiment.composition.front
+    return front_of(str(embodiment.name))
+
+
 def tool_points_checked_of(name: str) -> ToolPointCheck | None:
     """Who checked ``name``'s tool points on its hardware; ``None`` when nobody has, or when no
     registry holds the name (an unknown body's tool points are never driven)."""

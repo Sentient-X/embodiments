@@ -43,6 +43,7 @@ from typing import Final
 from sx_contracts.identity import JsonValue
 
 from .calibration import RigidReference, matrix_from_pose
+from .composition import INSTANCE_SEPARATOR
 from .embodiment import Embodiment
 from .errors import EmbodimentSchemaError
 from .instance import InstanceError, ResolvedCamera, ResolvedInstance, Slot, SlotKind
@@ -63,6 +64,14 @@ class MediaRigError(EmbodimentSchemaError):
 def _require_track_name(name: str) -> None:
     if TRACK_NAME.fullmatch(name) is None:
         raise MediaRigError(f"{name!r} is not a track name ({TRACK_NAME.pattern})")
+
+
+def track_name(camera: str) -> str:
+    """The track a camera publishes alone: its name, a composed body's member separator
+    (``left.wrist``) written ``-`` since a track also names a journal file."""
+    name = camera.replace(INSTANCE_SEPARATOR, "-")
+    _require_track_name(name)
+    return name
 
 
 @dataclass(frozen=True, slots=True)
@@ -414,15 +423,15 @@ def media_document(
     for camera in resolved.cameras:
         if camera.name in paired:
             continue
-        _require_track_name(camera.name)
+        track = track_name(camera.name)
         tracks.append(
             {
-                "track": camera.name,
+                "track": track,
                 "fps": bindings[camera.name].camera.fps,
                 "views": [_view(embodiment, camera, measured)],
             }
         )
-        names.add(camera.name)
+        names.add(track)
     if len(names) != len(tracks):
         raise MediaRigError("two tracks share a name")
     description = ET.fromstring(embodiment.urdf_bytes)

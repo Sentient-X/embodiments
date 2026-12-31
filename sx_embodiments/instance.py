@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Final, Literal, cast
 from uuid import UUID, uuid4
@@ -24,7 +24,10 @@ from .calibration import (
     CalibrationId,
     CameraUnitCalibration,
     DynamicsCalibration,
+    Evidence,
+    EvidenceKind,
     JointUnitCalibration,
+    Measurement,
     RigidCalibration,
     RigidReference,
     UnitSerial,
@@ -34,6 +37,7 @@ from .calibration import (
 )
 from .embodiment import Embodiment
 from .identity import EmbodimentId
+from .kinematics import Kinematics, KinematicsError, Transform, compose
 from .layout import EncoderReadout
 from .parts import CameraOptics, CameraSpec
 
@@ -281,6 +285,57 @@ class ResolvedInstance:
             raise InstanceError(f"the body declares no camera {name!r}")
         return found
 
+    def kinematics(self, embodiment: Embodiment) -> Kinematics:
+        """The built robot's joint tree: the body's description with every measured rigid
+        edge standing where it was measured, so a pose asked of it (a camera in the base, a
+        tool point in a camera) is this unit's, and an unmeasured edge is the design's.
+
+        A correction is applied to the description's own transform, as it was solved. An
+        edge with a moving joint between its links is not one rigid transform and is refused.
+        Edges are placed from the root outwards, and measurements that cannot all hold in one
+        tree (two that place the same joint differently) are refused.
+        """
+        if self.instance.embodiment != embodiment.id:
+            raise InstanceError("the instance is of a different embodiment")
+        design = Kinematics.of(embodiment.urdf_bytes)
+        root = design.root
+        edges: list[tuple[int, str, str, Transform]] = []
+        for frame in self.frames:
+            edge = frame.calibration
+            if edge.parent_frame == edge.child_frame:
+                continue  # a link in itself places nothing
+            try:
+                measured = (
+                    edge.parent_from_child
+                    if edge.reference is RigidReference.ABSOLUTE
+                    else compose(
+                        design.pose(edge.parent_frame, edge.child_frame), edge.parent_from_child
+                    )
+                )
+                depth = max(
+                    len(design.path(root, edge.parent_frame)[1]),
+                    len(design.path(root, edge.child_frame)[1]),
+                )
+            except KinematicsError as error:
+                raise InstanceError(
+                    f"{edge.parent_frame} -> {edge.child_frame} places no rigid edge: {error}"
+                ) from error
+            edges.append((depth, edge.parent_frame, edge.child_frame, measured))
+        built = design
+        for _, parent, child, measured in sorted(edges, key=lambda placed: placed[:3]):
+            try:
+                built = built.placed(parent, child, measured)
+            except KinematicsError as error:
+                raise InstanceError(f"{parent} -> {child} places no rigid edge: {error}") from error
+        for _, parent, child, measured in edges:
+            stands = built.pose(parent, child)
+            if any(abs(a - b) > 1e-9 for a, b in zip(stands, measured, strict=True)):
+                raise InstanceError(
+                    f"{parent} -> {child} cannot stand where it was measured beside the "
+                    "instance's other rigid calibrations"
+                )
+        return built
+
 
 def nominal_instance(embodiment: Embodiment) -> RobotConfiguration:
     """The body with no unit recorded and nothing measured: the design as built."""
@@ -390,6 +445,100 @@ def resolve(
             )
         )
     return ResolvedInstance(instance, tuple(cameras), tuple(joints), tuple(frames), dynamics)
+
+
+@dataclass(frozen=True, slots=True)
+class MemberInstance:
+    """One member of a composed body as built: its own configuration and the calibrations
+    that configuration selects, exactly as the member resolves alone."""
+
+    configuration: RobotConfiguration
+    calibrations: tuple[Calibration, ...] = ()
+
+
+def _carried(calibration: Calibration, member: CalibrationId) -> Measurement:
+    """The member calibration's measurement, naming the document it was carried from."""
+    measurement = calibration.measurement
+    source = Evidence(EvidenceKind.SEALED_DOCUMENT, str(member))
+    if source in measurement.evidence:
+        return measurement
+    return replace(measurement, evidence=(*measurement.evidence, source))
+
+
+def compose_instances(
+    embodiment: Embodiment,
+    members: Mapping[str, MemberInstance],
+    *,
+    units: Mapping[Slot, UnitSerial] | None = None,
+    calibrations: Iterable[Calibration] = (),
+) -> tuple[RobotConfiguration, tuple[Calibration, ...]]:
+    """A composed body's configuration from its members' own: what :func:`resolve` takes.
+
+    Each member's placed units fill the same slots under the member's name, and its
+    calibrations follow it. A camera's or a joint's unit calibration is the same document,
+    since it measures the unit. A rigid or dynamics calibration names links and a
+    description, so it is carried onto the composed description (the member's links under
+    its name; a correction corrects the same transform there) as a new document whose
+    evidence names the member's. ``units`` and ``calibrations`` are what was placed and
+    measured on the composition itself: a member module's camera unit and its intrinsics, a
+    measured mount of one member in another or in the root.
+
+    A member left out is as designed, unmeasured. Nothing here is re-measured: a member that
+    does not resolve alone is refused, and so is a second member with identified dynamics,
+    since an instance selects one.
+    """
+    recipe = embodiment.composition
+    if recipe is None:
+        raise InstanceError("only a composed body takes its members' instances")
+    placed: dict[Slot, UnitSerial] = dict(units or {})
+    carried: list[Calibration] = list(calibrations)
+    for namespace, built in members.items():
+        member = recipe.member(namespace)
+        if not isinstance(member, Embodiment):
+            raise InstanceError(
+                f"{namespace!r} is a module: place its units on the composed body's own slots"
+            )
+        resolve(member, built.configuration, built.calibrations)
+        for entry in built.configuration.units:
+            slot = Slot(entry.slot.kind, recipe.instance(namespace, entry.slot.name))
+            if slot in placed:
+                raise InstanceError(f"slot {slot.name!r} is filled twice")
+            placed[slot] = entry.unit
+        for calibration in built.calibrations:
+            match calibration:
+                case CameraUnitCalibration() | JointUnitCalibration():
+                    carried.append(calibration)
+                case RigidCalibration():
+                    carried.append(
+                        replace(
+                            calibration,
+                            parent_frame=recipe.frame(namespace, calibration.parent_frame),
+                            child_frame=recipe.frame(namespace, calibration.child_frame),
+                            description_sha256=(
+                                None
+                                if calibration.reference is RigidReference.ABSOLUTE
+                                else embodiment.urdf.sha256
+                            ),
+                            measurement=_carried(calibration, calibration_id(calibration)),
+                        )
+                    )
+                case DynamicsCalibration():
+                    carried.append(
+                        replace(
+                            calibration,
+                            description_sha256=embodiment.urdf.sha256,
+                            links=tuple(
+                                replace(item, link=recipe.frame(namespace, item.link))
+                                for item in calibration.links
+                            ),
+                            joints=tuple(
+                                replace(item, joint=recipe.frame(namespace, item.joint))
+                                for item in calibration.joints
+                            ),
+                            measurement=_carried(calibration, calibration_id(calibration)),
+                        )
+                    )
+    return RobotConfiguration.of(embodiment.id, placed, carried), tuple(carried)
 
 
 def drive_document(embodiment: Embodiment, resolved: ResolvedInstance) -> dict[str, JsonValue]:

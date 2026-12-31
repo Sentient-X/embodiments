@@ -52,7 +52,7 @@ from .compose import Direction as PlaneDirection
 from .embodiment import Embodiment
 from .errors import EmbodimentError
 from .kinematics import Kinematics, KinematicsError
-from .known import front_of
+from .known import facing
 from .parts import CameraSpec, ChainSpec, GripperSpec, Limb
 
 #: A description link's axes on its own facing (URDF, REP-103).
@@ -205,7 +205,7 @@ def root_axes(embodiment: Embodiment) -> Axes:
     and :class:`FrameDeclarationError` for one that declares no front: a facing is never
     assumed.
     """
-    front = front_of(str(embodiment.name))
+    front = facing(embodiment)
     if front is None:
         raise FrameDeclarationError(f"{embodiment.name} declares no front")
     forward = np.asarray(_PLANE[front], dtype=np.float64)
