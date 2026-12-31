@@ -14,7 +14,7 @@ from .assemble import (
 )
 from .assets import resolve_asset
 from .compose import BaseMount, Direction, MountKind, OperatorMount, OperatorSite, SupportEdge
-from .composition import PlacedEmbodiment, compose_embodiments
+from .composition import PlacedEmbodiment, compose_embodiments, hand_tools, refit
 from .embodiment import Embodiment, EmbodimentMigration, migrate
 from .errors import (
     AssemblyError,
@@ -61,6 +61,7 @@ from .layout import (
     VendorReadout,
 )
 from .materialize import loadable_description, materialize, materialized
+from .mechanical import adapter_plate
 from .parts import CameraOptics, CameraOpticsAuthority, FactSource, Limb
 from .recorded import (
     RecordedEmbodiment,
@@ -122,6 +123,7 @@ __all__ = [
     "UnknownEmbodimentError",
     "Unobserved",
     "VendorReadout",
+    "adapter_plate",
     "admit_module",
     "admit_part",
     "assemble",
@@ -129,6 +131,7 @@ __all__ = [
     "compose_embodiments",
     "development_embodiments",
     "embodiments",
+    "hand_tools",
     "historical_document",
     "historical_identities",
     "loadable_description",
@@ -140,6 +143,7 @@ __all__ = [
     "preview_asset",
     "read_recorded",
     "recorded_streams_of",
+    "refit",
     "resolve_asset",
     "tool_points_checked_of",
     "viewing_of",

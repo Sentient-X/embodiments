@@ -39,7 +39,7 @@ from .tool_points import ToolPointCheck
 from .viewing import Viewing
 
 if TYPE_CHECKING:
-    from .mechanical import Build
+    from .mechanical import Build, Module
 
 
 class ComponentRole(StrEnum):
@@ -347,6 +347,10 @@ class EmbodimentDefinition:
     #: Without it, its render pack offers the derived tool points only as candidates and
     #: nothing drives them. Outside the revision's identity like ``front``.
     tool_points_checked: ToolPointCheck | None = None
+    #: The body's own hands as tools an arm takes: each gripper component's instance and the
+    #: module that carries the same hand (`sx_embodiments.composition.hand_tools`). Outside the
+    #: revision's identity like ``front``.
+    hand_tools: "tuple[tuple[str, Module], ...]" = ()
     attachments: tuple[Component, ...] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -367,6 +371,16 @@ class EmbodimentDefinition:
             if item.component not in owned
         ):
             raise CompositionError(name, f"recorded coordinates name no component: {unknown}")
+        grippers = {
+            component.instance
+            for component in components
+            if isinstance(component.part, GripperSpec)
+        }
+        declared = [instance for instance, _ in self.hand_tools]
+        if len(set(declared)) != len(declared) or not grippers.issuperset(declared):
+            raise CompositionError(
+                name, f"hand tools name each gripper at most once; these name {declared}"
+            )
         object.__setattr__(self, "attachments", components)
 
     def body_attachments(self) -> tuple[Component, ...]:

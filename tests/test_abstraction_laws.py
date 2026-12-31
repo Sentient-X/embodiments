@@ -20,6 +20,7 @@ from sx_embodiments.anatomy import anatomy
 from sx_embodiments.kinematics import Kinematics, KinematicsError, compose, from_xyz_rpy
 from sx_embodiments.known import facing
 from sx_embodiments.parts import MobileBaseSpec
+from sx_embodiments.tool_frames import Jaws
 from sx_embodiments.urr import FOOTPRINT, Part, Role, Roles, Source, roles
 
 BODIES = {**embodiments, **development_embodiments}
@@ -228,3 +229,46 @@ def test_sufficiency_every_joint_that_moves_a_role_is_named_by_the_interface(nam
             )
             if joint not in hand.joints:
                 assert shift < 1e-12, (hand.name, joint)
+
+
+def _inverse(pose: tuple[float, ...]) -> tuple[float, ...]:
+    """The inverse of a rigid transform, row-major."""
+    rows = [pose[0:4], pose[4:8], pose[8:12]]
+    back = [[rows[column][row] for column in range(3)] for row in range(3)]
+    shift = [-sum(back[row][k] * rows[k][3] for k in range(3)) for row in range(3)]
+    return (*back[0], shift[0], *back[1], shift[1], *back[2], shift[2], 0.0, 0.0, 0.0, 1.0)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_a_jawed_hand_states_where_it_grasps(name: str) -> None:
+    """L10. A hand whose tool has jaws states a grasp frame in its own frame: a rigid frame at
+    the tool's grasp point, ``x`` its approach and ``y`` its closing line. It does not move
+    with the hand's joints, and it survives a renaming. Two hands meet by it."""
+    body = BODIES[name]
+    tree = Kinematics.of(body.urdf_bytes)
+    renamed = {hand.tool.component: hand for hand in anatomy(_alone(body)).hands}
+    for hand in anatomy(body).hands:
+        if not isinstance(hand.tool.grip, Jaws):
+            assert hand.grasp is None, hand.name
+            continue
+        if hand.grasp is None:
+            # A joint between the hand's frame and its tool frame: no fixed grasp frame.
+            with pytest.raises(KinematicsError):
+                tree.pose(hand.frame, hand.tool.frame)
+            continue
+        grasp = hand.grasp
+        axes = [grasp[column:12:4] for column in range(3)]
+        for a in range(3):
+            for b in range(3):
+                dot = sum(p * q for p, q in zip(axes[a], axes[b], strict=True))
+                assert dot == pytest.approx(1.0 if a == b else 0.0, abs=1e-6), (hand.name, a, b)
+        x, y, z = axes
+        cross = (x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0])
+        assert cross == pytest.approx(z, abs=1e-6)  # right-handed
+        twin = renamed[f"{MEMBER}.{hand.tool.component}"]
+        assert twin.grasp == pytest.approx(grasp, abs=1e-9)
+        # Another hand set by the law's rule has this hand's grasp frame.
+        pose = from_xyz_rpy((0.3, -0.1, 0.4), (0.2, -0.5, 1.1))
+        other = from_xyz_rpy((0.01, 0.02, 0.09), (1.0, 0.3, -0.7))
+        asked = compose(compose(pose, grasp), _inverse(other))
+        assert compose(asked, other) == pytest.approx(compose(pose, grasp), abs=1e-9)

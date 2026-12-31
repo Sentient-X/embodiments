@@ -16,6 +16,7 @@ import pytest
 from numpy.typing import NDArray
 
 from sx_embodiments import embodiments
+from sx_embodiments.assembly import Pose
 from sx_embodiments.calibrate import (
     CalibrationSolveError,
     CameraViews,
@@ -38,12 +39,21 @@ from sx_embodiments.calibrate.targets import Target
 from sx_embodiments.calibration import (
     Calibration,
     CalibrationMethod,
+    RigidCalibration,
     RigidReference,
     UnitSerial,
     calibration_from_dict,
     calibration_to_dict,
 )
-from sx_embodiments.instance import InstanceError, RobotConfiguration, Slot, SlotKind, resolve
+from sx_embodiments.instance import (
+    AddedCamera,
+    InstanceError,
+    RobotConfiguration,
+    Slot,
+    SlotKind,
+    registered_module,
+    resolve,
+)
 from sx_embodiments.kinematics import Kinematics
 
 AT = datetime(2026, 10, 17, 9, 0, tzinfo=UTC)
@@ -326,10 +336,25 @@ def test_the_humanoid_head_camera_rides_its_head() -> None:
     assert carrier_of(kinematics, camera.frame) == "head_link"
 
 
-def test_the_humanoid_head_cameras_mount_is_measured_through_its_instance() -> None:
-    """A board on a stand before the robot; the torso and neck turn the head across it."""
-    kinematics = Kinematics.of(HUMANOID.urdf_bytes)
-    (camera,) = HUMANOID.cameras
+@pytest.mark.parametrize("name", ["head", "brow.head"], ids=["declared", "added"])
+def test_a_camera_on_the_humanoid_s_head_is_measured_through_its_instance(name: str) -> None:
+    """A board on a stand before the robot; the torso and neck turn the head across it. The
+    camera is the body's own, or a second one added to this robot."""
+    declared = name == "head"
+    brow = AddedCamera(
+        "brow",
+        registered_module("sentient-humanoid-head-camera"),
+        "head_link",
+        Pose((0.02, 0.0, 0.12), (0.0, 0.1, 0.0)),
+    )
+
+    def _instance(*calibrations: Calibration) -> RobotConfiguration:
+        units = {Slot(SlotKind.CAMERA, name): UnitSerial("d435-0042")}
+        return RobotConfiguration.of(HUMANOID.id, units, calibrations, () if declared else (brow,))
+
+    fitted = _instance().fitted(HUMANOID)
+    kinematics = Kinematics.of(fitted.urdf_bytes)
+    camera = next(camera for camera in fitted.cameras if camera.name == name)
     nominal = _rigid.matrix(kinematics.pose("head_link", camera.frame))
     correction = _pose((0.01, -0.02, 0.015), (0.004, -0.003, 0.002))
     head_from_camera = nominal @ correction
@@ -355,21 +380,31 @@ def test_the_humanoid_head_cameras_mount_is_measured_through_its_instance() -> N
         detection = _observe(lens, CHECKERBOARD, camera_from_board)
         if detection is not None:
             views.append(JointView(positions, detection, _sha(len(views))))
-    measurement = measure_mount(
-        HUMANOID,
-        _instance(),
-        (),
-        "head",
-        holder="base_link",
-        target=CHECKERBOARD,
-        views=views,
-        measured_at=AT,
-    )
-    calibration = measurement.calibration
+
+    def measure(reference: RigidReference) -> RigidCalibration:
+        return measure_mount(
+            HUMANOID,
+            _instance(),
+            (),
+            name,
+            holder="base_link",
+            target=CHECKERBOARD,
+            views=views,
+            measured_at=AT,
+            reference=reference,
+        ).calibration
+
+    if declared:
+        calibration = measure(RigidReference.DESCRIPTION)
+        assert calibration.description_sha256 == HUMANOID.urdf.sha256
+    else:  # no description places it, so there is nothing to correct
+        with pytest.raises(InstanceError, match="measure its mount absolutely"):
+            measure(RigidReference.DESCRIPTION)
+        calibration = measure(RigidReference.ABSOLUTE)
     assert (calibration.parent_frame, calibration.child_frame) == ("head_link", camera.frame)
-    assert calibration.reference is RigidReference.DESCRIPTION
-    assert calibration.description_sha256 == HUMANOID.urdf.sha256
-    translation, rotation = _mismatch(_rigid.matrix(calibration.parent_from_child), correction)
+    translation, rotation = _mismatch(
+        _rigid.matrix(calibration.parent_from_child), correction if declared else head_from_camera
+    )
     assert translation < 1e-6 and rotation < 1e-6
     assert calibration.units == (UnitSerial("d435-0042"),)
     # The instance selects it, and resolving binds it to the body's own frames.

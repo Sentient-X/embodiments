@@ -228,6 +228,8 @@ def _roles(found: Anatomy, body: _Body) -> Roles:
             raise RoleError(f"{embodiment.name}: two frames claim the role {role.name!r}")
         out[role.name] = role
 
+    stands = _stands(embodiment, found, root)
+    stood: BodySite | None = None
     declared: dict[tuple[str, str], BodySite] = {}
     other: list[BodySite] = []
     for site in embodiment.sites:
@@ -241,6 +243,10 @@ def _roles(found: Anatomy, body: _Body) -> Roles:
             declared[(owners[0], kind)] = site
         elif any(hand.frame == site.link and _site_pose(site) == _IDENTITY for hand in found.hands):
             continue  # the hand's own tool point, declared: the hand role already is it
+        elif any(hand.held and hand.tracked == site.link for hand in found.hands):
+            continue  # the device a carried hand is tracked by: the hand states it (``tracked``)
+        elif site.link == stands and stood is None and _site_pose(site) == _IDENTITY:
+            stood = site  # the link the body stands on, declared: it is the footprint
         else:
             other.append(site)
 
@@ -305,9 +311,9 @@ def _roles(found: Anatomy, body: _Body) -> Roles:
         part = Part.CHEST if _kind(site) == CHEST else Part.SITE
         add(Role(site.name, part, site.link, _site_pose(site), None, Source.DECLARED))
 
-    stands = _stands(embodiment, found, root)
-    if stands is not None and FOOTPRINT not in out:
-        add(Role(FOOTPRINT, Part.FOOTPRINT, stands, _IDENTITY, None, Source.DERIVED))
+    if stands is not None:
+        source = Source.DERIVED if stood is None else Source.DECLARED
+        add(Role(FOOTPRINT, Part.FOOTPRINT, stands, _IDENTITY, None, source))
 
     hands = {hand.name: hand for hand in found.hands}
     return Roles(embodiment.id, root, out, hands, found.gaze)

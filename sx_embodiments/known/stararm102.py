@@ -11,11 +11,12 @@ from typing import Final
 
 from sx_contracts.assets import AssetFormat, AssetProvenance, AssetRole
 
+from ..assembly import AtLink, Subtree
 from ..assets import packaged_asset
-from ..compose import Direction, EmbodimentDefinition, MountedOn, RootMount, body_component
+from ..compose import Direction, EmbodimentDefinition, RootMount, body_component
 from ..identity import EmbodimentKind, EmbodimentName, Lineage, PartId
 from ..layout import CoordinateUnit, UndocumentedDrive, VendorReadout
-from ..mechanical import Build, Module, ModuleId
+from ..mechanical import Build, InterfaceId, Module, ModuleId, Socket
 from ..parts import ChainSpec, GripperSpec, Limb, MimicJoint
 from ._authoring import bounded_layout
 
@@ -46,6 +47,33 @@ STARARM102_DRIVE: Final = UndocumentedDrive(
     "encoder-to-model mapping are not qualified. See docs/STARARM102.md."
 )
 
+#: The jaw: its housing is the link the wrist roll moves and both fingers hang from it by a joint
+#: each, so it is cut from the arm at that link.
+STARARM102_JAW_MODULE: Final = Module(
+    module_id=ModuleId("stararm102-jaw"),
+    label="StarArm102-LD jaw",
+    description=Subtree(STARARM102_URDF, below=AtLink("link6")),
+    plug=InterfaceId("stararm102-wrist-roll"),
+    components=(
+        body_component(
+            "jaw",
+            GripperSpec(
+                part_id=PartId("stararm102-jaw"),
+                layout=bounded_layout(
+                    names=("joint7_left",),
+                    units=(CoordinateUnit.RADIAN,),
+                    lower=(0.0,),
+                    upper=(1.57,),
+                    observations=STARARM102_READOUTS[6:],
+                    actuations=(STARARM102_DRIVE,),
+                ),
+                mimic_joints=(MimicJoint("joint7_right", of="joint7_left", multiplier=-1.0),),
+            ),
+            RootMount("link6_mount"),
+        ),
+    ),
+)
+
 STARARM102_MODULE: Final = Module(
     module_id=ModuleId("stararm102-ld"),
     label="StarArm102-LD leader with its jaw",
@@ -68,21 +96,14 @@ STARARM102_MODULE: Final = Module(
             RootMount("world"),
             limb=Limb.ARM,
         ),
-        body_component(
-            "jaw",
-            GripperSpec(
-                part_id=PartId("stararm102-jaw"),
-                layout=bounded_layout(
-                    names=("joint7_left",),
-                    units=(CoordinateUnit.RADIAN,),
-                    lower=(0.0,),
-                    upper=(1.57,),
-                    observations=STARARM102_READOUTS[6:],
-                    actuations=(STARARM102_DRIVE,),
-                ),
-                mimic_joints=(MimicJoint("joint7_right", of="joint7_left", multiplier=-1.0),),
-            ),
-            MountedOn("arm", "link6"),
+    ),
+    sockets=(
+        Socket(
+            "flange",
+            InterfaceId("stararm102-wrist-roll"),
+            "link6",
+            carrier="arm",
+            fitted=STARARM102_JAW_MODULE,
         ),
     ),
 )

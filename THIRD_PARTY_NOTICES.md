@@ -56,10 +56,11 @@ ALOHA gripper mesh references now point to `official/aloha/meshes/`, sourced fro
 they are not MuJoCo Menagerie assets. Collada-to-OBJ conversion happens only in the simulator's
 local cache; the packaged Collada files remain unchanged.
 
-Test fixtures carrying third-party facts:
+Data and test fixtures carrying third-party facts:
 
 | File | Origin | License |
 |------|--------|---------|
+| `sx_embodiments/bam-identified.json`, `drivers/sx-embodiment-drivers/tests/fixtures/bam-parity.json` | The identified motor parameters `bam/params/*/m*.json` of [`Rhoban/bam`](https://github.com/Rhoban/bam) at `1a5cd29e45f775d193af74af607fa363a11a8e5d`, gathered into one file with their values unchanged, and what its `bam/model.py` computes from them, by `tools/mint_bam_parity.py`. None of its code is included. | Apache-2.0, Copyright 2025 Marc Duclusaud & Grégoire Passault |
 | `drivers/sx-realsense/tests/fixtures/factory-luvira-d435i-color.json` | The colour profile of [`ilaydayaman/LuViRA_Dataset`](https://github.com/ilaydayaman/LuViRA_Dataset), `db30d579a24aec5f784de866f1b1a81bb9aaa4e8`, `vision/camera_factory_cal.txt` (a RealSense D435i's `rs-enumerate-devices -c` output), re-rendered as `sx.factory-intrinsics/v1`; the dump names no serial or firmware, so those are placeholders. | CC-BY-4.0 |
 
 ## Corrected Sentient full-body composition

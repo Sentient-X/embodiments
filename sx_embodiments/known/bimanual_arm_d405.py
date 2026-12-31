@@ -10,6 +10,7 @@ from typing import Final
 
 from sx_contracts import ComponentId
 
+from ..assembly import Pose, Subtree
 from ..assets import AssetFormat, AssetProvenance, AssetRole, packaged_asset
 from ..compose import (
     Direction,
@@ -28,7 +29,7 @@ from ..layout import (
     CoordinateUnit,
     DirectDrive,
 )
-from ..mechanical import Build, Module, ModuleId
+from ..mechanical import Build, InterfaceId, Module, ModuleId, Slot, Socket
 from ..parts import (
     CameraModality,
     CameraOptics,
@@ -86,10 +87,38 @@ def _jaw(side: str, bus_id: int, reduction: float) -> GripperSpec:
             observations=(ActuatorFeedback(),),
         ),
         travel_m=(0.0, 0.1),
-        # The gripper link sits 159.71 mm forward of the wrist. Express the
-        # commissioned TCP in the wrist frame so approach points out of the arm.
-        grasp_centre_m=(0.15971 - 0.08860901, 0.0, 0.0),
+        # The commissioned TCP, in the gripper's own frame, which its seat holds 159.71 mm
+        # forward of the wrist: seated, it lies ahead of the wrist and approach points out.
+        grasp_centre_m=(-0.08860901, 0.0, 0.0),
         mimic_joints=(MimicJoint(f"{side}_gripper_joint2", joint, 1.0),),
+    )
+
+
+def _flange(side: str, bus_id: int, reduction: float) -> Socket:
+    """One wrist flange with its gripper fitted. The D405 stands on the wrist, not on the
+    gripper, so it stays when the gripper is changed."""
+    seat = f"{side}_wrist_roll_link_to_{side}"
+    interface = InterfaceId("sentient-d405-arm-flange")
+    return Socket(
+        f"{side}_flange",
+        interface,
+        f"{side}_wrist_roll_link",
+        Pose((0.15971, 0.0, 0.0)),
+        carrier=f"{side}_arm",
+        fitted=Module(
+            module_id=ModuleId(f"{_NAME}-{side}-gripper"),
+            label=f"{_LABEL} {side} gripper",
+            description=Subtree(_DESCRIPTION, below=seat),
+            plug=interface,
+            components=(
+                body_component(
+                    f"{side}_gripper", _jaw(side, bus_id, reduction), RootMount(f"{seat}_mount")
+                ),
+            ),
+            sites=(
+                BodySite(f"{side}_hand", ComponentId(f"{side}_gripper"), f"{side}_gripper_tcp"),
+            ),
+        ),
     )
 
 
@@ -193,16 +222,8 @@ _MODULE: Final = Module(
             MountedOn("torso", "right_shoulder_mount_link"),
             limb=Limb.ARM,
         ),
-        body_component(
-            "left_gripper",
-            _jaw("left", 7, 114.22140836715698),
-            MountedOn("left_arm", "left_wrist_roll_link"),
-        ),
-        body_component(
-            "right_gripper",
-            _jaw("right", 8, 114.24429893493652),
-            MountedOn("right_arm", "right_wrist_roll_link"),
-        ),
+        Slot("left_flange"),
+        Slot("right_flange"),
         sensor_component(
             "left_wrist_camera",
             _camera(
@@ -276,14 +297,16 @@ _MODULE: Final = Module(
             RootMount("external_overhead_d435_optical"),
         ),
     ),
+    sockets=(
+        _flange("left", 7, 114.22140836715698),
+        _flange("right", 8, 114.24429893493652),
+    ),
     sites=(
         BodySite("left_wrist", ComponentId("left_arm"), "left_wrist_roll_link"),
         BodySite("right_wrist", ComponentId("right_arm"), "right_wrist_roll_link"),
         BodySite("left_elbow", ComponentId("left_arm"), "left_elbow_pitch_link"),
         BodySite("right_elbow", ComponentId("right_arm"), "right_elbow_pitch_link"),
         BodySite("chest", ComponentId("torso"), "chest_link"),
-        BodySite("left_hand", ComponentId("left_gripper"), "left_gripper_tcp"),
-        BodySite("right_hand", ComponentId("right_gripper"), "right_gripper_tcp"),
     ),
 )
 

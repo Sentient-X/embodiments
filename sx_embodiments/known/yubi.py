@@ -25,11 +25,12 @@ meshes overlap by 0.106 mm at the mechanical stop, so the recorded closed apertu
 clamped to zero. Per-unit camera calibration remains episode/session evidence.
 """
 
-from typing import Final
+from typing import Final, Literal
 
 from sx_contracts import ComponentId
 from sx_contracts.assets import AssetFormat, AssetProvenance, AssetRole
 
+from ..assembly import AtLink, Subtree
 from ..assets import PackagedAsset, packaged_asset
 from ..collection import CollectionDevice, CollectionDeviceKind, CollectionMethod, CollectionSetup
 from ..compose import (
@@ -43,7 +44,7 @@ from ..compose import (
 from ..curves import Curve1D, Knot
 from ..identity import EmbodimentKind, EmbodimentName, Lineage, PartId
 from ..layout import CoordinateUnit, EncoderReadout, Passive
-from ..mechanical import Build, Module, ModuleId
+from ..mechanical import Build, InterfaceId, Module, ModuleId
 from ..parts import GripperSpec, MimicJoint
 from ..recorded_streams import (
     DeviceStream,
@@ -234,6 +235,31 @@ YUBI_MODULE: Final = Module(
 )
 
 
+def yubi_hand(
+    rig: str, side: Literal["left", "right"], hands: PackagedAsset, jaw: GripperSpec
+) -> Module:
+    """One hand of a YUBI rig as a tool for a robot's wrist: its jaw, housing and wrist camera,
+    without the Quest controller a person tracks it by.
+
+    It is cut at the hand's root link, which the rig hangs from a free joint: a tool is where
+    its robot puts it. The jaw stays the handheld's, spring-loaded with an encoder: nothing
+    drives it, so the module declares no actuation.
+    """
+    return Module(
+        module_id=ModuleId(f"{rig}-{side}-hand"),
+        label=f"{rig.replace('yubi', 'YUBI').replace('-', ' ')} {side} hand",
+        description=Subtree(
+            hands, below=AtLink(f"{side}_hand_root"), without=(f"{side}_controller",)
+        ),
+        plug=InterfaceId("yubi-palm"),
+        components=(body_component("jaw", jaw, RootMount(f"{side}_hand_root_mount")),),
+    )
+
+
+YUBI_LEFT_HAND: Final = yubi_hand("yubi", "left", YUBI_HANDS_URDF, YUBI_JAW)
+YUBI_RIGHT_HAND: Final = yubi_hand("yubi", "right", YUBI_HANDS_URDF, YUBI_JAW)
+
+
 _TOUCH_PLUS_PROVENANCE: Final = (
     "ICP (RMS 0.69 mm) of the {side}_controller_link CAD mesh against Meta's "
     "webxr-input-profiles assets@1.0 meta-quest-touch-plus/{side}.glb, defined in grip space"
@@ -340,6 +366,7 @@ YUBI_SPEC: Final = EmbodimentDefinition(
     lineage=Lineage(family="yubi", revision="description7-sx1"),
     build=Build.of(YUBI_MODULE),
     extra_assets=(YUBI_HANDS_URDF, *YUBI_MESHES),
+    hand_tools=(("left_jaw", YUBI_LEFT_HAND), ("right_jaw", YUBI_RIGHT_HAND)),
     operator_mounts=(
         OperatorMount(
             OperatorSite.LEFT_HAND,

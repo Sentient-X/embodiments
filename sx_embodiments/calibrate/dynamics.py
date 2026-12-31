@@ -58,6 +58,7 @@ from ..calibration import (
     UnitSerial,
     is_physical_inertia,
 )
+from ..friction import STICTION_VELOCITY, BamFriction
 from ..kinematics import JointType, Kinematics
 from .targets import CalibrationSolveError
 
@@ -74,8 +75,6 @@ def _scipy(module: str, name: str) -> _Solver:
 #: Standard gravity, m/s², and gravity in the root frame of a body standing root-z-up.
 STANDARD_GRAVITY: Final = 9.80665
 UPRIGHT: Final = (0.0, 0.0, -STANDARD_GRAVITY)
-#: The speed at which Coulomb friction reaches tanh(1) of its magnitude.
-STICTION_VELOCITY: Final = 0.02
 #: Singular values below this share of the largest count as directions torque cannot see.
 RANK_TOLERANCE: Final = 1e-6
 PER_LINK: Final = 10
@@ -246,24 +245,50 @@ class RigidBodyTree:
     def parameter_count(self) -> int:
         return PER_LINK * len(self.links) + PER_JOINT * len(self.axes)
 
-    def parameters(self, calibration: DynamicsCalibration | None = None) -> Array:
-        """``theta``: the design inertials and no friction, with ``calibration`` applied."""
+    def inertials(self, *calibrations: DynamicsCalibration) -> Array:
+        """``theta`` with no friction: the design inertials, each link a calibration lists
+        replaced by its own."""
         theta = np.concatenate([self.prior, np.zeros(PER_JOINT * len(self.axes))])
+        for calibration in calibrations:
+            for item in calibration.links:
+                at = PER_LINK * self.links.index(item.link)
+                theta[at : at + PER_LINK] = (item.mass, *item.first_moment, *item.inertia)
+        return theta
+
+    def parameters(self, calibration: DynamicsCalibration | None = None) -> Array:
+        """``theta``: the design inertials and no friction, with ``calibration`` applied.
+
+        ``theta`` holds only friction torque is linear in (``bam`` M1, with no deadband); any
+        other is refused, since a regressor would drop its terms. :class:`sx_embodiments.
+        dynamics.BodyDynamics` evaluates every kind."""
         if calibration is None:
-            return theta
-        for item in calibration.links:
-            at = PER_LINK * self.links.index(item.link)
-            theta[at : at + PER_LINK] = (item.mass, *item.first_moment, *item.inertia)
+            return self.inertials()
+        theta = self.inertials(calibration)
         base = PER_LINK * len(self.links)
         for item in calibration.joints:
+            law = item.model.law()
+            if not (isinstance(law, BamFriction) and law.is_linear) or item.velocity_deadband:
+                raise CalibrationSolveError(
+                    f"{item.joint}: its friction is not linear in its terms, so no regressor "
+                    "holds it"
+                )
             at = base + PER_JOINT * self.axes.index(item.joint)
-            theta[at : at + PER_JOINT] = (item.coulomb, item.viscous, item.armature)
+            theta[at : at + PER_JOINT] = (law.coulomb, law.viscous, item.armature)
         return theta
 
     def subtree_links(self, joints: Sequence[str]) -> tuple[int, ...]:
         """Every link with mass a torque on ``joints`` can feel: the subtrees below them. A
         link the description gives no mass is a frame (a tool point, a camera's optical
         frame), not a body, and is never identified."""
+        carried = set(self.carried(*joints))
+        return tuple(
+            index
+            for index, link in enumerate(self.links)
+            if link in carried and self.prior[PER_LINK * index] > 0.0
+        )
+
+    def carried(self, *joints: str) -> tuple[str, ...]:
+        """Every link that moves with one of ``joints``, in description order."""
         below: set[int] = set()
         for joint in self.joints:
             if joint.leader is not None and self.axes[joint.leader] in joints:
@@ -275,7 +300,7 @@ class RigidBodyTree:
                 if joint.parent in below and joint.child not in below:
                     below.add(joint.child)
                     grew = True
-        return tuple(sorted(link for link in below if self.prior[PER_LINK * link] > 0.0))
+        return tuple(self.links[index] for index in sorted(below))
 
     def regressor(
         self,
@@ -663,8 +688,10 @@ class DynamicsFit:
         units: Sequence[UnitSerial],
         measured_at: datetime,
         evidence: Sequence[object] = (),
+        actuators: Mapping[str, UnitSerial] | None = None,
     ) -> DynamicsCalibration:
-        """The sealed record a robot instance selects."""
+        """The sealed record a robot instance selects. ``actuators`` are the units that drove
+        the joints while they were recorded, by joint, where they are known."""
         from ..calibration import Evidence
 
         links = tuple(
@@ -680,9 +707,12 @@ class DynamicsFit:
         joints = tuple(
             JointFriction(
                 joint=joint,
-                coulomb=float(self.theta[base + PER_JOINT * self.tree.axes.index(joint)]),
-                viscous=float(self.theta[base + PER_JOINT * self.tree.axes.index(joint) + 1]),
+                model=BamFriction(
+                    coulomb=float(self.theta[base + PER_JOINT * self.tree.axes.index(joint)]),
+                    viscous=float(self.theta[base + PER_JOINT * self.tree.axes.index(joint) + 1]),
+                ).model,
                 armature=float(self.theta[base + PER_JOINT * self.tree.axes.index(joint) + 2]),
+                actuator=(actuators or {}).get(joint),
             )
             for joint in self.joints
         )

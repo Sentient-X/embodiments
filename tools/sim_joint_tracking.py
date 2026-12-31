@@ -57,12 +57,15 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 
 from identify_dynamics import fit_recordings, read_plan  # noqa: E402
-from sx_embodiments.calibrate.friction import budget, moving_friction  # noqa: E402
 from sx_embodiments.calibration import JointFriction  # noqa: E402
+from sx_embodiments.friction import (  # noqa: E402
+    STICTION_VELOCITY,
+    BamFriction,
+    FrictionState,
+)
 from sx_embodiments.calibrate.dynamics import (  # noqa: E402
     PER_LINK,
     STANDARD_GRAVITY,
-    STICTION_VELOCITY,
     DynamicsFit,
     Excitation,
     Hold,
@@ -106,24 +109,24 @@ VMAX = {"DM8009": 45.0, "DM4340": 10.0, "DM4310": 30.0}
 #: ±2.5 to 3 N·m band measured on the robot on 2026-10-26 (both elbows settling +5.4/-3.7 deg
 #: and +5.9/-5.3 deg from below/above at kp 30.5); the DM4310 wrists settle within 0.2 to 1.4
 #: deg at kp 20 (about 0.3 N·m). The DM8009 values are assumed in between.
-DRIVE = {
-    model: JointFriction(
-        model,
+LAW = {
+    model: BamFriction(
         coulomb=c,
         viscous=v,
-        armature=a,
         stribeck=s,
         stribeck_velocity=0.03,
         stribeck_exponent=1.5,
         load_motor=k,
         load_external=k,
     )
-    for model, (c, v, a, s, k) in {
-        "DM8009": (1.2, 0.4, 0.02, 0.8, 0.02),
-        "DM4340": (1.4, 0.3, 0.01, 1.2, 0.02),
-        "DM4310": (0.15, 0.05, 0.002, 0.1, 0.02),
+    for model, (c, v, s, k) in {
+        "DM8009": (1.2, 0.4, 0.8, 0.02),
+        "DM4340": (1.4, 0.3, 1.2, 0.02),
+        "DM4310": (0.15, 0.05, 0.1, 0.02),
     }.items()
 }
+#: Rotor inertia reflected to the joint, kg·m².
+ARMATURE = {"DM8009": 0.02, "DM4340": 0.01, "DM4310": 0.002}
 #: Low gains for the feed-forward controllers: a quarter of the prototypes' stiffness.
 LOW_KP, LOW_KD = 0.25, 0.5
 SPEED_CAP = 0.5  # rad/s, the declared arm speed
@@ -189,13 +192,13 @@ def truth_model(urdf: bytes, tree: RigidBodyTree, seed: int) -> Truth:
         theta[PER_LINK * link : PER_LINK * (link + 1)] = body_parameters(model, body)
     base = PER_LINK * len(tree.links)
     for joint, (motor, _, _) in MOTORS.items():
-        drive = DRIVE[motor]
+        law, armature = LAW[motor], ARMATURE[motor]
         dof = model.jnt_dofadr[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, joint)]
         # frictionloss is set every step from the BAM budget (Robot.run).
-        model.dof_damping[dof] = drive.viscous
-        model.dof_armature[dof] = drive.armature
+        model.dof_damping[dof] = law.viscous
+        model.dof_armature[dof] = armature
         at = base + 3 * tree.axes.index(joint)
-        theta[at : at + 3] = (drive.coulomb, drive.viscous, drive.armature)
+        theta[at : at + 3] = (law.coulomb, law.viscous, armature)
     return Truth(model, theta)
 
 
@@ -275,7 +278,7 @@ class Robot:
         self.kp = np.array([MOTORS[j][1] for j in JOINTS])
         self.kd = np.array([MOTORS[j][2] for j in JOINTS])
         self.axis_of = np.array([tree.axes.index(j) for j in JOINTS])
-        self.drives = [DRIVE[MOTORS[j][0]] for j in JOINTS]
+        self.drives = [LAW[MOTORS[j][0]] for j in JOINTS]
         self.tcp = [
             mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, n)
             for n in ("left_gripper_tcp", "right_gripper_tcp")
@@ -318,15 +321,10 @@ class Robot:
         held = held_now[self.axis_of]
         return torque + np.array(
             [
-                float(
-                    moving_friction(
-                        controller.friction[j],
-                        np.array([qd[i]]),
-                        np.array([qdd[i]]),
-                        np.array([torque[i]]),
-                        np.array([-held[i]]),
-                        STICTION_VELOCITY,
-                    )[0]
+                controller.friction[j].torque(
+                    FrictionState(float(qd[i]), float(torque[i]), -float(held[i])),
+                    float(qdd[i]),
+                    STICTION_VELOCITY,
                 )
                 for i, j in enumerate(JOINTS)
             ]
@@ -374,8 +372,8 @@ class Robot:
             # MuJoCo applies as frictionloss (sticking at rest). The load is taken as the drive's
             # own torque, as it is at quasi-static motion.
             for i, drive in enumerate(self.drives):
-                self.model.dof_frictionloss[self.dofs[i]] = float(
-                    budget(drive, np.array([v[i]]), np.array([tau[i]]), np.array([-tau[i]]))[0]
+                self.model.dof_frictionloss[self.dofs[i]] = drive.budget(
+                    FrictionState(float(v[i]), float(tau[i]), -float(tau[i]))
                 )
             if t >= next_record and t >= 0.0:
                 q_plan, _, _ = plan(t)
@@ -566,7 +564,7 @@ def main() -> None:
     # The in-place sweeps recover BAM friction within a few percent (tests/test_friction.py,
     # and fit-friction on synthetic sweeps: Coulomb 1.50 for 1.5, Stribeck 1.19 for 1.2); the
     # truth stands in for that fit here.
-    in_place = {j: DRIVE[MOTORS[j][0]] for j in JOINTS}
+    in_place = {j: JointFriction(j, LAW[m].model, ARMATURE[m]) for j, (m, _, _) in MOTORS.items()}
     band = jog_band(robot, urdf_theta, in_place)
     controllers = [
         Controller("(i) prototype PD, v_des=0, tau_ff=0", 1.0, 1.0, False, None),

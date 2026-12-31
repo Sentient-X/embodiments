@@ -12,7 +12,8 @@ serde.workspace = true
 sx-frames.workspace = true
 # A bus thread of a multi-bus body takes its caller's real-time policy (chains.rs).
 sx-realtime.workspace = true
-serde_json.workspace = true
+# `raw_value`: a dynamics joint is parsed from its own text, so a key written twice is refused.
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 thiserror.workspace = true
 roxmltree = { version = "0.21", default-features = false, features = ["std"] }

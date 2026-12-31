@@ -176,29 +176,58 @@ These are laws of the motion a binding carries, and live with it in `sx-actions`
   Tests: `test_relative_round_trip_retains_initial_pose_frame_and_grasp`,
   `test_reframe_round_trip_and_contact_geometry`.
 
-### L9. A body can do its own motion
+### L9. A body follows its own motion
 
-*A motion a body recorded of itself, starting work-ready, is within its reach at every sample.*
+*A motion a body recorded of itself is followed at every sample, by every hand.*
 
-Proof. Asking a motion of a body places it by one rigid transform chosen so the motion's hands
-start at the body's work-ready hands. For the body's own motion that transform is the identity.
-By L7 each target is then `ρ_B(hand, q_k)` for the joint state `q_k` that was recorded, so `q_k`
-solves it. ∎
+Proof. Following stands the body where the motion's frame is; for its own motion that is where
+it stood. A hand is its own correspondence, so by L7 each target is `ρ_B(hand, q_k)` for the
+joint state `q_k` that was recorded, and `q_k` solves it. ∎
 
-This is the law that makes the measured numbers below meaningful: a solver that cannot find a
+This is the law that makes the measured numbers below meaningful: a tracker that cannot find a
 body's own recorded poses would report nothing about the body.
 
-Test: `test_a_body_can_do_its_own_motion` in `sx-actions`, on all bodies.
+Test: `test_a_body_follows_its_own_motion_exactly` in `sx-actions`, on all bodies.
+
+### L10. A grasp means the same on every hand
+
+*A jawed hand states its grasp frame `G_h` in its own frame: origin where it grasps, `x` the way
+it approaches, `y` the line its jaws close on. If hand `a` on one body is at pose `P` and hand
+`b` on another is at `P · G_a · G_b⁻¹`, the two grasp the same place, from the same side, closing
+on the same line.*
+
+Proof. `P · G_a` is the grasp frame of `a` in the world. Hand `b` at `P · G_a · G_b⁻¹` has grasp
+frame `P · G_a · G_b⁻¹ · G_b = P · G_a`. ∎
+
+Parallel jaws are unchanged by half a turn about the approach, so `G` and `G · R_x(π)` are the
+same grasp and a follower may take either. A hand that states no jaws has no grasp frame, and no
+correspondence follows from the interface: a caller who follows with one is guessing, and
+`track` says so (`by_grasp`).
+
+This is what removes hand-made alignment between a recording device and a robot: neither tool
+frame is known to the other, and neither needs to be.
+
+Test: `test_a_jawed_hand_states_where_it_grasps`, on all bodies.
 
 ## Measured on real recordings
 
 A law says the interface is consistent. It does not say a given robot can do a given human task.
-That is measured: `sx_actions.reach.reach(motion, body)` asks any motion of any body, and
-`python -m sx_yubi_to_rby1.every_body DIR` (in `sx`, `core/data/pipeline/steps/yubi-to-rby1`)
-asks real handheld recordings of every registered body and commits the numbers per body: the
-roles it fills, how often each hand reaches where the person's hand was, how far its elbow ends
-up from the person's, and how often the person opened a gripper wider than the body's can.
-No body has a line written for it in that program, which is the theorem above, run.
+That is measured. `sx_actions.tracking.track(motion, body, source=recorder)` makes any body follow
+any recorded motion, and `python -m sx_pipeline.tracking_check DIR --rig yubi` (in `sx`,
+`core/data/pipeline`) reads real handheld recordings through the rig's own roles, has every
+registered body follow them, and commits the numbers per body: the roles it fills, how often each
+hand is where the recorded hand was (in position and angle, and in position alone), and how often
+the person opened a jaw wider than the body's can. No body has a line written for it in that
+program, which is the theorem above, run.
+
+Three things decide a number, and only the first is the interface's:
+
+- **Correspondence** (L10). Exact for two jawed hands.
+- **Placement.** A recording does not say where a fixed robot stands, so it is searched: one shift
+  and one turn about the vertical, which by L3 changes nothing between the hands.
+- **The arm.** An arm with fewer than six joints cannot hold an arbitrary pose, and a wrist with
+  narrow limits cannot turn as a person's does. Position alone is reported beside the full pose
+  so the two are told apart.
 
 ## The theorem
 
@@ -211,13 +240,14 @@ composed from them:**
 4. On a cell, `P` sees each member's hands as it would see them alone (L4).
 5. The joints `P` commands for a hand are the only ones that move it (L6).
 6. A motion `P` reads from the body and asks of it returns the body to where it was (L7), in any
-   equivalent encoding (L8), and the body can do it (L9).
+   equivalent encoding (L8), and the body follows it (L9).
+7. A grasp `P` reads from one jawed hand is the same grasp asked of any other (L10).
 
 Proof. Each clause is the law cited, and each law holds for a composed body because L4 reduces a
 cell to its members and L2 and L3 carry each member's laws across the renaming and placement. ∎
 
 By the definitions above the interface is leakless (L2 and L6) and great (G1 by L1, G2 by L2 and
-L6, G3 by L3, G4 by L4, G5 by L5, G6 by L7, L8 and L9).
+L6, G3 by L3, G4 by L4, G5 by L5, G6 by L7 to L10).
 
 ## What is not proven
 
@@ -232,6 +262,7 @@ L6, G3 by L3, G4 by L4, G5 by L5, G6 by L7, L8 and L9).
   hand's joints can reach a given pose: reach, singularities and collisions belong to the solver.
 - **Kinematics only.** Nothing here speaks about dynamics, timing, contact or what a controller
   does with a target. A correct target can still be executed badly.
-- **A motion from another body is a request.** L7 is exact on the same body. Across bodies, a
-  target may be out of reach or need a wider grip than the hand has; the binding clamps grip to
-  the hand's travel and leaves reach to the solver.
+- **A motion from another body is a request.** L7 is exact on the same body and L10 makes the
+  request exact across jawed hands. Whether the follower's joints can reach it is the arm's, and
+  is measured, not proven; a wider grip than the hand has is held at the hand's travel.
+- **L10 covers jaws.** A hand with fingers, suction or no gripper states no grasp frame yet.

@@ -11,9 +11,9 @@ import dataclasses
 import math
 from typing import Final
 
-from ..assembly import INSPECTION_NOTE, Pose
+from ..assembly import INSPECTION_NOTE, AtLink, Pose, Subtree
 from ..assets import AssetFormat, AssetProvenance, AssetRole, packaged_asset
-from ..compose import Direction, EmbodimentDefinition, MountedOn, RootMount, body_component
+from ..compose import Direction, EmbodimentDefinition, RootMount, body_component
 from ..identity import EmbodimentKind, EmbodimentName, Lineage, PartId
 from ..layout import ActuatorBinding, ActuatorBus, ActuatorFeedback, ActuatorModel, CoordinateUnit
 from ..mechanical import Build, InterfaceId, Module, ModuleId, Placed, Socket
@@ -101,19 +101,33 @@ SO101_JAW: Final = GripperSpec(
 #: rotated pi about x.
 SO101_WRIST: Final = Pose((-0.00095, 0.024002, -0.0234), (-math.pi / 2, 0.0, 0.0))
 
-#: The arm with its jaw: the static jaw is the wrist-roll link itself, so the jaw is the arm's
-#: own, not a module of its own. Its wrist offers the camera seat, riding on the arm.
+#: The gripper: its housing, the jaw's motor and the static jaw are the solids of the link the
+#: wrist roll moves, so it is cut from the arm at that link.
+SO101_GRIPPER_MODULE: Final = Module(
+    module_id=ModuleId("so101-gripper"),
+    label="SO-101 gripper",
+    description=Subtree(SO101_URDF, below=AtLink("gripper_link")),
+    plug=InterfaceId("so101-wrist-roll"),
+    components=(body_component("jaw", SO101_JAW, RootMount("gripper_link_mount")),),
+)
+
+#: The arm with its gripper fitted on the wrist-roll horn. The ``wrist`` camera seat is drawn on
+#: the gripper's housing: it stands only while that gripper does.
 SO101_MODULE: Final = Module(
     module_id=ModuleId("so101"),
-    label="SO-101 arm with its jaw",
+    label="SO-101 arm",
     description=SO101_URDF,
     plug=InterfaceId("so101-base"),
-    components=(
-        body_component("arm", SO101_ARM, RootMount("base_link"), limb=Limb.ARM),
-        body_component("jaw", SO101_JAW, MountedOn("arm", "gripper_link")),
-    ),
+    components=(body_component("arm", SO101_ARM, RootMount("base_link"), limb=Limb.ARM),),
     sockets=(
         Socket("wrist", InterfaceId("so101-wrist"), "gripper_link", SO101_WRIST, carrier="arm"),
+        Socket(
+            "flange",
+            InterfaceId("so101-wrist-roll"),
+            "gripper_link",
+            carrier="arm",
+            fitted=SO101_GRIPPER_MODULE,
+        ),
     ),
 )
 

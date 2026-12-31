@@ -2,11 +2,12 @@
 
 from typing import Final, Literal
 
+from ..assembly import Pose, Subtree
 from ..assets import AssetFormat, AssetProvenance, AssetRole, packaged_asset
 from ..compose import Direction, EmbodimentDefinition, MountedOn, RootMount, body_component
 from ..identity import EmbodimentId, EmbodimentKind, EmbodimentName, Lineage, PartId
 from ..layout import CoordinateUnit
-from ..mechanical import Build, Module, ModuleId
+from ..mechanical import Build, InterfaceId, Module, ModuleId, Socket
 from ..parts import ChainSpec, Limb, MobileBaseSpec
 from ._authoring import bounded_layout, unbounded_layout
 
@@ -86,6 +87,20 @@ def _yor_arm(side: Literal["left", "right"]) -> ChainSpec:
 YOR_LEFT_ARM: Final = _yor_arm("left")
 YOR_RIGHT_ARM: Final = _yor_arm("right")
 
+_GRIPPER_BASE: Final = InterfaceId("yor-gripper-base")
+
+
+def _gripper_module(side: Literal["left", "right"]) -> Module:
+    """A Piper gripper and the phone on it, as the description welds them: solids that no joint
+    of the description opens, so the module carries no component."""
+    return Module(
+        module_id=ModuleId(f"yor-{side}-gripper"),
+        label=f"YOR {side} gripper with its phone",
+        description=Subtree(YOR_URDF, below=f"{side}_arm_link6_to_{side}_arm_gripper_base"),
+        plug=_GRIPPER_BASE,
+    )
+
+
 YOR_MODULE: Final = Module(
     module_id=ModuleId("yor"),
     label="YOR",
@@ -95,6 +110,17 @@ YOR_MODULE: Final = Module(
         body_component("lift", YOR_LIFT, MountedOn("base", "base_profile_short"), limb=Limb.LIFT),
         body_component("left_arm", YOR_LEFT_ARM, MountedOn("lift", "Lift_Top"), limb=Limb.ARM),
         body_component("right_arm", YOR_RIGHT_ARM, MountedOn("lift", "Lift_Top"), limb=Limb.ARM),
+    ),
+    sockets=tuple(
+        Socket(
+            f"{side}_flange",
+            _GRIPPER_BASE,
+            f"{side}_arm_link6",
+            Pose((0.0275, 0.01875, 0.0798), (2.03444355531, 1.5690156861, -1.10714846414)),
+            carrier=f"{side}_arm",
+            fitted=_gripper_module(side),
+        )
+        for side in ("left", "right")
     ),
 )
 

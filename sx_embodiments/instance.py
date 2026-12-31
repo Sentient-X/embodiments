@@ -6,19 +6,27 @@ used by the driver and old recordings. Their digest is never an asset label.
 
 from __future__ import annotations
 
+import math
+import re
 import xml.etree.ElementTree as ET
-from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from typing import Final, Literal, cast
+from functools import partial
+from typing import TYPE_CHECKING, Final, Literal, cast
 from uuid import UUID, uuid4
 
-from sx_contracts import Sha256Digest
+from sx_contracts import ComponentId, ProvenancedAsset, Sha256Digest, decode
+from sx_contracts.assets import AssetRole
 from sx_contracts.identity import JsonValue, content_digest
 
+from .actuators import ActuatorFacts, actuator_facts
+from .assembly import Assembly, Member, Pose
+from .assets import description_asset_uri, generated_description
 from .buses import driven_axes
 from .calibration import (
     UNCALIBRATED_ZERO,
+    ActuatorUnitCalibration,
     Calibration,
     CalibrationError,
     CalibrationId,
@@ -28,6 +36,7 @@ from .calibration import (
     EvidenceKind,
     JointUnitCalibration,
     Measurement,
+    OtherCalibration,
     RigidCalibration,
     RigidReference,
     UnitSerial,
@@ -35,11 +44,25 @@ from .calibration import (
     calibration_id,
     certified_together,
 )
+from .compose import ComponentRole
+from .composition import (
+    FRAME_SEPARATOR,
+    INSTANCE_SEPARATOR,
+    MODULE_SEAT,
+    Composition,
+    compose_build,
+)
 from .embodiment import Embodiment
-from .identity import EmbodimentId
+from .errors import EmbodimentError
+from .friction import BAM, BamFriction
+from .identity import EmbodimentId, EmbodimentKind
 from .kinematics import Kinematics, KinematicsError, Transform, compose
 from .layout import EncoderReadout
+from .mechanical import Build, Module, Placed, carrier
 from .parts import CameraOptics, CameraSpec
+
+if TYPE_CHECKING:
+    from .relationships import RobotRelationships
 
 INSTANCE_SCHEMA: Final = "sx.robot-instance/v1"
 DRIVE_SCHEMA: Final = "sx.instance-drive/v1"
@@ -90,13 +113,83 @@ class PlacedUnit:
     unit: UnitSerial
 
 
+_ADDED_NAME: Final = re.compile(r"[a-z][a-z0-9_]*")
+
+
+@dataclass(frozen=True, slots=True)
+class AddedCamera:
+    """A camera one robot carries beside the ones its body declares: any camera ``module``, its
+    root standing at ``pose`` on ``parent_link``, a link of the body's own description.
+
+    It is named as a composition names a member: the module's links are under ``name/`` and its
+    cameras under ``name.`` (a D405 added as ``cell`` streams ``cell.color``). ``pose`` is where
+    the camera was put; where its lens stands once measured is a :class:`RigidCalibration`.
+    """
+
+    name: str
+    module: Module
+    parent_link: str
+    pose: Pose = field(default_factory=Pose)
+
+    def __post_init__(self) -> None:
+        if _ADDED_NAME.fullmatch(self.name) is None:
+            raise InstanceError(f"{self.name!r} names no camera ({_ADDED_NAME.pattern})")
+        if not self.parent_link.strip():
+            raise InstanceError(f"added camera {self.name!r} names the link it stands on")
+
+    def to_dict(self) -> dict[str, JsonValue]:
+        return {
+            "name": self.name,
+            "module": str(self.module.module_id),
+            "parent_link": self.parent_link,
+            # One pose has one spelling: 0, 0.0 and -0.0 are one number.
+            "xyz": [float(value) + 0.0 for value in self.pose.xyz],
+            "rpy": [float(value) + 0.0 for value in self.pose.rpy],
+        }
+
+    @classmethod
+    def from_dict(
+        cls, document: Mapping[str, object], modules: Callable[[str], Module]
+    ) -> AddedCamera:
+        entry = decode.exactly(
+            document,
+            {"name", "module", "parent_link", "xyz", "rpy"},
+            where="added camera",
+            error=InstanceError,
+        )
+        xyz, rpy = decode.numbers(entry, "xyz"), decode.numbers(entry, "rpy")
+        if len(xyz) != 3 or len(rpy) != 3:
+            raise InstanceError("an added camera's xyz and rpy are three numbers")
+        return cls(
+            decode.text(entry, "name"),
+            modules(decode.text(entry, "module")),
+            decode.text(entry, "parent_link"),
+            Pose((xyz[0], xyz[1], xyz[2]), (rpy[0], rpy[1], rpy[2])),
+        )
+
+
+def registered_module(module_id: str) -> Module:
+    """The registry's module of this id (:func:`sx_embodiments.known.modules`)."""
+    from .known import modules
+
+    found = next((module for module in modules() if module.module_id == module_id), None)
+    if found is None:
+        raise InstanceError(f"no registered module {module_id!r}")
+    return found
+
+
 @dataclass(frozen=True, slots=True)
 class RobotConfiguration:
-    """Immutable driver input. Multiple physical robots can share these facts."""
+    """Immutable driver input. Multiple physical robots can share these facts.
+
+    ``embodiment`` is the registered body whatever ``cameras`` were added to this robot:
+    :meth:`fitted` is that body with them on it.
+    """
 
     embodiment: EmbodimentId
     units: tuple[PlacedUnit, ...]
     calibrations: tuple[CalibrationId, ...]
+    cameras: tuple[AddedCamera, ...] = ()
 
     def __post_init__(self) -> None:
         if any(not e.slot.name.strip() or not e.unit.strip() for e in self.units):
@@ -109,6 +202,9 @@ class RobotConfiguration:
             raise InstanceError("one unit cannot fill two slots")
         if list(self.calibrations) != sorted(set(self.calibrations)):
             raise InstanceError("selected calibrations are unique and sorted")
+        names = [camera.name for camera in self.cameras]
+        if names != sorted(set(names)):
+            raise InstanceError("added cameras are unique and sorted by name")
 
     @classmethod
     def of(
@@ -116,12 +212,22 @@ class RobotConfiguration:
         embodiment: EmbodimentId,
         units: Mapping[Slot, UnitSerial],
         calibrations: Iterable[Calibration],
+        cameras: Iterable[AddedCamera] = (),
     ) -> RobotConfiguration:
         return cls(
             embodiment,
             tuple(PlacedUnit(slot, units[slot]) for slot in sorted(units)),
             tuple(sorted({calibration_id(item) for item in calibrations})),
+            tuple(sorted(cameras, key=lambda camera: camera.name)),
         )
+
+    def fitted(self, embodiment: Embodiment) -> Embodiment:
+        """``embodiment`` with this robot's added cameras on it, ``embodiment`` itself when it
+        has none. A view, like :meth:`ResolvedInstance.body`: every document of the robot
+        names ``embodiment``."""
+        if self.embodiment != embodiment.id:
+            raise InstanceError("the instance is of a different embodiment")
+        return _with_cameras(embodiment, self.cameras) if self.cameras else embodiment
 
     def placements(self, kind: SlotKind) -> dict[str, str]:
         return {entry.slot.name: str(entry.unit) for entry in self.units if entry.slot.kind is kind}
@@ -138,6 +244,9 @@ class RobotConfiguration:
                 for entry in self.units
             ],
             "calibrations": list(self.calibrations),
+            # Absent for a robot as designed: its id is what its body, units and
+            # calibrations make it.
+            **({"cameras": [camera.to_dict() for camera in self.cameras]} if self.cameras else {}),
         }
 
     @property
@@ -145,11 +254,24 @@ class RobotConfiguration:
         return content_digest(self.to_dict())
 
     @classmethod
-    def from_dict(cls, document: Mapping[str, object]) -> RobotConfiguration:
-        if set(document) != {"schema", "embodiment", "units", "calibrations"}:
-            raise InstanceError("a robot instance has exactly its four fields")
+    def from_dict(
+        cls,
+        document: Mapping[str, object],
+        modules: Callable[[str], Module] = registered_module,
+    ) -> RobotConfiguration:
+        """Read a configuration; ``modules`` answers each added camera's module by its id."""
+        if set(document) - {"cameras"} != {"schema", "embodiment", "units", "calibrations"}:
+            raise InstanceError("a robot instance has its four fields, and any added cameras")
         if document["schema"] != INSTANCE_SCHEMA:
             raise InstanceError(f"not a {INSTANCE_SCHEMA} document")
+        added: tuple[AddedCamera, ...] = ()
+        if "cameras" in document:
+            entry = decode.document(document, where="robot instance", error=InstanceError)
+            added = tuple(
+                AddedCamera.from_dict(item, modules) for item in decode.documents(entry, "cameras")
+            )
+            if not added:
+                raise InstanceError("a robot with no added camera lists none")
         units = document["units"]
         selected = document["calibrations"]
         if not isinstance(units, list) or not isinstance(selected, list):
@@ -178,7 +300,137 @@ class RobotConfiguration:
                 CalibrationId(Sha256Digest(cast("str", item)))
                 for item in cast("list[object]", selected)
             ),
+            added,
         )
+
+
+def _with_cameras(embodiment: Embodiment, cameras: tuple[AddedCamera, ...]) -> Embodiment:
+    """The body with each camera's module standing on its parent link, as a composition places a
+    member there: the design keeps every link, joint and component name, and its state order."""
+    root = ET.fromstring(embodiment.urdf_bytes)  # nosec B314 - registry-owned description
+    joints = root.findall("joint")
+    links = description_links(embodiment.urdf_bytes)
+    names = {joint.attrib["name"] for joint in joints}
+    taken = {*links, *names, *(component.instance for component in embodiment.components)}
+    parents = {
+        child.attrib["link"]: (parent.attrib["link"], joint.attrib["name"])
+        for joint in joints
+        if (parent := joint.find("parent")) is not None
+        and (child := joint.find("child")) is not None
+    }
+    owners = {
+        joint: str(coordinate.instance)
+        for coordinate, joint in zip(
+            embodiment.state.coordinates, embodiment.joint_names, strict=True
+        )
+    }
+    for joint in joints:
+        mimic = joint.find("mimic")
+        if mimic is not None and mimic.get("joint") in owners:
+            owners[joint.attrib["name"]] = owners[mimic.attrib["joint"]]
+    components = list(embodiment.components)
+    sites = list(embodiment.sites)
+    assets = {(asset.uri, str(asset.sha256)): asset for asset in embodiment.assets}
+    for camera in cameras:
+        name, parent = camera.name, camera.parent_link
+        if parent not in links:
+            raise InstanceError(f"added camera {name!r}: the body has no link {parent!r}")
+        under = (name + FRAME_SEPARATOR, name + INSTANCE_SEPARATOR)
+        if any(item == name or item.startswith(under) for item in taken):
+            raise InstanceError(f"added camera {name!r}: the body already has that name")
+        module = str(camera.module.module_id)
+        try:
+            part = compose_build(
+                Build(
+                    placed=(Placed("module", camera.module, namespaced=False),),
+                    robot=module,
+                    root=MODULE_SEAT,
+                ),
+                name=module,
+                label=camera.module.label,
+                kind=EmbodimentKind.CAPTURE_RIG,
+            )
+        except EmbodimentError as error:
+            raise InstanceError(f"added camera {name!r}: {error}") from error
+        if not part.cameras or any(
+            component.role is not ComponentRole.SENSOR for component in part.components
+        ):
+            raise InstanceError(f"added camera {name!r}: {module!r} is not a camera module")
+        assembly = Assembly(
+            robot=str(embodiment.name),
+            root=parent,
+            separator=FRAME_SEPARATOR,
+            members=(
+                Member(
+                    name,
+                    part.urdf_bytes,
+                    camera.pose,
+                    mesh_uri=partial(description_asset_uri, part.urdf.uri),
+                ),
+            ),
+        )
+        # The rendering's root is the parent link, which the design's description has.
+        rendered = [
+            item
+            for item in ET.fromstring(assembly.urdf())  # nosec B314 - rendered just above
+            if (item.tag, item.get("name")) != ("link", parent)
+        ]
+        added = {item.attrib["name"] for item in rendered if item.tag == "joint"}
+        if names & added:
+            raise InstanceError(f"added camera {name!r}: the body already has that name")
+        names |= added
+        root.extend(rendered)
+        components.extend(
+            assembly.components_of(
+                name,
+                part.components,
+                instance_separator=INSTANCE_SEPARATOR,
+                carrier=carrier(parent, parents, owners),
+            )
+        )
+        sites.extend(
+            replace(
+                site,
+                name=f"{name}{FRAME_SEPARATOR}{site.name}",
+                component_id=ComponentId(f"{name}{INSTANCE_SEPARATOR}{site.component_id}"),
+                link=f"{name}{FRAME_SEPARATOR}{site.link}",
+            )
+            for site in part.sites
+        )
+        for asset in part.assets:
+            assets.setdefault((asset.uri, str(asset.sha256)), _retained(asset, part.urdf))
+    return _redescribed(
+        replace(
+            embodiment,
+            components=tuple(components),
+            sites=tuple(sites),
+            assets=tuple(assets.values()),
+        ),
+        root,
+        embodiment,
+    )
+
+
+def _retained(asset: ProvenancedAsset, description: ProvenancedAsset) -> ProvenancedAsset:
+    """The asset beside a description made from ``description``, which is then only a source."""
+    if asset is not description:
+        return asset
+    return replace(asset, asset=replace(asset.asset, role=AssetRole.OTHER))
+
+
+def _redescribed(embodiment: Embodiment, root: ET.Element, made_as: Embodiment) -> Embodiment:
+    """``embodiment`` described by ``root``, a change of its own description's tree, and
+    carrying the recipe of ``made_as``, whose it is to say which way the body faces."""
+    source = embodiment.urdf
+    for element in root.iter():
+        reference = element.get("filename")
+        if element.tag in ("mesh", "texture") and reference:
+            element.set("filename", description_asset_uri(source.uri, reference))
+    urdf = ET.tostring(root, encoding="utf-8")
+    kept = tuple(_retained(asset, source) for asset in embodiment.assets)
+    view = embodiment.with_assets((*kept, generated_description(urdf, kept)), urdf=urdf)
+    recipe = made_as.composition or made_as.definition
+    return view if recipe is None else view.made_by(recipe)
 
 
 PHYSICAL_FILE: Final = "physical-instance.json"
@@ -253,6 +505,15 @@ class ResolvedJoint:
 
 
 @dataclass(frozen=True, slots=True)
+class ResolvedActuator:
+    """The motor in one actuator slot, as its own bench measured it."""
+
+    slot: Slot
+    measured: CalibrationId
+    calibration: ActuatorUnitCalibration
+
+
+@dataclass(frozen=True, slots=True)
 class ResolvedFrame:
     measured: CalibrationId
     calibration: RigidCalibration
@@ -270,8 +531,90 @@ class ResolvedInstance:
     cameras: tuple[ResolvedCamera, ...]
     joints: tuple[ResolvedJoint, ...]
     frames: tuple[ResolvedFrame, ...]
-    #: The identified dynamics, or ``None`` where the description's inertials stand.
-    dynamics: ResolvedDynamics | None = None
+    #: Every identified dynamics, on disjoint links and joints; where none covers a link the
+    #: description's inertials stand. :class:`sx_embodiments.dynamics.BodyDynamics` applies them.
+    dynamics: tuple[ResolvedDynamics, ...] = ()
+    #: Calibrations of kinds this package does not read, which apply to nothing here.
+    others: tuple[OtherCalibration, ...] = ()
+    #: The installed motors that were measured by themselves.
+    actuators: tuple[ResolvedActuator, ...] = ()
+
+    def relationships(
+        self,
+        embodiment: Embodiment,
+        facts: Callable[[str], ActuatorFacts | None] = actuator_facts,
+    ) -> RobotRelationships:
+        """What each joint, camera, component and link of this robot is made of, every
+        measurement that bears on it, and which one is in force
+        (:mod:`sx_embodiments.relationships`). ``facts`` answers what is known of a product."""
+        from .relationships import robot_relationships
+
+        return robot_relationships(embodiment, self, facts)
+
+    def with_dynamics(
+        self,
+        embodiment: Embodiment,
+        calibrations: Iterable[DynamicsCalibration],
+        buses: Collection[UnitSerial],
+    ) -> ResolvedInstance:
+        """The same robot with these fits as well, each made on one of its commissioned
+        ``buses``. A fit is assigned to a robot beside its configuration, which names the
+        measurements a driver's rendering depends on, so the configuration keeps its id."""
+        if self.instance.embodiment != embodiment.id:
+            raise InstanceError("the instance is of a different embodiment")
+        fits = (*(item.calibration for item in self.dynamics), *calibrations)
+        placed = {*buses, *(entry.unit for entry in self.instance.units)}
+        return replace(self, dynamics=_resolved_dynamics(embodiment, fits, placed))
+
+    def body(self, embodiment: Embodiment) -> Embodiment:
+        """The built robot as one body: ``embodiment`` with its added cameras on it
+        (:meth:`RobotConfiguration.fitted`), its description's measured rigid edges where they
+        were measured (:meth:`kinematics`) and each joint's limits inside the travel measured on
+        it, so whatever reads a body (its anatomy, its kinematics) reads this robot. A joint's
+        own measured travel stays on :meth:`joint`.
+
+        It is a view with its own content id, never a registered body or an instance's: units,
+        calibrations and dynamics stay bound to ``embodiment``. With nothing added, and nothing
+        measured that moves a description, it is ``embodiment``.
+        """
+        fitted = self.instance.fitted(embodiment)
+        design = Kinematics.of(fitted.urdf_bytes)
+        built = self.kinematics(embodiment)
+        root = ET.fromstring(fitted.urdf_bytes)  # nosec B314 - registry-owned description
+        joints = {
+            name: joint
+            for joint in root.findall("joint")
+            if (name := joint.get("name")) is not None
+        }
+        changed = False
+        for name, joint in built.joints.items():
+            if joint.origin == design.joints[name].origin:
+                continue
+            origin = joints[name].find("origin")
+            if origin is None:
+                origin = ET.SubElement(joints[name], "origin")
+            origin.set("xyz", " ".join(repr(value) for value in joint.xyz))
+            origin.set("rpy", " ".join(repr(value) for value in joint.rpy))
+            changed = True
+        for name, travel in self._travel(embodiment).items():
+            changed |= _limit_to(joints[name], name, travel)
+        return _redescribed(fitted, root, embodiment) if changed else fitted
+
+    def _travel(self, embodiment: Embodiment) -> dict[str, tuple[float, float]]:
+        """Each measured joint's travel, by its name in the description: what its actuator
+        and its encoder both reach, where both were measured."""
+        measured = {joint.slot: joint.range for joint in self.joints if joint.range is not None}
+        travel: dict[str, tuple[float, float]] = {}
+        for coordinate, name in zip(
+            embodiment.state.coordinates, embodiment.joint_names, strict=True
+        ):
+            place = f"{coordinate.instance}/{coordinate.axis.name}"
+            for kind in (SlotKind.ACTUATOR, SlotKind.ENCODER):
+                found = measured.get(Slot(kind, place))
+                if found is not None:
+                    before = travel.get(name, (-math.inf, math.inf))
+                    travel[name] = (max(before[0], found[0]), min(before[1], found[1]))
+        return travel
 
     def joint(self, slot: Slot) -> ResolvedJoint:
         found = next((joint for joint in self.joints if joint.slot == slot), None)
@@ -286,18 +629,17 @@ class ResolvedInstance:
         return found
 
     def kinematics(self, embodiment: Embodiment) -> Kinematics:
-        """The built robot's joint tree: the body's description with every measured rigid
-        edge standing where it was measured, so a pose asked of it (a camera in the base, a
-        tool point in a camera) is this unit's, and an unmeasured edge is the design's.
+        """The built robot's joint tree: the description of the body with its added cameras,
+        every measured rigid edge standing where it was measured, so a pose asked of it (a
+        camera in the base, a tool point in a camera) is this unit's, and an unmeasured edge
+        is the design's, or where the camera was put.
 
         A correction is applied to the description's own transform, as it was solved. An
         edge with a moving joint between its links is not one rigid transform and is refused.
         Edges are placed from the root outwards, and measurements that cannot all hold in one
         tree (two that place the same joint differently) are refused.
         """
-        if self.instance.embodiment != embodiment.id:
-            raise InstanceError("the instance is of a different embodiment")
-        design = Kinematics.of(embodiment.urdf_bytes)
+        design = Kinematics.of(self.instance.fitted(embodiment).urdf_bytes)
         root = design.root
         edges: list[tuple[int, str, str, Transform]] = []
         for frame in self.frames:
@@ -337,6 +679,27 @@ class ResolvedInstance:
         return built
 
 
+def _limit_to(joint: ET.Element, name: str, travel: tuple[float, float]) -> bool:
+    """Narrow a described joint to its measured travel; whether that changed it. The design's
+    limit stands where the measured travel goes past it."""
+    limit = joint.find("limit")
+    if limit is None:
+        limit = ET.SubElement(joint, "limit", {"effort": "0", "velocity": "0"})
+    lower, upper = travel
+    if joint.get("type") == "continuous":
+        joint.set("type", "revolute")
+    else:
+        design = (float(limit.get("lower", "0")), float(limit.get("upper", "0")))
+        lower, upper = max(lower, design[0]), min(upper, design[1])
+        if not lower < upper:
+            raise InstanceError(f"{name}: measured travel {travel} is outside its limit {design}")
+        if (lower, upper) == design:
+            return False
+    limit.set("lower", repr(lower))
+    limit.set("upper", repr(upper))
+    return True
+
+
 def nominal_instance(embodiment: Embodiment) -> RobotConfiguration:
     """The body with no unit recorded and nothing measured: the design as built."""
     return RobotConfiguration(embodiment.id, (), ())
@@ -348,9 +711,8 @@ def resolve(
     calibrations: Iterable[Calibration],
 ) -> ResolvedInstance:
     """Bind an instance to its body and to exactly the calibrations it selects."""
-    if instance.embodiment != embodiment.id:
-        raise InstanceError("the instance is of a different embodiment")
-    body_slots = set(slots(embodiment))
+    fitted = instance.fitted(embodiment)
+    body_slots = set(slots(fitted))
     for entry in instance.units:
         if entry.slot not in body_slots:
             raise InstanceError(
@@ -362,26 +724,35 @@ def resolve(
     slot_of = {entry.unit: entry.slot for entry in instance.units}
 
     by_slot: dict[Slot, tuple[CalibrationId, CameraUnitCalibration | JointUnitCalibration]] = {}
+    benched: dict[Slot, ResolvedActuator] = {}
     frames: list[ResolvedFrame] = []
-    dynamics: ResolvedDynamics | None = None
+    fits: list[DynamicsCalibration] = []
+    others: list[OtherCalibration] = []
     for identity, calibration in sorted(supplied.items()):
         match calibration:
-            case CameraUnitCalibration() | JointUnitCalibration():
+            case CameraUnitCalibration() | JointUnitCalibration() | ActuatorUnitCalibration():
                 if calibration.unit is None:
                     raise InstanceError("an instance selects only calibrations of named units")
                 slot = slot_of.get(calibration.unit)
                 if slot is None:
                     raise InstanceError(f"unit {calibration.unit} is not placed in this instance")
-                wanted = (
-                    (SlotKind.CAMERA,)
-                    if isinstance(calibration, CameraUnitCalibration)
-                    else (SlotKind.ACTUATOR, SlotKind.ENCODER)
-                )
+                match calibration:
+                    case CameraUnitCalibration():
+                        wanted = (SlotKind.CAMERA,)
+                    case JointUnitCalibration():
+                        wanted = (SlotKind.ACTUATOR, SlotKind.ENCODER)
+                    case ActuatorUnitCalibration():
+                        wanted = (SlotKind.ACTUATOR,)
                 if slot.kind not in wanted:
                     raise InstanceError(
                         f"unit {calibration.unit} fills a {slot.kind} slot, "
                         "which this calibration cannot describe"
                     )
+                if isinstance(calibration, ActuatorUnitCalibration):
+                    if slot in benched:
+                        raise InstanceError(f"two bench calibrations select slot {slot.name!r}")
+                    benched[slot] = ResolvedActuator(slot, identity, calibration)
+                    continue
                 if slot in by_slot:
                     raise InstanceError(f"two calibrations select slot {slot.name!r}")
                 by_slot[slot] = (identity, calibration)
@@ -391,17 +762,19 @@ def resolve(
                         raise InstanceError(f"unit {unit} is not placed in this instance")
                 frames.append(ResolvedFrame(identity, calibration))
             case DynamicsCalibration():
-                if dynamics is not None:
-                    raise InstanceError("an instance selects one dynamics calibration")
-                require_dynamics(embodiment, calibration, slot_of)
-                dynamics = ResolvedDynamics(identity, calibration)
+                fits.append(calibration)
+            case OtherCalibration():
+                others.append(calibration)
     if frames:
-        require_frames(
-            embodiment, tuple(frame.calibration for frame in frames), embodiment.urdf_bytes
-        )
+        edges = tuple(frame.calibration for frame in frames)
+        require_frames(embodiment, edges, fitted.urdf_bytes)
+        # A correction is of the design's own transform, and an added camera's is no design's:
+        # where its lens stands is measured absolutely.
+        corrections = tuple(edge for edge in edges if edge.reference is RigidReference.DESCRIPTION)
+        require_frames(embodiment, corrections, embodiment.urdf_bytes)
 
     cameras: list[ResolvedCamera] = []
-    for camera in embodiment.cameras:
+    for camera in fitted.cameras:
         slot = Slot(SlotKind.CAMERA, camera.name)
         chosen = by_slot.get(slot)
         measured = cast("CameraUnitCalibration | None", chosen[1] if chosen else None)
@@ -444,7 +817,39 @@ def resolve(
                 joint.range,
             )
         )
-    return ResolvedInstance(instance, tuple(cameras), tuple(joints), tuple(frames), dynamics)
+    return ResolvedInstance(
+        instance,
+        tuple(cameras),
+        tuple(joints),
+        tuple(frames),
+        _resolved_dynamics(embodiment, fits, slot_of),
+        tuple(others),
+        tuple(benched[slot] for slot in sorted(benched)),
+    )
+
+
+def _resolved_dynamics(
+    embodiment: Embodiment,
+    calibrations: Iterable[DynamicsCalibration],
+    placed: Collection[UnitSerial],
+) -> tuple[ResolvedDynamics, ...]:
+    fits = {calibration_id(item): item for item in calibrations}
+    for fit in fits.values():
+        require_dynamics(embodiment, fit, placed)
+    require_disjoint({str(identity): fit for identity, fit in fits.items()})
+    return tuple(ResolvedDynamics(identity, fit) for identity, fit in sorted(fits.items()))
+
+
+def require_disjoint(fits: Mapping[str, DynamicsCalibration]) -> None:
+    """Fits (by name) that apply side by side to one robot: no link or joint is identified by
+    two, and each reference model fit runs in the model it was certified in."""
+    seen: dict[str, str] = {}
+    for name, fit in fits.items():
+        for part in [item.link for item in fit.links] + [item.joint for item in fit.joints]:
+            if part in seen:
+                raise InstanceError(f"{part} is identified by both {seen[part]!r} and {name!r}")
+            seen[part] = name
+    certified_together(fits)
 
 
 @dataclass(frozen=True, slots=True)
@@ -471,27 +876,32 @@ def compose_instances(
     *,
     units: Mapping[Slot, UnitSerial] | None = None,
     calibrations: Iterable[Calibration] = (),
+    cameras: Iterable[AddedCamera] = (),
 ) -> tuple[RobotConfiguration, tuple[Calibration, ...]]:
     """A composed body's configuration from its members' own: what :func:`resolve` takes.
 
     Each member's placed units fill the same slots under the member's name, and its
-    calibrations follow it. A camera's or a joint's unit calibration is the same document,
-    since it measures the unit. A rigid or dynamics calibration names links and a
+    calibrations follow it. A camera's, a joint's or a motor's unit calibration is the same
+    document, since it measures the unit. A rigid or dynamics calibration names links and a
     description, so it is carried onto the composed description (the member's links under
     its name; a correction corrects the same transform there) as a new document whose
-    evidence names the member's. ``units`` and ``calibrations`` are what was placed and
-    measured on the composition itself: a member module's camera unit and its intrinsics, a
-    measured mount of one member in another or in the root.
+    evidence names the member's. A camera added to the member ``left`` as ``cell`` is on the
+    composed body as ``left_cell``, on the same link. ``units``, ``calibrations`` and
+    ``cameras`` are what was placed, measured and added on the composition itself: a member
+    module's camera unit and its intrinsics, a measured mount of one member in another or in
+    the root.
+
+    A calibration of a kind this package does not read is carried as it is.
 
     A member left out is as designed, unmeasured. Nothing here is re-measured: a member that
-    does not resolve alone is refused, and so is a second member with identified dynamics,
-    since an instance selects one.
+    does not resolve alone is refused.
     """
     recipe = embodiment.composition
     if recipe is None:
         raise InstanceError("only a composed body takes its members' instances")
     placed: dict[Slot, UnitSerial] = dict(units or {})
     carried: list[Calibration] = list(calibrations)
+    added = list(cameras)
     for namespace, built in members.items():
         member = recipe.member(namespace)
         if not isinstance(member, Embodiment):
@@ -499,21 +909,51 @@ def compose_instances(
                 f"{namespace!r} is a module: place its units on the composed body's own slots"
             )
         resolve(member, built.configuration, built.calibrations)
+        own = {camera.name for camera in built.configuration.cameras}
+        added.extend(
+            replace(
+                camera,
+                name=f"{namespace}_{camera.name}",
+                parent_link=recipe.frame(namespace, camera.parent_link),
+            )
+            for camera in built.configuration.cameras
+        )
+
+        def frame(
+            link: str,
+            recipe: Composition = recipe,
+            namespace: str = namespace,
+            own: set[str] = own,
+        ) -> str:
+            if link.partition(FRAME_SEPARATOR)[0] in own:
+                return f"{namespace}_{link}"
+            return recipe.frame(namespace, link)
+
         for entry in built.configuration.units:
-            slot = Slot(entry.slot.kind, recipe.instance(namespace, entry.slot.name))
+            slot = Slot(
+                entry.slot.kind,
+                f"{namespace}_{entry.slot.name}"
+                if entry.slot.name.partition(INSTANCE_SEPARATOR)[0] in own
+                else recipe.instance(namespace, entry.slot.name),
+            )
             if slot in placed:
                 raise InstanceError(f"slot {slot.name!r} is filled twice")
             placed[slot] = entry.unit
         for calibration in built.calibrations:
             match calibration:
-                case CameraUnitCalibration() | JointUnitCalibration():
+                case (
+                    CameraUnitCalibration()
+                    | JointUnitCalibration()
+                    | ActuatorUnitCalibration()
+                    | OtherCalibration()
+                ):
                     carried.append(calibration)
                 case RigidCalibration():
                     carried.append(
                         replace(
                             calibration,
-                            parent_frame=recipe.frame(namespace, calibration.parent_frame),
-                            child_frame=recipe.frame(namespace, calibration.child_frame),
+                            parent_frame=frame(calibration.parent_frame),
+                            child_frame=frame(calibration.child_frame),
                             description_sha256=(
                                 None
                                 if calibration.reference is RigidReference.ABSOLUTE
@@ -538,7 +978,7 @@ def compose_instances(
                             measurement=_carried(calibration, calibration_id(calibration)),
                         )
                     )
-    return RobotConfiguration.of(embodiment.id, placed, carried), tuple(carried)
+    return RobotConfiguration.of(embodiment.id, placed, carried, added), tuple(carried)
 
 
 def drive_document(embodiment: Embodiment, resolved: ResolvedInstance) -> dict[str, JsonValue]:
@@ -675,6 +1115,15 @@ def joint_calibration_unit(
     return UnitSerial(f"{serial}/motor/{axis.binding.bus_id}")
 
 
+def is_endpoint(unit: UnitSerial) -> bool:
+    """Whether a unit is named by where it answers (:func:`joint_calibration_unit`), which its
+    replacement does too, and not by an identity of its own."""
+    return _ENDPOINT.fullmatch(unit) is not None
+
+
+_ENDPOINT: Final = re.compile(r".+/motor/[0-9]+")
+
+
 def replaced_drives(
     body: Embodiment, previous: Mapping[str, str], installed: Mapping[str, str]
 ) -> tuple[frozenset[str], frozenset[str]]:
@@ -693,11 +1142,17 @@ def installed_configuration(
     *,
     components: Mapping[str, str],
     joint_calibrations: Mapping[str, JointUnitCalibration] | None = None,
+    cameras: Iterable[AddedCamera] = (),
+    actuators: Mapping[str, str] | None = None,
 ) -> RobotConfiguration:
-    """Place measured camera units and actuator endpoints into their native slots."""
+    """Place measured camera units, on the body's cameras and the ``cameras`` added to this
+    robot, and actuators into their native slots: a joint's motor by its own serial
+    (``actuators``, by joint), or the endpoint its measured zero names. A slot holds one unit,
+    so a joint takes one of the two."""
 
-    cameras = {camera.name for camera in embodiment.cameras}
-    unknown = sorted(set(camera_units) - cameras)
+    motors = dict(actuators or {})
+    bare = RobotConfiguration.of(embodiment.id, {}, (), cameras)
+    unknown = sorted(set(camera_units) - {c.name for c in bare.fitted(embodiment).cameras})
     if unknown:
         raise InstanceError(f"camera units name cameras the body does not declare: {unknown}")
     units = {Slot(SlotKind.CAMERA, name): UnitSerial(unit) for name, unit in camera_units.items()}
@@ -707,16 +1162,28 @@ def installed_configuration(
     joints = joint_calibrations or {}
     for axis in driven_axes(embodiment):
         calibration = joints.get(axis.joint)
-        if calibration is None:
-            continue
-        if calibration.unit is None:
-            raise InstanceError(f"joint calibration {axis.joint!r} names no unit")
+        motor = motors.pop(axis.joint, None)
         slot = Slot(SlotKind.ACTUATOR, f"{axis.coordinate.instance}/{axis.coordinate.axis.name}")
-        units[slot] = calibration.unit
+        if motor is not None:
+            if is_endpoint(UnitSerial(motor)):
+                raise InstanceError(f"{motor!r} is a bus address, not the motor of {axis.joint!r}")
+            if calibration is not None:
+                raise InstanceError(
+                    f"joint {axis.joint!r} has a measured zero, which places its motor by bus"
+                    f" address: it cannot also name motor {motor!r}"
+                )
+            units[slot] = UnitSerial(motor)
+        elif calibration is not None:
+            if calibration.unit is None:
+                raise InstanceError(f"joint calibration {axis.joint!r} names no unit")
+            units[slot] = calibration.unit
+    if motors:
+        raise InstanceError(f"motors name joints the body does not drive: {sorted(motors)}")
     return RobotConfiguration.of(
         embodiment.id,
         units,
         (*calibrations, *joints.values()),
+        bare.cameras,
     )
 
 
@@ -729,9 +1196,12 @@ def check_dynamics_set(
 ) -> None:
     """Independent arm fits may coexist only on disjoint links and joints.
 
-    Named hardware additionally requires the exact description and measured buses.
+    Named hardware additionally requires the exact description and measured buses. These are
+    the fits a station feeds forward from, so each one's friction is of the kind its driver
+    evaluates (``sx_embodiment_drivers::BAM_KIND``), its Stribeck exponent is at least the 1
+    that driver takes, and it names no actuator, a field its parser does not have: it would
+    refuse the whole robot otherwise.
     """
-    seen: dict[str, str] = {}
     fits: dict[str, DynamicsCalibration] = {}
     for name, document in sorted(documents.items()):
         if document.get("schema") != "sx.calibration/v1" or document.get("kind") != "dynamics":
@@ -744,12 +1214,25 @@ def check_dynamics_set(
             raise InstanceError(
                 f"dynamics {name!r} was fitted on buses this robot does not have: {strangers}"
             )
-        for part in [item.link for item in value.links] + [item.joint for item in value.joints]:
-            if part in seen:
-                raise InstanceError(f"{part} is identified by both {seen[part]!r} and {name!r}")
-            seen[part] = name
+        foreign = sorted({item.model.kind for item in value.joints} - {BAM})
+        if foreign:
+            raise InstanceError(
+                f"dynamics {name!r} has friction a station's driver cannot evaluate: {foreign}"
+            )
+        laws = {item.joint: BamFriction.of(item.model) for item in value.joints}
+        steep = sorted(j for j, law in laws.items() if law.fades and law.stribeck_exponent < 1.0)
+        if steep:
+            raise InstanceError(
+                f"dynamics {name!r} has a Stribeck exponent below 1, which a station's driver"
+                f" refuses: {steep}"
+            )
+        if any(item.actuator is not None for item in value.joints):
+            raise InstanceError(
+                f"dynamics {name!r} names the actuators it was fitted with, which a station's"
+                " driver does not read"
+            )
         fits[name] = value
-    certified_together(fits)
+    require_disjoint(fits)
     if commissioned:
         for name, fit in fits.items():
             if not fit.units:

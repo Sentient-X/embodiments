@@ -58,7 +58,7 @@ from ..identity import EmbodimentName, Lineage, PartId
 from ..mechanical import Build, Module, ModuleId
 from ..sites import BodySite
 from ..viewing import Viewing
-from .yubi import YUBI_JAW, YUBI_SPEC, YUBI_TRACKING
+from .yubi import YUBI_JAW, YUBI_SPEC, YUBI_TRACKING, yubi_hand
 
 _PACKAGE: Final = "yubi_parallel_description"
 _REPOSITORY: Final = "https://github.com/Sentient-X/embodiments"
@@ -179,6 +179,13 @@ YUBI_PARALLEL_MODULE: Final = Module(
     ),
 )
 
+YUBI_PARALLEL_LEFT_HAND: Final = yubi_hand(
+    "yubi-parallel", "left", YUBI_PARALLEL_HANDS_URDF, YUBI_PARALLEL_JAW
+)
+YUBI_PARALLEL_RIGHT_HAND: Final = yubi_hand(
+    "yubi-parallel", "right", YUBI_PARALLEL_HANDS_URDF, YUBI_PARALLEL_JAW
+)
+
 #: Not in the collection catalog yet (``collection`` is ``None``): the Factory lists ``yubi``
 #: as the YUBI pods' hardware, and the switch-over moves the listing here with the rig types.
 YUBI_PARALLEL_SPEC: Final = replace(
@@ -189,6 +196,7 @@ YUBI_PARALLEL_SPEC: Final = replace(
     lineage=Lineage(family="yubi", variant="parallel", revision="description8-sx1"),
     build=Build.of(YUBI_PARALLEL_MODULE),
     extra_assets=(YUBI_PARALLEL_HANDS_URDF, *YUBI_PARALLEL_MESHES),
+    hand_tools=(("left_jaw", YUBI_PARALLEL_LEFT_HAND), ("right_jaw", YUBI_PARALLEL_RIGHT_HAND)),
     viewing=Viewing(tracking=YUBI_TRACKING, triangle_budget=60_000),
 )
 
@@ -244,6 +252,13 @@ YUBI_PARALLEL_V2_MODULE: Final = Module(
     ),
 )
 
+YUBI_PARALLEL_V2_LEFT_HAND: Final = yubi_hand(
+    "yubi-parallel-v2", "left", YUBI_PARALLEL_V2_HANDS_URDF, YUBI_PARALLEL_V2_JAW
+)
+YUBI_PARALLEL_V2_RIGHT_HAND: Final = yubi_hand(
+    "yubi-parallel-v2", "right", YUBI_PARALLEL_V2_HANDS_URDF, YUBI_PARALLEL_V2_JAW
+)
+
 #: Not in the collection catalog and no rig type uses it; the calibration app and the Factory's
 #: converter read it by its description's digest.
 YUBI_PARALLEL_V2_SPEC: Final = replace(
@@ -254,5 +269,9 @@ YUBI_PARALLEL_V2_SPEC: Final = replace(
     lineage=Lineage(family="yubi", variant="parallel-v2", revision="master20261228-bench1"),
     build=Build.of(YUBI_PARALLEL_V2_MODULE),
     extra_assets=(YUBI_PARALLEL_V2_HANDS_URDF, *YUBI_PARALLEL_MESHES),
+    hand_tools=(
+        ("left_jaw", YUBI_PARALLEL_V2_LEFT_HAND),
+        ("right_jaw", YUBI_PARALLEL_V2_RIGHT_HAND),
+    ),
     viewing=Viewing(triangle_budget=60_000),
 )

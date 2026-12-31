@@ -1,6 +1,7 @@
-"""What one built robot streams: its declared cameras as tracks, and its microphones.
+"""What one built robot streams: its cameras as tracks, and its microphones.
 
-A station publishes exactly the cameras its body declares, through the optics its instance
+A station publishes exactly the cameras its body declares and the ones its configuration adds
+(:class:`sx_embodiments.instance.AddedCamera`), through the optics its instance
 resolved (:func:`sx_embodiments.instance.resolve`), so no track, raster or lens is spelled in
 the station. :func:`media_document` renders that as ``sx.media-plan/v3``, which
 ``sx_embodiment_drivers::MediaPlan`` parses for one instance and refuses for any other.
@@ -46,7 +47,7 @@ from .calibration import RigidReference, matrix_from_pose
 from .composition import INSTANCE_SEPARATOR
 from .embodiment import Embodiment
 from .errors import EmbodimentSchemaError
-from .instance import InstanceError, ResolvedCamera, ResolvedInstance, Slot, SlotKind
+from .instance import ResolvedCamera, ResolvedInstance, Slot, SlotKind
 from .kinematics import Joint, JointType, Kinematics, KinematicsError, Transform, compose
 from .parts import InertialSpec
 
@@ -374,12 +375,12 @@ def _step(step: ChainStep) -> dict[str, JsonValue]:
 def media_document(
     embodiment: Embodiment, resolved: ResolvedInstance, rig: MediaRig = NO_RIG
 ) -> dict[str, JsonValue]:
-    """What a station publishes for one built robot: one track per declared camera, a stereo
-    pair's two cameras as one track, and every fitted microphone."""
-    if resolved.instance.embodiment != embodiment.id:
-        raise InstanceError("the instance is of a different embodiment")
+    """What a station publishes for one built robot: one track per camera its body declares or
+    that was added to it, a stereo pair's two cameras as one track, and every fitted
+    microphone. The plan names ``embodiment``, whatever was added."""
+    fitted = resolved.instance.fitted(embodiment)
     cameras = {camera.name: camera for camera in resolved.cameras}
-    bindings = {binding.name: binding for binding in embodiment.cameras}
+    bindings = {binding.name: binding for binding in fitted.cameras}
     measured = {
         frame.calibration.child_frame: (
             frame.calibration.parent_frame,
@@ -414,8 +415,8 @@ def media_document(
                 "track": pair.track,
                 "fps": left.fps,
                 "views": [
-                    _view(embodiment, cameras[pair.left], measured),
-                    _view(embodiment, cameras[pair.right], measured),
+                    _view(fitted, cameras[pair.left], measured),
+                    _view(fitted, cameras[pair.right], measured),
                 ],
             }
         )
@@ -428,13 +429,13 @@ def media_document(
             {
                 "track": track,
                 "fps": bindings[camera.name].camera.fps,
-                "views": [_view(embodiment, camera, measured)],
+                "views": [_view(fitted, camera, measured)],
             }
         )
         names.add(track)
     if len(names) != len(tracks):
         raise MediaRigError("two tracks share a name")
-    description = ET.fromstring(embodiment.urdf_bytes)
+    description = ET.fromstring(fitted.urdf_bytes)
     links = {element.attrib["name"] for element in description.iter("link")}
     microphones: list[JsonValue] = []
     for microphone in rig.microphones:
@@ -454,7 +455,7 @@ def media_document(
                 "mount_frame": microphone.mount_frame,
             }
         )
-    inertial = _inertial(embodiment, resolved, names)
+    inertial = _inertial(fitted, resolved, names)
     return {
         "schema": MEDIA_SCHEMA,
         "embodiment": str(embodiment.id),

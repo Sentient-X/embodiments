@@ -8,7 +8,7 @@ from sx_geometry.frames import Direction
 from sx_embodiments import development_embodiments, embodiments
 from sx_embodiments.anatomy import AnatomyError, anatomy, tool_point
 from sx_embodiments.embodiment import Embodiment
-from sx_embodiments.kinematics import Kinematics
+from sx_embodiments.kinematics import JointType, Kinematics
 from sx_embodiments.known import tool_points_checked_of
 from sx_embodiments.tool_frames import tool_frames
 
@@ -35,7 +35,19 @@ def test_every_body_has_an_anatomy_its_description_agrees_with(name: str) -> Non
         assert hand.joints or hand.held or kinematics.is_rigid(found.root, hand.tool.frame)
     for gaze in found.gazes:
         assert set(gaze.joints) <= movable and set(gaze.frames) <= kinematics.links
-    assert set(found.ready) <= set(body.joint_names)
+    # Ready is total: a position for every joint that has one, so every frame can be placed.
+    placed = {
+        name
+        for name in kinematics.independent
+        if kinematics.joints[name].type
+        in (JointType.REVOLUTE, JointType.CONTINUOUS, JointType.PRISMATIC)
+    }
+    assert set(found.ready) == placed
+    for name, value in found.ready.items():
+        limit = kinematics.joints[name].limit
+        if limit is not None:
+            assert limit.lower is None or value >= limit.lower - 1e-9, name
+            assert limit.upper is None or value <= limit.upper + 1e-9, name
     assert json.loads(json.dumps(found.to_json()))["embodiment"] == str(body.id)
 
 

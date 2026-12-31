@@ -83,6 +83,7 @@ from sx_embodiments.calibration import (  # noqa: E402
     calibration_to_dict,
     is_physical_inertia,
 )
+from sx_embodiments.friction import BamFriction  # noqa: E402
 from sx_embodiments.kinematics import JointType  # noqa: E402
 from sx_embodiments.successor import successor  # noqa: E402
 
@@ -495,7 +496,7 @@ def build_calibration(
     root = tree.links.index(joints[0].parent)
     their_root = source.links.index(joints[0].parent)
     try:
-        base = tree.parameters(fit_beside)
+        base = tree.inertials(*(() if fit_beside is None else (fit_beside,)))
     except ValueError as error:
         raise ReferenceImportError(
             f"the fit beside names what the description has not: {error}"
@@ -591,9 +592,9 @@ def build_calibration(
     frictions = tuple(
         JointFriction(
             joint=item.joint,
-            coulomb=float(friction[item.joint]) * friction_multiplier * width,
-            viscous=0.0,
-            armature=0.0,
+            model=BamFriction(
+                coulomb=float(friction[item.joint]) * friction_multiplier * width, viscous=0.0
+            ).model,
             velocity_deadband=(_ELBOW_DEADBAND if index == _ELBOW_INDEX else 0.0) / width,
         )
         for index, item in enumerate(maps)

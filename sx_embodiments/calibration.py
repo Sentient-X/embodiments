@@ -1,14 +1,17 @@
 """What was measured about one physical unit, kept apart from the design it was built to.
 
-Four kinds cover every calibration the platform keeps:
+Five kinds are read here, and any other is carried whole (:class:`OtherCalibration`):
 
 - :class:`CameraUnitCalibration`: one camera unit's intrinsics at one image profile.
 - :class:`RigidCalibration`: one rigid transform between two frames of a body, either
   absolute or a correction of the description's own edge (mount corrections, hand-eye,
   stereo pairs and depth-to-colour alignment are all this).
 - :class:`JointUnitCalibration`: one actuator or encoder unit's zero, direction and range.
+- :class:`ActuatorUnitCalibration`: one motor's own friction, rotor inertia and torque
+  constant, measured off the robot, which go wherever that motor goes.
 - :class:`DynamicsCalibration`: one built robot's identified mass properties and joint
-  friction, replacing the description's estimated inertials for exactly that description.
+  friction (a model of any kind, :mod:`sx_embodiments.friction`), replacing the description's
+  estimated inertials for exactly that description.
 
 Each carries a :class:`Measurement` (method, time, residual, evidence) and is identified by
 the digest of its document. Calibration never moves an embodiment id: a robot instance
@@ -20,18 +23,28 @@ into these kinds, recording the sealed document as evidence.
 from __future__ import annotations
 
 import itertools
+import json
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final, Literal, NewType, cast
 
 from sx_contracts import Sha256Digest
-from sx_contracts.identity import JsonValue, content_digest
+from sx_contracts.identity import JsonValue, canonical_json, content_digest
 
 from .errors import EmbodimentError
 from .fisheye import incidence_angle
+from .friction import (
+    BAM,
+    BAM_TERMS,
+    BamFriction,
+    FrictionError,
+    FrictionModel,
+    FrictionState,
+    ShaftFriction,
+)
 
 if TYPE_CHECKING:
     from .parts import CameraOptics
@@ -78,6 +91,8 @@ class CalibrationMethod(StrEnum):
     #: Another model's gravity, accepted on the robot, fitted onto this description's links by
     #: least squares (``tools/import_reference_dynamics.py``)
     REFERENCE_MODEL_FIT = "reference_model_fit"
+    #: One motor identified by itself, off the robot
+    MOTOR_BENCH = "motor_bench"
     UNRECORDED = "unrecorded"  # a sealed form that never said how it was measured
 
 
@@ -335,6 +350,35 @@ class JointUnitCalibration:
 
 
 @dataclass(frozen=True, slots=True)
+class ActuatorUnitCalibration:
+    """One motor's own numbers, measured with it off the robot, at its output shaft.
+
+    They are the motor's, so they hold on whichever joint it is installed; its zero and
+    direction there are a :class:`JointUnitCalibration`. ``model`` is the product, by any name,
+    where the bench recorded it. What was not measured is ``None``.
+    """
+
+    unit: UnitSerial | None
+    model: str | None
+    friction: ShaftFriction | None
+    #: The rotor's inertia at the output shaft, kg·m².
+    armature: float | None
+    #: Output torque per winding current, N·m/A.
+    torque_constant: float | None
+    measurement: Measurement
+
+    def __post_init__(self) -> None:
+        _require_unit(self.unit)
+        if self.model is not None and (not self.model.strip() or self.model != self.model.strip()):
+            raise CalibrationError("an actuator model is a non-empty trimmed name")
+        for value in (self.armature, self.torque_constant):
+            if value is not None and not (math.isfinite(value) and value > 0.0):
+                raise CalibrationError("a measured armature or torque constant is positive")
+        if self.friction is None and self.armature is None and self.torque_constant is None:
+            raise CalibrationError("an actuator unit calibration measures something")
+
+
+@dataclass(frozen=True, slots=True)
 class LinkInertia:
     """One link's mass properties on its own frame, the ten numbers joint torque is linear in.
 
@@ -403,64 +447,48 @@ def is_physical_inertia(
 
 @dataclass(frozen=True, slots=True)
 class JointFriction:
-    """What one joint's drive adds to rigid-body torque, in BAM's friction family (Rhoban's
-    "Better Actuator Models", models M1 to M5; ``sx_embodiment_drivers::JointFriction`` holds
-    the formula): reflected rotor inertia, viscous friction, and a friction budget of Coulomb,
-    Stribeck and drive- and load-torque terms. Every term past ``armature`` is zero for M1.
+    """What one joint's drive adds to rigid-body torque: its reflected rotor inertia and its
+    friction, a model of any kind (:mod:`sx_embodiments.friction`).
 
     ``velocity_deadband`` (rad/s) is how feed-forward reads the reference speed, not a friction
-    term: below it no friction is fed forward, so a reference that jitters about zero gets no
-    push that flips with the noise. The document carries it only when it is not zero, so a
-    calibration without one keeps its identity."""
+    term: below it no dry friction is fed forward, so a reference that jitters about zero gets
+    no push that flips with the noise. The document carries it only when it is not zero.
+
+    ``actuator`` is the unit that drove the joint when this was measured, ``None`` where nobody
+    recorded it; the document carries it only when it is known. The friction and rotor inertia
+    are that unit's in that joint, so they are set aside once another drives it
+    (:mod:`sx_embodiments.relationships`)."""
 
     joint: str
-    coulomb: float
-    viscous: float
-    armature: float
-    stribeck: float = 0.0
-    stribeck_velocity: float = 0.0
-    stribeck_exponent: float = 0.0
-    load_motor: float = 0.0
-    load_external: float = 0.0
-    load_motor_stribeck: float = 0.0
-    load_external_stribeck: float = 0.0
+    model: FrictionModel
+    armature: float = 0.0
     velocity_deadband: float = 0.0
+    actuator: UnitSerial | None = None
 
     def __post_init__(self) -> None:
+        _require_unit(self.actuator)
         if not self.joint.strip() or self.joint != self.joint.strip():
             raise CalibrationError("a joint friction names its joint")
-        values = (self.coulomb, self.viscous, self.armature, *self.extra, self.velocity_deadband)
-        if not all(math.isfinite(value) and value >= 0.0 for value in values):
-            raise CalibrationError(f"{self.joint}: friction terms are finite and >= 0")
-        stribeck_used = (
-            self.stribeck > 0.0
-            or self.load_motor_stribeck > 0.0
-            or self.load_external_stribeck > 0.0
-        )
-        if stribeck_used and not (self.stribeck_velocity > 0.0 and self.stribeck_exponent >= 1.0):
+        if not all(
+            math.isfinite(value) and value >= 0.0
+            for value in (self.armature, self.velocity_deadband)
+        ):
             raise CalibrationError(
-                f"{self.joint}: Stribeck terms need a positive velocity and an exponent >= 1"
+                f"{self.joint}: armature and velocity deadband are finite and >= 0"
             )
 
-    @property
-    def extra(self) -> tuple[float, ...]:
-        """The terms past armature, in document order (:data:`FRICTION_TERMS`)."""
-        return tuple(getattr(self, name) for name in FRICTION_TERMS[3:])
+    def torque(self, state: FrictionState, acceleration: float, stiction_velocity: float) -> float:
+        """What the drive adds to move in ``state`` at ``acceleration``: the rotor's inertia,
+        the friction's drag, and its dry budget with a smooth sign that rises over
+        ``stiction_velocity`` past the deadband, so it adds nothing at rest, where the
+        direction is unknown. ``sx_embodiment_drivers::JointFriction::torque`` is the same.
 
+        A kind this process has no law for is refused (:class:`UnknownFrictionError`)."""
+        return self.armature * acceleration + self.shaft(stiction_velocity).torque(state)
 
-#: Every friction term a joint carries, in document order.
-FRICTION_TERMS: Final = (
-    "coulomb",
-    "viscous",
-    "armature",
-    "stribeck",
-    "stribeck_velocity",
-    "stribeck_exponent",
-    "load_motor",
-    "load_external",
-    "load_motor_stribeck",
-    "load_external_stribeck",
-)
+    def shaft(self, stiction_velocity: float) -> ShaftFriction:
+        """The friction as a feed-forward applies it, at the joint."""
+        return ShaftFriction(self.model, stiction_velocity, self.velocity_deadband)
 
 
 @dataclass(frozen=True, slots=True)
@@ -563,7 +591,38 @@ def certified_together(calibrations: Mapping[str, DynamicsCalibration]) -> None:
             )
 
 
-Calibration = CameraUnitCalibration | RigidCalibration | JointUnitCalibration | DynamicsCalibration
+@dataclass(frozen=True, slots=True)
+class OtherCalibration:
+    """A calibration of a kind this package does not read: carried whole, so an instance keeps
+    it and its id, and applied by nothing here. ``fields`` is the document beside its schema,
+    kind and measurement; a caller that needs a kind asks for that kind's own type."""
+
+    kind: str
+    fields: Mapping[str, JsonValue] = field(hash=False)
+    measurement: Measurement
+
+    def __post_init__(self) -> None:
+        if not self.kind.strip() or self.kind != self.kind.strip() or self.kind in _READ_KINDS:
+            raise CalibrationError(f"{self.kind!r} is not another kind of calibration")
+        if set(self.fields) & {"schema", "kind", "measurement"}:
+            raise CalibrationError("a calibration's fields stand beside its kind and measurement")
+        try:
+            copied = json.loads(canonical_json(dict(self.fields)))
+        except (TypeError, ValueError) as error:
+            raise CalibrationError(f"a calibration is a finite JSON object: {error}") from error
+        object.__setattr__(self, "fields", copied)
+
+
+_READ_KINDS: Final = frozenset({"camera_unit", "rigid", "joint_unit", "actuator_unit", "dynamics"})
+
+Calibration = (
+    CameraUnitCalibration
+    | RigidCalibration
+    | JointUnitCalibration
+    | ActuatorUnitCalibration
+    | DynamicsCalibration
+    | OtherCalibration
+)
 
 
 def calibration_to_dict(calibration: Calibration) -> dict[str, JsonValue]:
@@ -598,6 +657,24 @@ def calibration_to_dict(calibration: Calibration) -> dict[str, JsonValue]:
                 "direction": calibration.direction,
                 "range": list(calibration.range) if calibration.range is not None else None,
             }
+        case ActuatorUnitCalibration():
+            friction = calibration.friction
+            body = {
+                "kind": "actuator_unit",
+                "unit": calibration.unit,
+                "model": calibration.model,
+                "friction": (
+                    {
+                        **friction.model.to_dict(),
+                        "stiction_velocity": friction.stiction_velocity,
+                        "velocity_deadband": friction.velocity_deadband,
+                    }
+                    if friction is not None
+                    else None
+                ),
+                "armature": calibration.armature,
+                "torque_constant": calibration.torque_constant,
+            }
         case DynamicsCalibration():
             body = {
                 "kind": "dynamics",
@@ -612,20 +689,11 @@ def calibration_to_dict(calibration: Calibration) -> dict[str, JsonValue]:
                     }
                     for item in calibration.links
                 ],
-                "joints": [
-                    {
-                        "joint": item.joint,
-                        **{name: getattr(item, name) for name in FRICTION_TERMS},
-                        **(
-                            {"velocity_deadband": item.velocity_deadband}
-                            if item.velocity_deadband
-                            else {}
-                        ),
-                    }
-                    for item in calibration.joints
-                ],
+                "joints": _joints_to_dicts(calibration.joints),
                 "units": list(calibration.units),
             }
+        case OtherCalibration():
+            body = {"kind": calibration.kind, **calibration.fields}
     return {
         "schema": CALIBRATION_SCHEMA,
         **body,
@@ -638,7 +706,8 @@ def calibration_id(calibration: Calibration) -> CalibrationId:
 
 
 def calibration_from_dict(document: Mapping[str, object]) -> Calibration:
-    """Read one calibration document; an unknown schema or kind is refused."""
+    """Read one calibration document. Another schema is refused; a kind this package does not
+    read is an :class:`OtherCalibration`."""
     if document.get("schema") != CALIBRATION_SCHEMA:
         raise CalibrationError(f"not a {CALIBRATION_SCHEMA} document")
     measurement = Measurement.from_dict(_object(document.get("measurement"), "measurement"))
@@ -693,10 +762,52 @@ def calibration_from_dict(document: Mapping[str, object]) -> Calibration:
             range=(bounds[0], bounds[1]) if bounds is not None else None,
             measurement=measurement,
         )
+    if kind == "actuator_unit":
+        _exact(document, {"unit", "model", "friction", "armature", "torque_constant"})
+        model, friction = document.get("model"), document.get("friction")
+        return ActuatorUnitCalibration(
+            unit=_unit(document.get("unit")),
+            model=_string(model, "model") if model is not None else None,
+            friction=(
+                _shaft_from_dict(_object(friction, "friction")) if friction is not None else None
+            ),
+            armature=_optional_number(document, "armature"),
+            torque_constant=_optional_number(document, "torque_constant"),
+            measurement=measurement,
+        )
     if kind == "dynamics":
         _exact(document, {"description_sha256", "stiction_velocity", "links", "joints", "units"})
         return _dynamics_from_dict(document, measurement)
-    raise CalibrationError(f"unknown calibration kind {kind!r}")
+    return OtherCalibration(
+        kind=_string(kind, "kind"),
+        fields=cast(
+            "Mapping[str, JsonValue]",
+            {
+                name: value
+                for name, value in document.items()
+                if name not in ("schema", "kind", "measurement")
+            },
+        ),
+        measurement=measurement,
+    )
+
+
+def _shaft_from_dict(entry: Mapping[str, object]) -> ShaftFriction:
+    """An actuator's friction: its kind, that kind's parameters, and how its dry part starts."""
+    if set(entry) != {"kind", "parameters", "stiction_velocity", "velocity_deadband"}:
+        raise CalibrationError(
+            "an actuator's friction has exactly a kind, parameters, stiction_velocity and"
+            " velocity_deadband"
+        )
+    parameters = _object(entry["parameters"], "friction parameters")
+    try:
+        return ShaftFriction(
+            FrictionModel(_text(entry, "kind"), cast("Mapping[str, JsonValue]", parameters)),
+            _number(entry, "stiction_velocity"),
+            _number(entry, "velocity_deadband"),
+        )
+    except FrictionError as error:
+        raise CalibrationError(f"actuator friction: {error}") from error
 
 
 def _dynamics_from_dict(
@@ -724,26 +835,94 @@ def _dynamics_from_dict(
                 inertia=(tensor[0], tensor[1], tensor[2], tensor[3], tensor[4], tensor[5]),
             )
         )
-    parsed_joints: list[JointFriction] = []
-    for item in cast("list[object]", joints):
-        entry = _object(item, "joint friction")
-        if set(entry) - {"velocity_deadband"} != {"joint", *FRICTION_TERMS}:
-            raise CalibrationError(
-                f"a joint friction has exactly joint and {FRICTION_TERMS}, and may carry "
-                "velocity_deadband"
-            )
-        terms = {name: _number(entry, name) for name in FRICTION_TERMS}
-        deadband = _number(entry, "velocity_deadband") if "velocity_deadband" in entry else 0.0
-        parsed_joints.append(
-            JointFriction(_text(entry, "joint"), **terms, velocity_deadband=deadband)
-        )
     return DynamicsCalibration(
         description_sha256=Sha256Digest(_text(document, "description_sha256")),
         stiction_velocity=_number(document, "stiction_velocity"),
         links=tuple(parsed_links),
-        joints=tuple(parsed_joints),
+        joints=_joints_from_dicts(cast("list[object]", joints)),
         units=tuple(UnitSerial(_string(unit, "unit")) for unit in cast("list[object]", units)),
         measurement=measurement,
+    )
+
+
+#: The BAM terms a flat joint entry holds, every one written beside the joint and its armature.
+_FLAT_BAM_TERMS: Final = tuple(name for name in BAM_TERMS if not name.endswith("_quadratic"))
+
+
+def _flat_terms(item: JointFriction) -> dict[str, float] | None:
+    """The joint's flat terms, or None when a flat entry cannot say all of it: another kind, a
+    quadratic term, a named actuator, or a Stribeck exponent under 1, which its readers refuse."""
+    if item.model.kind != BAM or item.actuator is not None:
+        return None
+    law = BamFriction.of(item.model)
+    if law.load_motor_quadratic or law.load_external_quadratic:
+        return None
+    if law.fades and law.stribeck_exponent < 1.0:
+        return None
+    return {name: law.terms[name] for name in _FLAT_BAM_TERMS}
+
+
+def _joints_to_dicts(joints: tuple[JointFriction, ...]) -> list[JsonValue]:
+    """A fit's joint entries in its one form: flat, which every station reads, when that says
+    all of every joint, and each joint's friction by kind when it does not."""
+    flat = [_flat_terms(item) for item in joints]
+    entries: list[JsonValue] = []
+    for item, terms in zip(joints, flat, strict=True):
+        entry: dict[str, JsonValue] = {"joint": item.joint}
+        if terms is None or None in flat:
+            entry |= {"armature": item.armature, "friction": item.model.to_dict()}
+        else:
+            entry |= {
+                "coulomb": terms.pop("coulomb"),
+                "viscous": terms.pop("viscous"),
+                "armature": item.armature,
+                **terms,
+            }
+        if item.velocity_deadband:
+            entry["velocity_deadband"] = item.velocity_deadband
+        if item.actuator is not None:
+            entry["actuator"] = item.actuator
+        entries.append(entry)
+    return entries
+
+
+def _joints_from_dicts(entries: list[object]) -> tuple[JointFriction, ...]:
+    """A fit's joints, from either form; one document is written in one of them."""
+    parsed = [_object(item, "joint friction") for item in entries]
+    if len({"friction" in entry for entry in parsed}) > 1:
+        raise CalibrationError("a fit names every joint's friction by kind, or none's")
+    return tuple(_joint_from_dict(entry) for entry in parsed)
+
+
+def _joint_from_dict(entry: Mapping[str, object]) -> JointFriction:
+    """One joint's entry. The flat form is converted to a ``bam`` model of the same terms."""
+    joint = _text(entry, "joint")
+    try:
+        if "friction" in entry:
+            expected = {"joint", "armature", "friction"}
+            friction = _object(entry["friction"], "friction")
+            if set(friction) != {"kind", "parameters"}:
+                raise CalibrationError(f"{joint}: a friction has exactly a kind and parameters")
+            parameters = _object(friction["parameters"], "friction parameters")
+            model = FrictionModel(
+                _text(friction, "kind"), cast("Mapping[str, JsonValue]", parameters)
+            )
+        else:
+            expected = {"joint", "armature", *_FLAT_BAM_TERMS}
+            model = BamFriction(**{name: _number(entry, name) for name in _FLAT_BAM_TERMS}).model
+    except FrictionError as error:
+        raise CalibrationError(f"{joint}: {error}") from error
+    if set(entry) - {"velocity_deadband", "actuator"} != expected:
+        raise CalibrationError(
+            f"{joint}: a joint has exactly joint, armature and friction (its kind and"
+            " parameters), and may carry velocity_deadband and actuator"
+        )
+    return JointFriction(
+        joint,
+        model,
+        _number(entry, "armature"),
+        _number(entry, "velocity_deadband") if "velocity_deadband" in entry else 0.0,
+        UnitSerial(_text(entry, "actuator")) if "actuator" in entry else None,
     )
 
 
@@ -841,6 +1020,10 @@ def _number(document: Mapping[str, object], name: str) -> float:
     return float(value)
 
 
+def _optional_number(document: Mapping[str, object], name: str) -> float | None:
+    return _number(document, name) if document.get(name) is not None else None
+
+
 def _number_list(value: object, name: str) -> tuple[float, ...]:
     if not isinstance(value, list):
         raise CalibrationError(f"{name} is a list of numbers")
@@ -872,9 +1055,13 @@ def measurement_sources(calibration: Calibration) -> Sha256Digest | None:
 
 def measured_values(calibration: Calibration) -> Sha256Digest:
     """Fingerprint the numerical model and reference frames, independent of serial and time."""
+    if isinstance(calibration, DynamicsCalibration):
+        calibration = replace(
+            calibration, joints=tuple(replace(item, actuator=None) for item in calibration.joints)
+        )
     values = calibration_to_dict(calibration)
-    for field in ("unit", "units", "measurement"):
-        values.pop(field, None)
+    for name in ("unit", "units", "measurement"):
+        values.pop(name, None)
     return content_digest(values)
 
 

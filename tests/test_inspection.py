@@ -12,7 +12,13 @@ from sx_embodiments.calibration import (
     LinkInertia,
     Measurement,
 )
-from sx_embodiments.inspection import dynamics_readings, servo_readings, simulated_ports
+from sx_embodiments.friction import BamFriction, FrictionModel
+from sx_embodiments.inspection import (
+    Reading,
+    dynamics_readings,
+    servo_readings,
+    simulated_ports,
+)
 
 
 def test_a_servo_is_located_by_port_and_id_even_with_an_arbitrary_motor_key() -> None:
@@ -40,7 +46,7 @@ def test_center_of_mass_is_derived_in_link_coordinates_and_friction_is_per_joint
             LinkInertia("arm", 2, (0.2, 0, 0), (0.02, 0, 0, 0.04, 0, 0.04)),
             LinkInertia("tool", 0, (0, 0, 0), (0, 0, 0, 0, 0, 0)),
         ),
-        joints=(JointFriction("pitch", 0.3, 0.1, 0.002, velocity_deadband=0.01),),
+        joints=(JointFriction("pitch", BamFriction(0.3, 0.1).model, 0.002, 0.01),),
         units=(),
         measurement=Measurement(CalibrationMethod.DYNAMICS_IDENTIFICATION, None),
     )
@@ -51,3 +57,29 @@ def test_center_of_mass_is_derived_in_link_coordinates_and_friction_is_per_joint
     assert values["arm", "inertia"].values == fit.links[0].inertia
     assert values["pitch", "coulomb"].values == (0.3,)
     assert values["pitch", "velocity_deadband"].unit == "rad/s"
+
+
+def test_a_friction_kind_nobody_knows_is_shown_with_every_parameter() -> None:
+    def shown(model: FrictionModel) -> list[Reading]:
+        fit = DynamicsCalibration(
+            description_sha256=Sha256Digest("a" * 64),
+            stiction_velocity=0.05,
+            links=(),
+            joints=(JointFriction("pitch", model),),
+            units=(),
+            measurement=Measurement(CalibrationMethod.DYNAMICS_IDENTIFICATION, None),
+        )
+        own = {"armature", "velocity_deadband"}
+        return [
+            item
+            for item in dynamics_readings(fit)
+            if item.target == "pitch" and item.quantity not in own
+        ]
+
+    table = FrictionModel("table", {"gain": 2, "curve": [0.1, 0.2], "smooth": True})
+    assert sorted(shown(table), key=lambda item: item.quantity) == [
+        Reading("pitch", "table.curve", "", ()),
+        Reading("pitch", "table.gain", "", (2.0,)),
+        Reading("pitch", "table.smooth", "", ()),
+    ]
+    assert shown(FrictionModel("learned", {})) == [Reading("pitch", "learned", "", ())]

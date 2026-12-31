@@ -35,6 +35,41 @@ robot = compose_embodiments(
 )
 ```
 
+Put another tool on any arm with `refit`: this body, with that tool on that hand.
+
+```python
+from sx_embodiments import adapter_plate, development_embodiments, embodiments, hand_tools, refit
+
+robot = refit(
+    embodiments["aloha"],
+    hand_tools(development_embodiments["yubi"]),  # {"left": ..., "right": ...}
+    name="aloha-yubi",
+    label="ALOHA with YUBI hands",
+    adapter=adapter_plate,
+)
+```
+
+Hands are named as `anatomy(body)` names them, and a tool is any module with a plug. It goes on
+the arm's flange in place of the vendor's gripper or an earlier refit's, and takes that gripper's
+place in the state order; everything else keeps its name and pose. Its components are named after
+the arm (`left_arm_tool_jaw`). A plug that is not the flange's interface is an
+`InterfaceMismatchError` naming both, unless `adapter=` makes the part between: `adapter_plate`
+makes a nominal plate, and a function returning your own drawn bracket replaces it. The result is
+another body with its own id and name, so no calibration, recorded stream or tool-point check of
+the original applies to it. A body read back from its document, or a composed cell, carries no
+build to refit: refit the member, then compose.
+
+`hand_tools(rig)` is a rig's own hands as such tools, by hand name, so a program puts the hand a
+motion was recorded with on a robot without knowing the rig. The rig's definition declares them
+(`EmbodimentDefinition.hand_tools`); a body that declares none, or was read back from its document,
+has none.
+
+The three YUBI rigs declare theirs (`YUBI_LEFT_HAND`, `YUBI_RIGHT_HAND` in `known/yubi.py`;
+`YUBI_PARALLEL_…` and `YUBI_PARALLEL_V2_…` in `known/yubi_parallel.py`), so a motion recorded with
+a YUBI maps onto a robot that carries the same jaw. Each is the rig's own hand without its Quest
+controller, on the interface `yubi-palm`. Its jaw is passive: an encoder reads it and nothing
+drives it.
+
 A member is a body or a single module, so a camera joins a cell without first becoming a
 body: `PlacedEmbodiment(realsense_module("d405", {"color": optics}), xyz=..., parent="left/gripper_link")`.
 A member's name is its namespace: frames are `left/gripper_link`, component instances and
@@ -89,10 +124,16 @@ mobile base is admitted from its specs by `admit_base`: its description is their
 wheels keep the undocumented drive that marks them not qualified for hardware; a chain is never an
 authored module.
 
-A vendor that ships an arm with its gripper in one file has its flange **fitted**: the socket
-carries the gripper module, cut from that file by `Subtree` below the joint it hangs from. A
-build that keeps every fitted module renders the vendor's bytes, so no identity moves; mating
-something else on a fitted socket cuts the fitted module out, which is a gripper swap.
+Every arm offers its tool flange as a socket, never a default gripper as part of the arm. A
+vendor that ships an arm with its gripper in one file has its flange **fitted**: the socket
+carries the gripper module, cut from that file by `Subtree` below the joint it hangs from, or
+`AtLink` where the gripper's housing is itself the link the wrist moves (SO-101, StarArm102, the
+RWH's palms). `MechanicalInterface.face` says where the two parts touch and which way is out,
+because a vendor's frame is often elsewhere; `adapter_plate` refuses an interface whose face is
+not captured. `tests/test_refit.py` puts a YUBI hand on every registered arm and lists the bodies
+that have none. A build that keeps every fitted module renders the vendor's bytes, so no identity
+moves; mating something else on a fitted socket cuts the fitted module out, which is a gripper
+swap, and what is mated takes its place in the state order.
 `tests/test_mechanical.py` holds that every fitted module is detachable (cut out and mated back,
 every link sits where the vendor put it and the components are the same), that every socket
 names the component that moves it, and that swaps compose: a Franka Hand on a UR5e's ISO flange,
@@ -281,8 +322,13 @@ same for a registered body and a cell composed a moment ago (`sx.anatomy/v1`):
   `ray(kinematics, positions)`, where they look from and along in the root frame. A camera
   nothing turns is a fixed view, a gaze of its own; `gaze` is the one a program aims, and is
   `None` when a body has several and none of them turns.
-- `groups`: each component's description joints in state order, and `ready`, the work-ready
-  position of every joint whose chain declares one.
+- `groups`: each component's description joints in state order, and `ready`, a position for
+  every joint that has one: the work-ready position its chain declares, else the position
+  nearest zero inside its limits. Ready is total, so every frame can be placed at it.
+- A jawed hand's `grasp`: the frame, in the hand's own frame, at the point it grasps with `x`
+  the way it approaches and `y` the line its jaws close on. For jaws that turn on a hinge, `x`
+  lies in the plane they swing in, wherever the mount is. Two hands with different tool frames
+  correspond by it (law L10 in `docs/ABSTRACTION-LAWS.md`); a hand with no jaws has none.
 
 Nothing is read from a link's name. A program asks for `anatomy(robot).hand("left")` and gets
 the same answers on an SO-101, a humanoid and a mixed cell. `Kinematics` carries each joint's
@@ -316,9 +362,11 @@ nominal embodiment.
 
 ## Calibration and robot instances
 
-What was measured about one physical unit is kept apart from the design, in three kinds
-(`sx_embodiments.calibration`), each identified by the digest of its `sx.calibration/v1`
-document and carrying its method, time, residual and evidence:
+What was measured about one physical unit is kept apart from the design
+(`sx_embodiments.calibration`), each calibration identified by the digest of its
+`sx.calibration/v1` document and carrying its method, time, residual and evidence. Five kinds
+are read here; any other is carried whole as an `OtherCalibration`, on
+`resolve(...).others`, and applied by nothing:
 
 - `CameraUnitCalibration`: one camera unit's intrinsics at one raster.
 - `RigidCalibration`: one transform between two links of a body, absolute or a correction of
@@ -328,6 +376,121 @@ document and carrying its method, time, residual and evidence:
   Every driver applies `actuator = sign * direction * (joint - zero_offset) * reduction`, the
   unit's zero and direction entering at the one Rust seam `BoundAxis::calibrated`; unmeasured
   they are `UNCALIBRATED_ZERO` and 1.
+- `ActuatorUnitCalibration`: one motor's own friction, rotor inertia and torque constant,
+  measured on a bench at its output shaft. It names the motor, so it holds on whichever joint
+  that motor is installed.
+- `DynamicsCalibration`: one robot's identified link inertials, and each identified joint's
+  rotor inertia and friction, valid for exactly the description it was fitted to. A robot
+  carries several on disjoint links and joints, one per arm. Each joint may name the `actuator`
+  that drove it when it was measured.
+
+**Friction is any model.** A joint's friction is a `kind` and that kind's own parameters
+(`sx_embodiments.friction.FrictionModel`). `register_friction(kind, reader)` teaches a process a
+kind from any package. A model of a kind nobody registered is still read, written and
+identified like any other, and refused (`UnknownFrictionError`) when a torque is asked of it: it
+is never zero friction. `bam` is the kind shipped here, Rhoban's BAM models M1 to M6
+(`BamFriction`), and the only one a station's driver evaluates, so Fleet refuses to assign
+another and `sx_embodiment_drivers::DynamicsCalibration::parse` refuses to load it. That driver
+takes a Stribeck exponent of at least 1, and Fleet refuses to assign a fit below it.
+
+**A fit has one stored form**, so the same numbers have one id. BAM's terms are written flat beside each joint,
+which every station reads, when that says all of every joint. A fit with a quadratic term, a Stribeck exponent
+below 1, another kind or a joint's `actuator` names every joint's friction by `kind` and `parameters`. Of these Fleet
+assigns only the quadratic terms, and only to a station that has said it reads friction kinds. Both forms are read;
+one document never mixes them.
+
+A BAM parameter file is read with `sx_embodiments.bam.BamParameters.read(document)` and written with
+`to_dict()`. Keys this package does not model are kept as given, so the round trip is whole, and a
+BAM model it does not know is a friction kind of its own (`bam.m7`). `bam_identified()` is every file
+upstream ships, at one commit, and both evaluators are tested against upstream's own numbers for all
+of them. To follow a newer commit, run [`tools/mint_bam_parity.py`](tools/mint_bam_parity.py), which
+rewrites the files and the numbers.
+
+**Gravity and friction compensation** ask one object, for a design or for one robot
+(`sx_embodiments.dynamics`, with the `calibrate` extra):
+
+```python
+dynamics = BodyDynamics.of(body, resolve(body, configuration, calibrations))
+held = dynamics.gravity(positions)             # each joint's torque to hold this pose
+dynamics.friction({"left_elbow_pitch_joint": FrictionState(velocity=0.3, motor=4.0, external=-3.8)})
+dynamics.inverse(positions, velocities, accelerations)  # everything a motion needs
+held["left_elbow_pitch_joint"].inertials       # {Source.ROBOT_FIT}: this robot's fit
+```
+
+Without an instance it answers from the description's estimated inertials and says so
+(`Source.DESCRIPTION`). A description that gives nothing a joint carries any mass is refused
+(`NoInertialsError`), and so is friction nobody stated (`NoFrictionError`).
+
+**A joint and its actuator** (`sx_embodiments.relationships`). A robot may be known only as a
+whole, only by its motors, or both. A joint's friction, and its rotor inertia, are each the first
+of these that states one:
+
+1. the fit made in place on this robot, unless another actuator has driven the joint since;
+2. the installed motor's own `ActuatorUnitCalibration`;
+3. what is known of its product, `ActuatorFacts`;
+4. nothing: unknown, never zero.
+
+```python
+relations = resolve(body, configuration, calibrations).relationships(body)
+joint = relations.joint("left_elbow_pitch_joint")
+joint.actuator.unit             # the motor in it, or None
+joint.friction.in_force         # the source used: its value, calibration, unit and identity
+joint.friction.considered       # all three sources, each with a `Standing`: why it is used or not
+joint.friction.actionable       # the one in force, if it was measured on the installed motor
+```
+
+`relations` also holds each camera with its unit, lens and measured mounts, each component with
+its unit, joints and measured edges, and whose inertials each link has.
+
+- *Through the drive map.* The second and third are stated at the actuator's output shaft. With
+  `ratio = sign * direction * reduction`, the shaft turns at `ratio * velocity`, its torque reaches
+  the joint times `ratio`, and its inertia times `ratio²`. The law is evaluated at the shaft, so
+  this holds for a friction of any kind. A joint with no documented drive map takes neither.
+- *A replaced actuator* sets aside the joint's fitted friction and rotor inertia
+  (`Standing.ACTUATOR_REPLACED`). The fit's link inertials stay: a replacement of the same product
+  weighs what it replaced, and another product is another design.
+- *What may be acted on.* What is in force serves simulation and display. A controller uses only
+  `actionable`, a number measured on the very motor installed. A fit that names no motor, one
+  matched only by bus address (`<bus serial>/motor/<id>`, where a replacement answers too) and a
+  product's facts are in force and never actionable.
+- *A product* is an open name. `register_actuator(ActuatorFacts(...))` states one from any package.
+  `ActuatorModel` stays the closed list of motors a driver may move. A tested model's rotor inertia
+  comes from its `ACTUATOR_RATINGS`. The 13 motors BAM identified ship with friction, rotor inertia
+  and torque constant (`actuators.BAM_PRODUCTS`), as BAM's M6: it is the whole law, the least BAM
+  asks a contributed motor to have, and BAM publishes no error per model that would rank a smaller one
+  first (`bam.DEFAULT_VARIANT`). An STS3215 comes in a 7.4 V and a 12 V version with different
+  friction. `feetech_sts3215`, which the SO-101 and the static upper body name, does not say which,
+  so it has none until the installed motor's record names `feetech_sts3215_7_4v` or
+  `feetech_sts3215_12v`.
+- *A friction of an unknown kind* keeps its rank and is refused when evaluated. It is not passed
+  over for a lesser source.
+
+A station does not apply this rule: it feeds forward the fits it is assigned, and its parser has no
+`actuator` field, so `check_dynamics_set` refuses to assign a fit that carries one.
+
+`resolve(...).body(body)` is the built robot as one body, for whatever reads a body
+(`anatomy`, `Kinematics`): its added cameras are on it, measured edges stand in its description,
+and each joint's limit is the design's narrowed to the travel measured on it. It is a view: units
+and calibrations stay bound to `body`.
+
+**A camera added to one robot** is part of its configuration, not a new embodiment:
+
+```python
+cell = AddedCamera("cell", module, "gripper_link", Pose((0.03, 0.0, 0.05)))
+configuration = RobotConfiguration.of(body.id, {Slot(SlotKind.CAMERA, "cell.color"): serial},
+                                      calibrations, (cell,))
+anatomy(resolve(body, configuration, calibrations).body(body)).hands[0].views  # ("cell.color",)
+```
+
+Any camera module stands on any link of the body's description. Its cameras are named
+`cell.<camera>`, its links `cell/<link>`; a name the body has, a link it lacks and a module that
+is not only sensors are refused. The configuration writes the module's id, and
+`RobotConfiguration.from_dict(document, modules)` looks it up, in the registry by default. Where
+the lens stands once measured is an `ABSOLUTE` rigid calibration onto the camera's frame, since no
+description places it to be corrected; its lens is an ordinary camera unit calibration. Every
+document of the robot names the registered body, dynamics stay bound to its description (so an
+added camera's mass is in the gravity torque only once the arm is identified carrying it), and a
+configuration that adds no camera has no `cameras` field.
 
 `resolve(body, configuration, calibrations).kinematics(body)` is the built robot's tree: the
 description with every resolved rigid edge in place (an absolute measurement replaces the
@@ -336,8 +499,9 @@ A measurement across a moving joint is refused, and so are measurements that can
 any design pose.
 
 A cell takes its members' instances: `compose_instances(cell, {"left": MemberInstance(
-configuration, calibrations)}, units=..., calibrations=...)` returns the cell's configuration
-and calibrations. Unit slots are filled under the member's name, a unit's own calibration is
+configuration, calibrations)}, units=..., calibrations=..., cameras=...)` returns the cell's
+configuration and calibrations; a camera added to the member `left` as `over` is on the cell as
+`left_over`. Unit slots are filled under the member's name, a unit's own calibration is
 the same document, and a member's rigid or dynamics calibration is carried onto the cell's
 description with the member document's id as sealed evidence. `units` and `calibrations` add
 what belongs to the cell itself: a member module's serial, and where a member was measured to
@@ -350,7 +514,7 @@ instance the caller is configured as, so another unit's zeros are refused;
 `BodyBindings::calibrated` then refuses a drive of another body. Every Damiao opener takes one.
 
 What a built robot streams comes from the same resolution: `sx_embodiments.media.media_document`
-renders `sx.media-plan/v3`, one track per declared camera with its resolved optics and mount
+renders `sx.media-plan/v3`, one track per declared or added camera with its resolved optics and mount
 (the description's joints from root to mount link, and its pose in the root when they are all
 fixed, or the independent joints it rides on), a `MediaRig`'s declared
 stereo pair as one track left then right, its fitted microphones, and every declared inertial
@@ -457,7 +621,8 @@ sealed bytes, and their readers parse them into the kinds with the sealed docume
 evidence; `tests/test_calibration.py` resolves every registered body through an instance.
 
 The solvers that measure those kinds are `sx_embodiments.calibrate`, behind the `calibrate`
-extra (NumPy, SciPy, OpenCV); nothing else in the package imports them. `solve_intrinsics`
+extra (NumPy, SciPy, OpenCV); `sx_embodiments.dynamics` and the ego retargeter share its
+rigid-body tree, and the bare registry imports none of it. `solve_intrinsics`
 fits a camera unit's lens from checkerboard or ChArUco views, dropping a view only when the
 fit names it ill-conditioned or it is the worst and over the limit. `solve_mounts` places
 cameras on the links that carry them from views of a target another link holds, with every
