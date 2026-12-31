@@ -37,7 +37,7 @@ from .calibration import (
 )
 from .embodiment import Embodiment
 from .identity import EmbodimentId
-from .kinematics import Kinematics, KinematicsError, compose
+from .kinematics import Kinematics, KinematicsError, Transform, compose
 from .layout import EncoderReadout
 from .parts import CameraOptics, CameraSpec
 
@@ -292,13 +292,18 @@ class ResolvedInstance:
 
         A correction is applied to the description's own transform, as it was solved. An
         edge with a moving joint between its links is not one rigid transform and is refused.
+        Edges are placed from the root outwards, and measurements that cannot all hold in one
+        tree (two that place the same joint differently) are refused.
         """
         if self.instance.embodiment != embodiment.id:
             raise InstanceError("the instance is of a different embodiment")
         design = Kinematics.of(embodiment.urdf_bytes)
-        built = design
+        root = design.root
+        edges: list[tuple[int, str, str, Transform]] = []
         for frame in self.frames:
             edge = frame.calibration
+            if edge.parent_frame == edge.child_frame:
+                continue  # a link in itself places nothing
             try:
                 measured = (
                     edge.parent_from_child
@@ -307,11 +312,28 @@ class ResolvedInstance:
                         design.pose(edge.parent_frame, edge.child_frame), edge.parent_from_child
                     )
                 )
-                built = built.placed(edge.parent_frame, edge.child_frame, measured)
+                depth = max(
+                    len(design.path(root, edge.parent_frame)[1]),
+                    len(design.path(root, edge.child_frame)[1]),
+                )
             except KinematicsError as error:
                 raise InstanceError(
                     f"{edge.parent_frame} -> {edge.child_frame} places no rigid edge: {error}"
                 ) from error
+            edges.append((depth, edge.parent_frame, edge.child_frame, measured))
+        built = design
+        for _, parent, child, measured in sorted(edges, key=lambda placed: placed[:3]):
+            try:
+                built = built.placed(parent, child, measured)
+            except KinematicsError as error:
+                raise InstanceError(f"{parent} -> {child} places no rigid edge: {error}") from error
+        for _, parent, child, measured in edges:
+            stands = built.pose(parent, child)
+            if any(abs(a - b) > 1e-9 for a, b in zip(stands, measured, strict=True)):
+                raise InstanceError(
+                    f"{parent} -> {child} cannot stand where it was measured beside the "
+                    "instance's other rigid calibrations"
+                )
         return built
 
 

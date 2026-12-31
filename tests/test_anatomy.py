@@ -98,14 +98,6 @@ def test_a_held_rig_names_the_frames_a_person_holds() -> None:
     assert all(hand.views == () for hand in worn.hands)
 
 
-def test_wrist_cameras_ride_their_hand_and_a_fixed_camera_is_a_fixed_gaze() -> None:
-    found = anatomy(BODIES["sentient-bimanual-arm-d405"])
-    assert found.hand("left").views == ("left_wrist_camera",)
-    assert found.hand("right").views == ("right_wrist_camera",)
-    assert [gaze.views for gaze in found.gazes] == [("top_camera",)]
-    assert not found.gazes[0].active and found.gaze is found.gazes[0]
-
-
 def test_a_single_arm_is_named_by_its_tool_and_a_bare_flange_has_no_drive() -> None:
     piper = anatomy(BODIES["piper"])
     assert [hand.name for hand in piper.hands] == ["gripper"]

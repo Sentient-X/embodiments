@@ -14,9 +14,10 @@ body's joints itself.
   joints between the root and the tool, in order: a torso two arms share is in both. A hand
   with no joints an actuator moves is ``held``: a person carries it, and ``tracked`` is the
   frame the tracked device holds (the body's operator mount).
-* A :class:`Gaze` is the cameras that ride on no hand and stand rigidly together (a stereo
+* A :class:`Gaze` is the cameras that ride on no hand and are turned together (a stereo
   head's two eyes are one gaze), with the joints that turn them. One with joints is where
-  active perception acts; one without is a fixed view of the scene.
+  active perception acts. A camera nothing turns and nobody wears is a fixed view of the
+  scene, a gaze of its own.
 * ``groups`` are each component's description joints in state order, and ``ready`` the
   work-ready position of every joint whose chain declares one.
 
@@ -146,7 +147,8 @@ class Hand:
 class Gaze:
     """Cameras that stand rigidly together on no hand, and the joints that turn them."""
 
-    #: The component whose joint turns the cameras last (a neck), else the first camera.
+    #: The component that owns the last joint turning the cameras (a neck, or the torso whose
+    #: chain ends in the head's joints), else the first camera.
     name: str
     #: The cameras, by name, and each one's optical frame (z along the view).
     views: tuple[str, ...]
@@ -384,9 +386,16 @@ def _anatomy(identity: EmbodimentId, front: object, body: _Body) -> Anatomy:
             if camera.instance in taken:
                 continue
             riding = any(owner.get(joint) in own for joint in camera_joints[camera.instance][0])
-            carried = not riding and (
-                kinematics.is_rigid(tool.frame, camera.mount.frame)
-                or (arm is None and base in _lineage(kinematics, camera.mount.frame))
+            # A tool that nothing moves stands rigidly with every fixed camera of the scene:
+            # only a tool that moves, or that a person carries, takes the cameras fixed to it.
+            moves = bool(joints) or held or mount is not None
+            carried = (
+                not riding
+                and moves
+                and (
+                    kinematics.is_rigid(tool.frame, camera.mount.frame)
+                    or (arm is None and base in _lineage(kinematics, camera.mount.frame))
+                )
             )
             if riding or carried:
                 views.append(camera.instance)
@@ -414,8 +423,12 @@ def _anatomy(identity: EmbodimentId, front: object, body: _Body) -> Anatomy:
     for camera in cameras:
         if camera.instance in taken:
             continue
+        joints, held = camera_joints[camera.instance]
+        # Cameras nothing turns and nobody wears are each a fixed view, however far apart
+        # they stand; the ones something turns together are one gaze.
+        turns = bool(joints) or held or mount_of(camera.mount.frame) is not None
         for group in grouped:
-            if kinematics.is_rigid(components[group[0]].mount.frame, camera.mount.frame):
+            if turns and kinematics.is_rigid(components[group[0]].mount.frame, camera.mount.frame):
                 group.append(camera.instance)
                 break
         else:

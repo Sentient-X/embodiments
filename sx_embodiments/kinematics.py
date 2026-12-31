@@ -167,7 +167,7 @@ def _rpy(transform: Transform) -> tuple[float, float, float]:
     )
 
 
-def _limit(joint: str, element: ET.Element | None) -> Limit | None:
+def _limit(element: ET.Element | None) -> Limit | None:
     if element is None:
         return None
 
@@ -175,13 +175,13 @@ def _limit(joint: str, element: ET.Element | None) -> Limit | None:
         text = element.get(key)
         if text is None:
             return None
+        # A description read for its tree is not refused for a limit nobody asked about: an
+        # unreadable or unbounded attribute is one the description leaves out.
         try:
             value = float(text)
-        except ValueError as error:
-            raise KinematicsError(f"joint {joint!r} has a limit {key} of {text!r}") from error
-        if not math.isfinite(value):
-            raise KinematicsError(f"joint {joint!r} has a non-finite limit {key}")
-        return value
+        except ValueError:
+            return None
+        return value if math.isfinite(value) else None
 
     return Limit(number("lower"), number("upper"), number("effort"), number("velocity"))
 
@@ -254,7 +254,7 @@ class Kinematics:
                 mimic=mimic,
                 xyz=xyz,
                 rpy=rpy,
-                limit=_limit(name, element.find("limit")),
+                limit=_limit(element.find("limit")),
             )
         for joint in joints.values():
             seen = {joint.name}

@@ -47,6 +47,8 @@ of the body's identity or document. `compose_document(recipe, bodies, modules)` 
 body, byte for byte, on a host that holds the members. A cell faces the way its root-standing
 bodies agree on, or the way the composer says (`front=`); `known.facing(robot)` answers for a
 registered body and a cell alike, and a cell whose members disagree has no front until told one.
+A cell read back from its own document alone has no recipe and so no front: its hands are then
+named by component (`left.jaw`), not by side. Keep the recipe with the body.
 
 Component instances and URDF frames are namespaced. `robot.joint_names` resolves the
 unique description joints in native state order. Composition writes its generated URDF
@@ -273,9 +275,11 @@ same for a registered body and a cell composed a moment ago (`sx.anatomy/v1`):
   point, its gripper's joints with `travel_m`, `aperture(positions)` and
   `drive_at(aperture_m)`, the cameras riding it (`views`), and whether a person carries it
   (`held`, and `tracked`, the frame their tracked device holds).
-- `gazes`: the cameras on no hand that stand rigidly together, with the joints that turn them
+- `gazes`: the cameras on no hand that are turned together, with the joints that turn them
   (`active` when a joint or the person wearing them turns them) and
-  `ray(kinematics, positions)`, where they look from and along in the root frame.
+  `ray(kinematics, positions)`, where they look from and along in the root frame. A camera
+  nothing turns is a fixed view, a gaze of its own; `gaze` is the one a program aims, and is
+  `None` when a body has several and none of them turns.
 - `groups`: each component's description joints in state order, and `ready`, the work-ready
   position of every joint whose chain declares one.
 
@@ -304,8 +308,8 @@ document and carrying its method, time, residual and evidence:
 
 `resolve(body, configuration, calibrations).kinematics(body)` is the built robot's tree: the
 description with every resolved rigid edge in place (an absolute measurement replaces the
-design transform, a description correction is composed on it). A measurement across a moving
-joint is refused. Tool points, hand-eye and camera mounts of one unit are read from it like
+design transform, a description correction is composed on it), placed from the root outwards.
+A measurement across a moving joint is refused, and so are measurements that cannot all hold. Tool points, hand-eye and camera mounts of one unit are read from it like
 any design pose.
 
 A cell takes its members' instances: `compose_instances(cell, {"left": MemberInstance(

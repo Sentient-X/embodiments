@@ -64,8 +64,9 @@ MEASURED = Measurement(
 
 
 def _colour() -> CameraSpec:
-    wrist = development_embodiments["sentient-bimanual-arm-d405"]
-    return next(camera.camera for camera in wrist.cameras if camera.name == "left_wrist_camera")
+    """A registered camera's optics, standing in for the stream the cell's cameras are run at."""
+    head = development_embodiments["sentient-humanoid"]
+    return next(camera.camera for camera in head.cameras if camera.name == "head")
 
 
 D405 = realsense.realsense_module("d405", {"color": _colour()})

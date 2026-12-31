@@ -47,10 +47,6 @@ from typing import Final
 
 import numpy as np
 import numpy.typing as npt
-from scipy.spatial import (  # pyright: ignore[reportMissingTypeStubs]  # scipy ships no stubs
-    ConvexHull,
-    QhullError,
-)
 from sx_contracts.identity import JsonValue, canonical_bytes
 
 from .compose import BaseMount
@@ -108,6 +104,13 @@ def _collision_meshes(
 def pieces(triangles: Floats) -> list[Floats]:
     """One mesh's convex pieces: the hull corners of its triangles grouped by the cube their
     centres fall in, snapped to the grid, in cube order."""
+    # Imported here: reading a body's collision meshes (its tool frames, its anatomy) needs no
+    # scipy, only fitting proxies does.
+    from scipy.spatial import (  # pyright: ignore[reportMissingTypeStubs]  # scipy ships no stubs
+        ConvexHull,
+        QhullError,
+    )
+
     cells = np.floor(triangles.mean(axis=1) / _PIECE_CELL_M).astype(np.int64)
     order = np.lexsort(cells.T[::-1])
     cells, triangles = cells[order], triangles[order]
