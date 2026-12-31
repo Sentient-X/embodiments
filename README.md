@@ -264,8 +264,9 @@ A site is a physical frame, not evidence of an observed trajectory. Quest ego de
 UMI declares its actual hand attachment sites; neither fabricates elbows or a chest from camera
 presence. Robot wrist/elbow sites are the explicitly named vendor link origins, not calibrated
 tool centres. G1 has pelvis and ankle sites; a ground footprint is a runtime projection, not a
-rigid offset from its moving pelvis. `sx-actions` owns URR semantic bindings, reference frames,
-missing observations and controller correspondence. Historical documents migrate with no sites;
+rigid offset from its moving pelvis. The body states which of its frames fills each role of a
+motion (below); `sx-actions` owns the motion itself: reference frames, missing observations and
+controller correspondence. Historical documents migrate with no sites;
 reading them does not authorize execution against the newer body's sites.
 
 `sx_embodiments.anatomy.anatomy(robot)` is the one derived view a program is written over, the
@@ -286,6 +287,28 @@ same for a registered body and a cell composed a moment ago (`sx.anatomy/v1`):
 Nothing is read from a link's name. A program asks for `anatomy(robot).hand("left")` and gets
 the same answers on an SO-101, a humanoid and a mixed cell. `Kinematics` carries each joint's
 `limit` (lower, upper, effort, velocity), so no consumer parses the description for limits.
+
+`sx_embodiments.urr.roles(robot)` is the body's own answer to "which of your frames is which
+part of a motion?" (`sx.urr-roles/v1`). A task-space motion describes a body by a few poses: each
+hand, its wrist and elbow, the chest, where the body stands and where it looks. A person, a
+handheld rig and a robot can all produce those poses, so one motion is recorded from any of them
+and asked of any other. Each `Role` names its `part`, the `link` it rides on, its pose in that
+link, the hand it belongs to and its `source`:
+
+| Role | Declared by | Else derived as |
+|---|---|---|
+| `<hand>` (`left`, `right`, else the component) | | the hand's tool point |
+| `<hand>_wrist` | a `wrist` site on the hand's own chain | the link the tool is mounted on |
+| `<hand>_elbow` | an `elbow` site on the hand's own chain | the arm joint farthest from both shoulder and wrist |
+| `chest`, and any other site by its own name | a body site | nothing: a body without one has none |
+| `footprint` | | a mobile base's link, else the root of a body fixed to the world |
+| `look` | | the body's gaze |
+
+A body fills the roles it has and no others: a tabletop arm has no chest, a headset no hand, a
+handheld gripper no elbow, and a body that walks or is carried no footprint, because where it
+stands is observed. `roles(robot).role("left_elbow")` refuses by name with the roles the body
+does fill. [`docs/ABSTRACTION-LAWS.md`](docs/ABSTRACTION-LAWS.md) states what this interface
+promises and proves it; `tests/test_abstraction_laws.py` holds every registered body to it.
 
 Controller semantics stay in `sx-actions`; one embodiment can expose several action interfaces
 without changing hardware identity. Runtime status belongs to episodes or sessions, not the
