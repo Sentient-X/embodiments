@@ -176,6 +176,30 @@ These are laws of the motion a binding carries, and live with it in `sx-actions`
   Tests: `test_relative_round_trip_retains_initial_pose_frame_and_grasp`,
   `test_reframe_round_trip_and_contact_geometry`.
 
+### L9. A body can do its own motion
+
+*A motion a body recorded of itself, starting work-ready, is within its reach at every sample.*
+
+Proof. Asking a motion of a body places it by one rigid transform chosen so the motion's hands
+start at the body's work-ready hands. For the body's own motion that transform is the identity.
+By L7 each target is then `ρ_B(hand, q_k)` for the joint state `q_k` that was recorded, so `q_k`
+solves it. ∎
+
+This is the law that makes the measured numbers below meaningful: a solver that cannot find a
+body's own recorded poses would report nothing about the body.
+
+Test: `test_a_body_can_do_its_own_motion` in `sx-actions`, on all bodies.
+
+## Measured on real recordings
+
+A law says the interface is consistent. It does not say a given robot can do a given human task.
+That is measured: `sx_actions.reach.reach(motion, body)` asks any motion of any body, and
+`python -m sx_yubi_to_rby1.every_body DIR` (in `sx`, `core/data/pipeline/steps/yubi-to-rby1`)
+asks real handheld recordings of every registered body and commits the numbers per body: the
+roles it fills, how often each hand reaches where the person's hand was, how far its elbow ends
+up from the person's, and how often the person opened a gripper wider than the body's can.
+No body has a line written for it in that program, which is the theorem above, run.
+
 ## The theorem
 
 **If a program `P` is written over the interface, then for every registered body and every body
@@ -187,13 +211,13 @@ composed from them:**
 4. On a cell, `P` sees each member's hands as it would see them alone (L4).
 5. The joints `P` commands for a hand are the only ones that move it (L6).
 6. A motion `P` reads from the body and asks of it returns the body to where it was (L7), in any
-   equivalent encoding (L8).
+   equivalent encoding (L8), and the body can do it (L9).
 
 Proof. Each clause is the law cited, and each law holds for a composed body because L4 reduces a
 cell to its members and L2 and L3 carry each member's laws across the renaming and placement. ∎
 
 By the definitions above the interface is leakless (L2 and L6) and great (G1 by L1, G2 by L2 and
-L6, G3 by L3, G4 by L4, G5 by L5, G6 by L7 and L8).
+L6, G3 by L3, G4 by L4, G5 by L5, G6 by L7, L8 and L9).
 
 ## What is not proven
 
