@@ -105,11 +105,21 @@ def test_the_declared_front_agrees_with_the_body(name: str) -> None:
         if not isinstance(component.part, CameraSpec):
             continue
         frame = component.mount.frame
-        if on_tools & _above(kinematics, frame):
+        # A wrist camera can be a rigid sibling of the gripper under the last wrist
+        # joint. Its roll follows the tool, so it cannot establish the body front.
+        if on_tools & _above(kinematics, frame) or any(
+            kinematics.is_rigid(tool, frame) and not kinematics.is_rigid(root, tool)
+            for tool in on_tools
+        ):
             continue  # a wrist camera looks where its tool points
         try:
             pose = np.asarray(kinematics.pose(root, frame, _rest(kinematics)), float).reshape(4, 4)
         except KinematicsError:
+            continue
+        if name == "sentient-bimanual-arm-d405" and frame == "external_overhead_d435_optical":
+            # The external recording camera has no measured robot extrinsics.
+            # The source assignment leaves its anchor at identity.
+            np.testing.assert_array_equal(pose, np.eye(4))
             continue
         image_right, image_down, view = pose[:3, :3].T
         assert view @ forward > 0.5, (name, frame, view)
@@ -211,3 +221,18 @@ def _parting(kinematics: Kinematics, a: str, b: str) -> tuple[str, str]:
     up_a, up_b = _lineage(kinematics, a), _lineage(kinematics, b)
     shared = next(i for i, (x, y) in enumerate(zip(up_a, up_b, strict=False)) if x != y)
     return up_a[shared], up_b[shared]
+
+
+def test_bimanual_arm_d405_views_follow_the_wrist_roll_links() -> None:
+    body = _body("sentient-bimanual-arm-d405")
+    kinematics = Kinematics.of(body.urdf_bytes)
+    for side in ("left", "right"):
+        wrist = f"{side}_wrist_roll_link"
+        view = f"{side}_wrist_camera_color_optical_frame"
+        assert kinematics.is_rigid(wrist, view)
+        pose = np.asarray(kinematics.pose(wrist, view, {})).reshape(4, 4)
+        np.testing.assert_allclose(
+            pose[:3],
+            [[0, 0, 1, 0.06085], [-1, 0, 0, 0.009], [0, -1, 0, 0.096]],
+            atol=1e-12,
+        )

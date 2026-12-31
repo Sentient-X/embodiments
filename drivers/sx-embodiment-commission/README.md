@@ -246,10 +246,14 @@ sx-record --drive <drive.json> --commissioning <commissioning.json>
           [--exclude <joint,...>] --out <file.jsonl> [--seconds 60] [--rate 50]
 ```
 
-Each line is one bus's poll: `{"t", "bus", "positions": {joint: value or null}, "missing":
-{joint: why}}`, the joint values through the drive and the units' calibration (a serial servo
-with none supplied is read with the calibration its registers hold). Observing a provisional
-port writes nothing, so `--allow-provisional` needs no supervision there.
+Each JSON line reports one poll with elapsed seconds `t`, the `bus`, and joint
+`positions` through the drive and the units' calibration. A serial servo with no
+supplied calibration uses its registers. For each fresh reading, `received_ns`
+maps the joint to its host receipt time in `CLOCK_MONOTONIC` nanoseconds.
+An unanswered joint has a null position, a reason in `missing` and no receipt time.
+Observing a provisional port writes nothing, so `--allow-provisional` needs no supervision there.
+The attended learner reads each flushed line using `--rate 100 --out /dev/stdout` with
+`--exclude torso_joint`. Read-only feedback does not establish whether torque is enabled.
 
 `tests/bench_layering.rs` refuses a bench binary that names a vendor crate, a CAN or serial
 port or a USB stack. `sx-identify` is the one still listed, until it moves onto `open_with`
@@ -260,7 +264,7 @@ and `observe`.
 terminal on the robot host; an SSH PTY also works. It requires no account or
 Fleet session, and direct host operation needs no network. It records measured
 joint and gripper trajectories to local JSONL files, without camera video.
-In Teach, active grippers release torque for manual guidance while arm gravity
+In Teach, active Feetech grippers release torque for manual guidance while arm gravity
 support continues. For keyboard gripper actions during a take, press `h` to hold
 while recording continues, use `-`/`+`, then `t` to resume hand guidance.
 Other active noncompliant axes use normal governed position control.
@@ -452,15 +456,48 @@ Guidance bytes are part of the recording configuration identity. Recordings made
 before this profile was enabled require the old invocation without `--guidance`;
 do not rewrite episode headers to force them through a changed configuration.
 
+### Sentient Bimanual Arm (D405) assignment
+
+From the `sx` workspace, use the same embodiments checkout for the renderer and
+its Python imports. Supply the verified assignment, its `calibrated-opener.json`
+(or local registry containing that opener) and a fresh output directory.
+
+```bash
+embodiments=packages/sx-embodiments
+PYTHONPATH="$embodiments" uv run --no-sync python "$embodiments/tools/render_bimanual_arm_d405_j2.py" \
+  "$assignment" "$opener" "$output"
+```
+
+This migrates a matching collector to the registered development body
+`sentient-bimanual-arm-d405`. The renderer accepts the recorded `allisa-b601`
+and `allisa-b601-d405` names. It checks the 100 Hz controls and opener axes,
+keeps the station instance recorded in commissioning, and preserves measured
+zeros, camera calibrations, gravity offsets and oracle poses. It regenerates
+body and interface identities, guidance hashes and embedded Exo guidance in
+`$output/assignment`. The registered URDF is used there. The original unit
+description remains available in `$output/commissioned.urdf`. The external
+D435 anchor is a placeholder. It supplies no measured camera-to-robot pose.
+Keep the output private and leave the source assignment and prior recordings intact.
+
+For the historical shoulder replacement only, insert the captured
+`left_arm_calibrated_config.json` before `"$output"`. That procedure changes
+J2 calibration, travel and the gravity reference. It produces a separate local
+body and opener with CAN TX `0x03`, RX `0x23` and a straight-down reference
+of −1.318188754 rad. Verify the physical datum, direction and scaling before
+powered use.
+
 ### Local policy targets in Teach
 
 The library's `teach::policy::Session` owns a disarmed `Controller`. Bind all
 selected axes once in actor order. The caller supplies the intersection of
 verified assignment and guidance ranges plus a tracking bound in each joint's
 own units. The controller also checks selection, profile coverage and native
-commandability. The Spark assignment has a modified pair of jaws and additional
-hand-guidance constraints. The standard controller still rejects selected
-grippers. Keep its existing arm-only restriction.
+commandability. The Sentient Bimanual Arm's two B601 jaws can join the selected axes when their guidance profile supplies
+encoder assistance. Other grippers remain outside that selection. For the
+D405 assignment, map the 16 selected joints by name. Exo lists both arms
+before both jaws. The DGX actor groups each arm with its jaw. Tracking values
+are radians for the arms and metres per finger for the jaws. The torso
+remains out of service. Station integration and the learner are separate.
 
 Run one native tick at a time. Keep inference, recording and display outside
 the motor thread. The local operator owns engagement, policy start, takeover,
@@ -477,3 +514,49 @@ new policy observation is issued. After any error continue servicing the
 native fault hold. Never infer torque release from a closed application.
 The default terminal key bindings and standalone binary remain unchanged.
 No hardware launcher or automatic activation is included.
+
+### Attended DGX live imitation
+
+Build the Linux controller from the repository root with Rust and `protoc`.
+
+```sh
+cargo build --locked --release -p sx-embodiment-commission --features live-imitation --bin sx-live-imitation --bin sx-record
+```
+
+The ACT `li-v17.75.23-act` and Diffusion `li-v17.75.18` launchers use the
+`li-v17.75.7-native` protocol. Each owns its actor socket, run, model and terminal.
+The optional binary owns the motors. Its 13 ms tick and two ticks per endpoint
+are independent of the 10 ms assignment period. A late running policy reply
+causes Hold and its stale goal is discarded. The separate `teach::policy`
+deadline rules above still apply to ordinary Teach.
+
+Use the launcher's existing arguments. `--check-config` opens no devices.
+A successful parse alone does not qualify the session. The learner matches
+the full `Joint policy checks matched.` line against its private calibration
+digest. Set `SX_LI_COMMISSIONING` to the absolute path of the packaged
+`live-imitation` directory. It contains the commissioned `calibration.json` and
+the original `coordinates.json` and `SHA256SUMS` from `li-v17.18`. The digest
+binds those original bytes. Keep the manifest intact when packaging a new release.
+The archived mirrored-J4 drive resolves through the registered D405 revision.
+The controller still requires the commissioned body and configuration pair.
+Renaming assignment files or replacing their IDs invalidates that evidence.
+
+To check the packaged calibration and simulate the 100 Hz observer offline, run
+from the commission crate with the extracted package root in `PACKAGE`.
+
+```sh
+export SX_LI_ASSIGNMENT="$(realpath "$PACKAGE/assignment")"
+export SX_LI_COMMISSIONING="$(realpath "$PACKAGE/live-imitation")"
+SX_LI_RUN=offline cargo test --locked --features live-imitation --lib --test record packaged_ -- --ignored
+```
+
+To test the socket offline, run this with each release directory and its Python
+protobuf runtime.
+
+```sh
+SX_LI_RUN=offline python3 -B tests/support/live_imitation.py "$RELEASE_DIR"
+```
+
+This uses a simulated CAN bus and the release's generated Python messages.
+It observes one disarmed frame, checks all 16 policy columns and stops.
+It does not run inference, engage the arms or change either installed release.

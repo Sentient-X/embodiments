@@ -11,9 +11,10 @@
 //! units' calibration:
 //!
 //! ```text
-//! {"t": seconds, "bus": port, "positions": {joint: value or null}, "missing": {joint: why}}
+//! {"t": seconds, "bus": port, "positions": {joint: value or null}, "received_ns": {joint: ns}, "missing": {joint: why}}
 //! ```
 //!
+//! `received_ns` records each fresh reply on the host monotonic clock.
 //! `missing` names each axis without a fresh reading this poll (`timeout`, `stale`, `corrupt`,
 //! `unavailable` for a joint out of service, or `fault 0x..`), and is left out when every axis
 //! answered.
@@ -23,6 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TrySendError, sync_channel};
 use std::time::{Duration, Instant};
 
+use nix::time::{ClockId, clock_gettime};
 use serde_json::{Map, Value, json};
 use sx_embodiment_bodies::BusObserver;
 use sx_embodiment_drivers::{Axes, AxisReading, MissingReason, Observe};
@@ -75,11 +77,17 @@ pub fn record(
         .collect();
     let (sender, receiver) = sync_channel::<Sample>(QUEUE);
     let dropped = AtomicU64::new(0);
+    // Anchor once before polling. Writer scheduling must not change the spacing of receipts.
+    let clock = clock_gettime(ClockId::CLOCK_MONOTONIC).map_err(io::Error::other)?;
     let began = Instant::now();
+    let origin = Duration::new(
+        clock.tv_sec().try_into().map_err(io::Error::other)?,
+        clock.tv_nsec().try_into().map_err(io::Error::other)?,
+    );
     let end = began + lasts;
     std::thread::scope(|scope| {
         let names = &names;
-        let writer = scope.spawn(move || write_lines(out, names, &receiver));
+        let writer = scope.spawn(move || write_lines(out, names, &receiver, began, origin));
         for (index, mut bus) in buses.into_iter().enumerate() {
             let sender = sender.clone();
             let dropped = &dropped;
@@ -139,6 +147,8 @@ fn write_lines(
     out: Box<dyn Write + Send>,
     names: &[(String, Vec<String>)],
     receiver: &Receiver<Sample>,
+    began: Instant,
+    origin: Duration,
 ) -> io::Result<u64> {
     let mut out = BufWriter::new(out);
     let mut lines = 0;
@@ -146,15 +156,24 @@ fn write_lines(
         let Some((bus, joints)) = names.get(sample.bus) else {
             continue;
         };
+        let mut received_ns = Map::new();
         let mut positions = Map::new();
         let mut missing = Map::new();
         for (joint, reading) in joints.iter().zip(sample.readings.iter()) {
             positions.insert(joint.clone(), json!(reading.position()));
+            if let AxisReading::Fresh { received, .. } = reading {
+                let at = received
+                    .checked_duration_since(began)
+                    .and_then(|offset| origin.checked_add(offset))
+                    .ok_or_else(|| io::Error::other("invalid axis receipt time"))?;
+                received_ns.insert(joint.clone(), json!(at.as_nanos()));
+            }
             if let Some(why) = why(*reading) {
                 missing.insert(joint.clone(), Value::String(why));
             }
         }
-        let mut line = json!({"t": sample.t, "bus": bus, "positions": positions});
+        let mut line =
+            json!({"t": sample.t, "bus": bus, "positions": positions, "received_ns": received_ns});
         if !missing.is_empty() {
             line["missing"] = Value::Object(missing);
         }

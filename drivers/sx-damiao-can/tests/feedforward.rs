@@ -496,3 +496,25 @@ fn composite_preflights_later_compliant_axis_before_any_bus_moves() {
         before
     );
 }
+
+#[test]
+fn hand_assist_is_never_brake_support_even_without_any_jaws() {
+    use sx_embodiment_drivers::CompliantCommand;
+    let (_, mut chain, rest) = opened();
+    let wrist = index_of("left_wrist_roll_joint");
+    let mut limits = vec![FeedforwardLimit::default(); rest.len()];
+    limits[wrist].torque = Some(2.0);
+    chain.set_feedforward_limits(&limits).unwrap();
+    let mut ff = vec![Feedforward::default(); rest.len()];
+    let mut command = vec![None; rest.len()];
+    command[wrist] = Some(CompliantCommand::Guided { damping: 0.5 });
+    ff[wrist].torque = 1.0;
+    ff[wrist].gravity = 0.25;
+    chain.read_positions();
+    chain.command_compliant(&rest, &ff, &command).unwrap();
+    let applied = chain.applied_feedforward()[wrist];
+    assert!((applied.torque - 1.0).abs() < 1e-12);
+    assert!((applied.gravity - 0.25).abs() < 1e-12);
+    ff[wrist].gravity = 3.0;
+    assert!(chain.command_compliant(&rest, &ff, &command).is_err());
+}

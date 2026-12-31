@@ -12,6 +12,7 @@ name = "sx-commission"
 path = "src/main.rs"
 
 [dependencies]
+prost = { version = "0.14.4", optional = true }
 sx-embodiment-drivers.workspace = true
 sx-embodiment-ik = { path = "../sx-embodiment-ik" }
 sx-feetech-serial = { path = "../sx-feetech-serial" }
@@ -31,7 +32,7 @@ serialport = { version = "4.7", default-features = false }
 nusb = "0.2"
 # Caught SIGINT/SIGTERM/SIGHUP/SIGQUIT set a flag `calibrate` checks; `unsafe_code` is forbidden here.
 signal-hook = { version = "0.3", default-features = false }
-nix = { version = "0.30", default-features = false, features = ["term", "signal", "process", "poll"] }
+nix = { version = "0.30", default-features = false, features = ["term", "signal", "process", "poll", "time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 sx-embodiment-bodies = { path = "../sx-embodiment-bodies", features = ["socketcan"] }
@@ -42,3 +43,14 @@ sx-feetech-serial = { path = "../sx-feetech-serial", features = ["sim"] }
 
 [lints]
 workspace = true
+
+[features]
+live-imitation = ["dep:prost", "dep:prost-build", "nix/user"]
+
+[[bin]]
+name = "sx-live-imitation"
+path = "src/bin/sx-live-imitation.rs"
+required-features = ["live-imitation"]
+
+[build-dependencies]
+prost-build = { version = "0.14.4", optional = true }

@@ -303,6 +303,14 @@ pub enum DmCanError {
     NotANumber,
     #[error("Value must be an integer within the range of uint32")]
     ParamOutOfRange,
+    #[error(
+        "jaw {0:#x} feedback is outside the established encoder window; reopen with an observed reference"
+    )]
+    JawOutsideEncoderWindow(u16),
+    #[error("jaw {0:#x} needs fresh feedback before enable or hold")]
+    JawFeedbackStale(u16),
+    #[error("jaw {bus_id:#x} unexpectedly reported state {code:#x} during position control")]
+    JawUnexpectedState { bus_id: u16, code: u8 },
     #[error("the CAN link failed")]
     Io(#[from] io::Error),
 }

@@ -20,6 +20,7 @@ from ..viewing import Viewing
 from ._previews import PREVIEWS
 from .aloha import ALOHA_SPEC
 from .b601 import B601_DM_SPEC, B601_DM_STATION_SPEC, BIMANUAL_B601_DM_SPEC
+from .bimanual_arm_d405 import BIMANUAL_ARM_D405_SPEC
 from .das import DAS_UMI_V4_SPEC, QUEST_EGO_SPEC
 from .ffw import FFW_BG2_SPEC
 from .g1 import UNITREE_G1_SPEC
@@ -130,6 +131,10 @@ DEVELOPMENT_EMBODIMENTS: Final[Mapping[EmbodimentName, DevelopmentEmbodiment]] =
     ),
     SENTIENT_HUMANOID_UPPER_BODY_GRIPPERS_SPEC.name: DevelopmentEmbodiment(
         spec=SENTIENT_HUMANOID_UPPER_BODY_GRIPPERS_SPEC,
+        reason=DevelopmentReason.MISSING_AUTHORITATIVE_DESCRIPTION,
+    ),
+    BIMANUAL_ARM_D405_SPEC.name: DevelopmentEmbodiment(
+        spec=BIMANUAL_ARM_D405_SPEC,
         reason=DevelopmentReason.MISSING_AUTHORITATIVE_DESCRIPTION,
     ),
     STATIC_UPPER_BODY_SPEC.name: DevelopmentEmbodiment(

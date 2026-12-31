@@ -1,0 +1,55 @@
+syntax = "proto3";
+package allisa.native;
+
+// One kernel-local datagram per controller tick. No absolute positions are
+// accepted without the exact preceding feedback and the native ticket.
+enum State {
+  UNKNOWN = 0;
+  DISARMED = 1;
+  HOLD = 2;
+  READY = 3;
+  WAITING = 4;
+  POLICY = 5;
+  SETTLING = 6;
+  GUIDING = 7;
+  RETURNING = 8;
+  STOPPED = 9;
+}
+enum Intent {
+  INVALID = 0;
+  OBSERVE = 1;
+  ENGAGE = 2;
+  START = 3;
+  TAKE = 4;
+  RETURN = 5;
+  FINISH = 6;
+  STOP = 7;
+  TRACK = 8;
+  PAUSE = 9;
+}
+message Observation {
+  uint64 tick = 1;
+  uint64 measured_ns = 2;
+  State state = 3;
+  repeated double position = 4;
+  repeated double velocity = 5;
+  bool stationary = 6;
+  repeated string joints = 7;
+  repeated double requested = 8;
+  repeated double effort = 9;
+}
+message Response {
+  uint64 tick = 1;
+  Intent intent = 2;
+  // A new goal is valid for one actor interval. Each subsequent TRACK
+  // still needs a fresh feedback ticket. No goals are queued.
+  repeated double goal = 3;
+  bool reset_target = 4;  // Automatic reset START or first TRACK packet of a reset target.
+}
+
+// Local journal records retain the paired raw datagrams exactly as seen.
+message TickRecord {
+  bytes observation = 1;
+  bytes response = 2;
+  uint64 learner_update = 3;
+}

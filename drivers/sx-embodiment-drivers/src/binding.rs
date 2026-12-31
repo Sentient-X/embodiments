@@ -310,6 +310,31 @@ impl BoundAxis {
         actuator / (self.signed() * self.binding.reduction) + self.zero
     }
 
+    /// Whether this axis is a B601 retrofit finger in metres from closed.
+    #[must_use]
+    pub fn is_b601_jaw(&self) -> bool {
+        self.gripper
+            && self.binding.bus.wire() == "damiao_can"
+            && matches!(
+                self.joint.as_str(),
+                "left_gripper_joint1" | "right_gripper_joint1"
+            )
+            && self.lower == 0.0
+            && (self.upper - 0.05).abs() < f64::EPSILON
+            && matches!(self.binding.bus_id, 7 | 8)
+    }
+
+    /// Treat up to 1 mm of negative B601 finger feedback as physical closure.
+    /// The axis's command range remains in the commissioned joint coordinates.
+    #[must_use]
+    pub fn b601_closed_jaw_position(&self, measured: f64) -> f64 {
+        if self.is_b601_jaw() && self.lower == 0.0 && (-0.001..0.0).contains(&measured) {
+            0.0
+        } else {
+            measured
+        }
+    }
+
     /// Refuse empty bounds and an invalid binding.
     ///
     /// # Errors

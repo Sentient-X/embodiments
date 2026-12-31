@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use sx_embodiment_drivers::dynamics::Scratch;
-use sx_embodiment_drivers::guidance::{GuidanceProfile, GuidanceScratch};
+use sx_embodiment_drivers::guidance::{GuidanceProfile, GuidanceScratch, HandFeelState};
 use sx_embodiment_drivers::{
     ActuatorChain, AxisLimits, AxisReading, CompliantCommand, Dynamics, Evidence, Feedforward,
     FeedforwardLimit, Governor, Motor, Receipt, Reports, Rest,
@@ -192,6 +192,8 @@ struct Guidance {
     q: Vec<f64>,
     torque: Vec<f64>,
     damping: Vec<f64>,
+    hand_feel: Vec<HandFeelState>,
+    applied_torque: Vec<f64>,
     started: Option<Instant>,
     last: Option<Instant>,
     from: Vec<f64>,
@@ -258,8 +260,17 @@ impl<C: ActuatorChain> Controller<C> {
     /// # Errors
     /// Unknown, unsupported or unobserved joints, model coverage, and unsafe limits.
     // Keep the complete pre-enable refusal pass together; none of it sends a goal.
-    #[allow(clippy::too_many_lines)]
     pub fn new(chain: C, model: Dynamics, config: Config) -> Result<Self, String> {
+        Self::with_guidance(chain, model, config, None)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn prepare(
+        chain: C,
+        model: Dynamics,
+        config: Config,
+        profile: Option<&GuidanceProfile>,
+    ) -> Result<Self, String> {
         if config
             .replay_rate
             .is_some_and(|rate| !(rate.is_finite() && rate > 0.0 && rate <= MAX_REPLAY_RATE))
@@ -297,7 +308,12 @@ impl<C: ActuatorChain> Controller<C> {
                 .iter()
                 .position(|a| &a.joint == name)
                 .ok_or_else(|| format!("unknown selected joint {name}"))?;
-            if unavailable.contains(&index) || chain.axes()[index].gripper {
+            let axis = &chain.axes()[index];
+            let guided_jaw = axis.is_b601_jaw()
+                && profile
+                    .and_then(|g| g.joint_settings(name))
+                    .is_some_and(sx_embodiment_drivers::JointSettings::uses_encoder_assist);
+            if unavailable.contains(&index) || (axis.gripper && !guided_jaw) {
                 return Err(format!(
                     "{name} is unavailable or a gripper, not a teachable arm joint"
                 ));
@@ -537,7 +553,7 @@ impl<C: ActuatorChain> Controller<C> {
         config: Config,
         profile: Option<GuidanceProfile>,
     ) -> Result<Self, String> {
-        let mut this = Self::new(chain, model, config)?;
+        let mut this = Self::prepare(chain, model, config, profile.as_ref())?;
         let Some(profile) = profile else {
             return Ok(this);
         };
@@ -597,12 +613,15 @@ impl<C: ActuatorChain> Controller<C> {
             q: vec![0.0; width],
             torque: vec![0.0; width],
             damping,
+            hand_feel: vec![HandFeelState::default(); width],
+            applied_torque: vec![0.0; this.q.len()],
             started: None,
             last: None,
             from: vec![0.0; this.q.len()],
             returning: false,
         });
         // Validate the actual guiding damping through the driver before enabling.
+        this.fill_compliant();
         let mut commands = this.compliant.clone();
         if let Some(guidance) = &this.guidance {
             for (index, command) in commands.iter_mut().enumerate() {
@@ -1009,6 +1028,10 @@ impl<C: ActuatorChain> Controller<C> {
                 self.mode = Mode::Teach;
                 if let Some(guidance) = &mut self.guidance {
                     let now = Instant::now();
+                    guidance.hand_feel.fill(HandFeelState::default());
+                    guidance
+                        .applied_torque
+                        .copy_from_slice(&self.applied_gravity);
                     guidance.returning = false;
                     guidance.started = Some(now);
                     guidance.last = Some(now);
@@ -1361,7 +1384,7 @@ impl<C: ActuatorChain> Controller<C> {
                     {
                         return Err(format!("fixed {} moved", axis.joint));
                     }
-                    *position
+                    axis.b601_closed_jaw_position(*position)
                 }
                 _ if !active => {
                     if let Some(fixed) = self.config.held.get(&axis.joint) {
@@ -1506,24 +1529,39 @@ impl<C: ActuatorChain> Controller<C> {
         }
         guidance
             .profile
-            .gravity_into(&guidance.q, &mut guidance.scratch, &mut guidance.torque)
+            .uncapped_gravity_into(&guidance.q, &mut guidance.scratch, &mut guidance.torque)
             .map_err(|error| error.to_string())?;
         for (i, axis) in guidance.axes.iter().enumerate() {
             let Some(index) = *axis else { continue };
             if !self.selected[index] {
                 continue;
             }
-            let torque = guidance.torque[i];
-            if !torque.is_finite() || torque.abs() > self.torque_caps[index] {
+            let settings = &guidance.profile.settings()[i];
+            let motion = self.last_motion[index];
+            let velocity = motion
+                .received_at
+                .filter(|at| at.elapsed() <= FRESH)
+                .and(motion.velocity);
+            let assist = settings
+                .teach_assist(
+                    self.q[index],
+                    self.q_received[index],
+                    velocity,
+                    &mut guidance.hand_feel[i],
+                )
+                .map_err(|e| e.to_string())?;
+            let gravity = settings.bounded_torque(guidance.torque[i]);
+            let torque = settings.bounded_torque(guidance.torque[i] + assist);
+            if !torque.is_finite() || gravity.abs().max(torque.abs()) > self.torque_caps[index] {
                 return Err(format!(
-                    "{} guidance gravity exceeds continuous cap",
+                    "{} guidance torque exceeds continuous cap",
                     self.governor.axes()[index].joint
                 ));
             }
-            self.gravity[index] = torque;
+            self.gravity[index] = gravity;
             self.feedforward[index] = Feedforward {
                 torque,
-                gravity: torque,
+                gravity,
                 velocity: 0.0,
             };
         }
@@ -1555,20 +1593,34 @@ impl<C: ActuatorChain> Controller<C> {
             let wanted = guidance.from[index] * (1.0 - ramp) + desired * ramp;
             let delta = guidance.profile.settings()[i].torque_slew_rate * dt;
             let applied = self.applied_gravity[index];
-            let torque = wanted.clamp(applied - delta, applied + delta);
-            let torque = if self.mode == Mode::Teach {
-                guidance.profile.settings()[i]
-                    .torque_limit
-                    .map_or(torque, |limit| torque.clamp(-limit, limit))
+            let gravity = wanted.clamp(applied - delta, applied + delta);
+            let settings = &guidance.profile.settings()[i];
+            // Slew assistance separately. Only gravity can be retained on a stop.
+            let (gravity, mut torque) = if self.mode == Mode::Teach {
+                let applied = guidance.applied_torque[index];
+                let total =
+                    guidance.from[index] * (1.0 - ramp) + self.feedforward[index].torque * ramp;
+                (
+                    settings.bounded_torque(gravity),
+                    settings.bounded_torque(total.clamp(applied - delta, applied + delta)),
+                )
             } else {
-                torque
+                (gravity, gravity)
             };
+            if self.governor.axes()[index].is_b601_jaw() {
+                let range = self.governor.commandable()[index];
+                if (self.q[index] <= range.lower && torque < 0.0)
+                    || (self.q[index] >= range.upper && torque > 0.0)
+                {
+                    torque = 0.0;
+                }
+            }
             self.feedforward[index] = Feedforward {
                 torque,
-                gravity: torque,
+                gravity,
                 velocity: 0.0,
             };
-            finished &= (torque - desired).abs() < 1e-9;
+            finished &= (gravity - desired).abs() < 1e-9;
         }
         guidance.last = Some(now);
         if finished && guidance.returning {
@@ -1753,17 +1805,28 @@ impl<C: ActuatorChain> Controller<C> {
 
     fn fill_compliant(&mut self) {
         for (index, selected) in self.selected.iter().enumerate() {
-            self.compliant[index] = selected.then_some(CompliantCommand::Torque {
-                torque: self.feedforward[index].gravity,
-                damping: if self.mode == Mode::Teach {
-                    self.guidance
-                        .as_ref()
-                        .map_or(self.config.damping, |guide| guide.damping[index])
-                } else {
-                    self.config.damping
-                },
-            });
+            let jaw = self.governor.axes()[index].is_b601_jaw();
+            // A B601 jaw needs calibrated damping even in the initial activation.
+            // Generic arm damping quantizes to zero through the jaw reduction.
+            let damping = if self.mode == Mode::Teach || jaw {
+                self.guidance
+                    .as_ref()
+                    .map_or(self.config.damping, |guide| guide.damping[index])
+            } else {
+                self.config.damping
+            };
+            self.compliant[index] = if !*selected || (jaw && self.guidance.is_none()) {
+                None
+            } else if self.mode == Mode::Teach && self.guidance.is_some() {
+                Some(CompliantCommand::Guided { damping })
+            } else {
+                Some(CompliantCommand::Torque {
+                    torque: self.feedforward[index].gravity,
+                    damping,
+                })
+            };
             if self.governor.axes()[index].gripper
+                && !jaw
                 && self.active.contains(&index)
                 && matches!(self.mode, Mode::Disarmed | Mode::Teach)
             {
@@ -1772,6 +1835,7 @@ impl<C: ActuatorChain> Controller<C> {
             if *selected
                 || (self.mode == Mode::Teach
                     && self.governor.axes()[index].gripper
+                    && !jaw
                     && self.active.contains(&index))
             {
                 self.target[index] = self.q[index];
@@ -2160,6 +2224,11 @@ impl<C: ActuatorChain> Controller<C> {
 
     fn remember_support(&mut self) {
         self.gravity_command_completed_at = Some(Instant::now());
+        if let Some(guidance) = &mut self.guidance {
+            for (applied, command) in guidance.applied_torque.iter_mut().zip(&self.feedforward) {
+                *applied = command.torque;
+            }
+        }
         for (applied, command) in self.applied_gravity.iter_mut().zip(&self.feedforward) {
             *applied = command.gravity;
         }

@@ -113,3 +113,17 @@ def test_a_single_moving_jaw_runs_from_the_fixed_jaw() -> None:
         jaw.tip(jaw.sides[0], jaw.opened),
     )
     assert link and float(np.dot(opened - closed, tool.grip.closing_axis)) > 0
+
+
+def test_bimanual_arm_wrist_mount_preserves_the_commissioned_tcp() -> None:
+    from sx_embodiments.kinematics import Kinematics
+
+    body = development_embodiments["sentient-bimanual-arm-d405"]
+    kinematics = Kinematics.of(body.urdf_bytes)
+    for tool in tool_frames(body):
+        assert isinstance(tool.grip, Jaws)
+        tcp = f"{tool.component}_tcp"
+        assert kinematics.is_rigid(tool.frame, tcp)
+        pose = kinematics.pose(tool.frame, tcp, {})
+        assert tool.grip.grasp_point_m == pytest.approx(pose[3:12:4], abs=1e-12)
+        assert tool.grip.approach_axis == pytest.approx((1.0, 0.0, 0.0), abs=1e-12)

@@ -192,6 +192,14 @@ and collision from the meshes' convex hulls, and adds the ZED's frames, which
 `tests/test_static_upper_body.py` re-renders byte for byte. Its masses are
 estimates, so it is a development body.
 
+`sentient-bimanual-arm-d405` (Sentient Bimanual Arm) is the development
+configuration with two seven-joint arms, two B601-DM jaws, D405 wrist cameras and
+a fixed overhead D435. The torso occupies the first state slot and remains
+uncommissioned. The description preserves the mirrored left elbow travel and
+the wrist transforms. The [offline commissioning procedure](drivers/sx-embodiment-commission/README.md)
+keeps unit calibration and guidance with the assignment. This body has its own
+identity and inherits no tool-point qualification from the static upper body.
+
 Observation and controller semantics are owned by `sx-actions`, which depends on this
 package and derives spaces from the complete object:
 
