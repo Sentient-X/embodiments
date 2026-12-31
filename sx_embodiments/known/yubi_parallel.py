@@ -191,3 +191,68 @@ YUBI_PARALLEL_SPEC: Final = replace(
     extra_assets=(YUBI_PARALLEL_HANDS_URDF, *YUBI_PARALLEL_MESHES),
     viewing=Viewing(tracking=YUBI_TRACKING, triangle_budget=60_000),
 )
+
+
+# The second parallel-jaw generation ("YUBI parallel v2", the SunplusIT 32e4:0234 wrist
+# camera). Its controller sits on a different mount, far from ``yubi``'s controller edge: a
+# passed calibration-app run measured controller -> hand_root 102 mm / 126 degrees from it,
+# beyond what a per-unit mount correction may carry (30 mm / 10 degrees). So it is its own body
+# with its own description, and ``yubi`` and ``yubi-parallel`` keep their bytes.
+#
+# The description is the owner's master of 28 Dec 2026 (sha256 d84f5778...) with the controller
+# joints replaced by the bench fit of session 20261228T111253Z (the master's were 173 degrees
+# about z off; against the fit the same run's correction is 4.6 mm / 1.06 degrees). Its finger
+# linkage origins are the owner's shut pose, not ``yubi``'s. It draws ``yubi-parallel``'s meshes,
+# which are the master's own right-hand bytes.
+#
+# No Touch Plus grip space is declared: :data:`~.yubi.YUBI_TRACKING` was fitted in ``yubi``'s
+# controller-link frame, and this controller link is a different frame (the button-face centre),
+# so carrying it would misplace the controller in every viewer. The jaw keeps ``yubi``'s joint
+# box and aperture curve as nominal; a unit's aperture is its own measured law.
+YUBI_PARALLEL_V2_HANDS_URDF: Final = packaged_asset(
+    relpath=f"{_PACKAGE}/urdf/yubi_hands_v2.urdf",
+    sha256="ed9dfa37be843392b40079a22566bcd2f306bc9ef825d1b463417602adae8738",
+    size_bytes=22749,
+    format=AssetFormat.URDF,
+    role=AssetRole.DESCRIPTION,
+    provenance=AssetProvenance(
+        repository=_REPOSITORY,
+        revision="yubi-parallel-v2-master-20261228-bench-20261228T111253Z",
+        path=f"assets/{_PACKAGE}/urdf/yubi_hands_v2.urdf",
+        license_id="LicenseRef-Sentient-Proprietary",
+    ),
+    media_type="application/xml",
+)
+
+YUBI_PARALLEL_V2_JAW: Final = replace(
+    YUBI_JAW,
+    part_id=PartId("yubi-parallel-jaw-v2"),
+    assets=(YUBI_PARALLEL_V2_HANDS_URDF,),
+)
+
+YUBI_PARALLEL_V2_MODULE: Final = Module(
+    module_id=ModuleId("yubi-parallel-v2"),
+    label="YUBI parallel-jaw handheld jaws, v2",
+    description=YUBI_PARALLEL_V2_HANDS_URDF,
+    sites=(
+        BodySite("left_hand", ComponentId("left_jaw"), "quest_left_controller"),
+        BodySite("right_hand", ComponentId("right_jaw"), "quest_right_controller"),
+    ),
+    components=(
+        body_component("left_jaw", YUBI_PARALLEL_V2_JAW, RootMount("left_hand_root")),
+        body_component("right_jaw", YUBI_PARALLEL_V2_JAW, RootMount("right_hand_root")),
+    ),
+)
+
+#: Not in the collection catalog and no rig type uses it; the calibration app and the Factory's
+#: converter read it by its description's digest.
+YUBI_PARALLEL_V2_SPEC: Final = replace(
+    YUBI_SPEC,
+    collection=None,
+    name=EmbodimentName("yubi-parallel-v2"),
+    label="YUBI bimanual handheld capture rig, parallel jaws v2",
+    lineage=Lineage(family="yubi", variant="parallel-v2", revision="master20261228-bench1"),
+    build=Build.of(YUBI_PARALLEL_V2_MODULE),
+    extra_assets=(YUBI_PARALLEL_V2_HANDS_URDF, *YUBI_PARALLEL_MESHES),
+    viewing=Viewing(triangle_budget=60_000),
+)
