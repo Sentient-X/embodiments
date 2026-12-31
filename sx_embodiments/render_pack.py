@@ -64,6 +64,8 @@ import numpy.typing as npt
 from sx_contracts.identity import JsonValue, canonical_bytes
 from sx_geometry.frames import RFU, RUB, QuaternionLayout, basis_quaternion
 
+from .anatomy import ready_pose as body_ready
+from .anatomy import tool_point
 from .assets import PACKAGE_URI_PREFIX, asset_manifest, description_asset_uri
 from .collision_proxies import support_document
 from .embodiment import Embodiment
@@ -88,8 +90,6 @@ COLLISION_FILE: Final = "collision.json"
 #: about x, computed from the two axes and exact (the bytes of every committed pack.glb).
 URDF_TO_GLTF: Final = tuple(float(v) for v in XYZW.write(basis_quaternion(RUB, RFU)))
 NEUTRAL_RGBA: Final = (0.7, 0.7, 0.7, 1.0)
-#: How far a tool point link may lie from its tool's grasp point, metres.
-_TOOL_POINT_M: Final = 0.01
 _CYLINDER_SEGMENTS: Final = 32
 _SPHERE_RINGS: Final = 12
 _SPHERE_SEGMENTS: Final = 24
@@ -843,23 +843,16 @@ def tcp_frames(embodiment: Embodiment, tools: tuple[ToolFrame, ...]) -> dict[str
     body the tool is on (:func:`~sx_embodiments.frames.sides`).
 
     A tool point is the link riding rigidly with a tool's frame whose origin lies nearest its
-    grasp point, within :data:`_TOOL_POINT_M`; a tool without jaws, or whose grasp point no link
-    marks, has none. Nothing is read from a link's name.
+    grasp point (:func:`~sx_embodiments.anatomy.tool_point`); a tool without jaws, or whose grasp
+    point no link marks, has none. Nothing is read from a link's name.
     """
     kinematics = Kinematics.of(embodiment.urdf_bytes)
     jawed = [tool for tool in tools if isinstance(tool.grip, Jaws)]
     placed = sides(embodiment, [tool.frame for tool in jawed])
     frames: dict[str, str] = {}
     for tool in jawed:
-        assert isinstance(tool.grip, Jaws)
-        point = np.asarray(tool.grip.grasp_point_m, dtype=np.float64)
-        candidates: list[tuple[float, str]] = []
-        for link in sorted(kinematics.links):
-            if kinematics.is_rigid(tool.frame, link):
-                pose = kinematics.pose(tool.frame, link)
-                origin = np.asarray((pose[3], pose[7], pose[11]), dtype=np.float64)
-                candidates.append((float(np.linalg.norm(origin - point)), link))
-        if not candidates or (nearest := min(candidates))[0] > _TOOL_POINT_M:
+        nearest = tool_point(kinematics, tool)
+        if nearest is None:
             continue
         direction = placed.get(tool.frame)
         if direction is None:
@@ -867,9 +860,9 @@ def tcp_frames(embodiment: Embodiment, tools: tuple[ToolFrame, ...]) -> dict[str
         if direction.value in frames:
             raise RenderPackError(
                 f"{embodiment.name}: two tool points on the {direction.value}: "
-                f"{frames[direction.value]}, {nearest[1]}"
+                f"{frames[direction.value]}, {nearest}"
             )
-        frames[direction.value] = nearest[1]
+        frames[direction.value] = nearest
     return frames
 
 
@@ -913,15 +906,7 @@ def ready_pose(embodiment: Embodiment) -> dict[str, JsonValue]:
     configuration (``ChainSpec.ready``), by the description's joint name. It is the body's own
     home, the posture a solve's redundancy resolves toward where the robot commissioned no Ready
     pose of its own (``sx_embodiment_ik::BodyFiles::ready``); a chain declaring none is absent."""
-    from .parts import ChainSpec
-
-    parts = {component.component_id: component.part for component in embodiment.components}
-    ready: dict[str, JsonValue] = {}
-    for coordinate, name in zip(embodiment.state.coordinates, embodiment.joint_names, strict=True):
-        part = parts.get(coordinate.instance)
-        if isinstance(part, ChainSpec) and part.ready is not None:
-            ready[name] = part.ready[part.joint_names.index(coordinate.joint_name)]
-    return ready
+    return dict(body_ready(embodiment))
 
 
 def tool_point_fields(embodiment: Embodiment, tools: tuple[ToolFrame, ...]) -> dict[str, JsonValue]:

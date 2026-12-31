@@ -297,9 +297,7 @@ def _render(member: Embodiment | Module) -> _Rendered:
         member.assets,
         tuple(
             (str(coordinate.instance), joint)
-            for coordinate, joint in zip(
-                member.state.coordinates, member.joint_names, strict=True
-            )
+            for coordinate, joint in zip(member.state.coordinates, member.joint_names, strict=True)
         ),
     )
 
@@ -332,7 +330,9 @@ def compose_embodiments(
             name,
             f"a member's name is non-empty, without {FRAME_SEPARATOR!r} or {INSTANCE_SEPARATOR!r}",
         )
-    rendered_members = {namespace: _render(placed.embodiment) for namespace, placed in members.items()}
+    rendered_members = {
+        namespace: _render(placed.embodiment) for namespace, placed in members.items()
+    }
     assembly = Assembly(
         robot=name,
         root=ROOT,

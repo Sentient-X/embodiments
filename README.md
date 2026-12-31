@@ -35,6 +35,19 @@ robot = compose_embodiments(
 )
 ```
 
+A member is a body or a single module, so a camera joins a cell without first becoming a
+body: `PlacedEmbodiment(realsense_module("d405", {"color": optics}), xyz=..., parent="left/gripper_link")`.
+A member's name is its namespace: frames are `left/gripper_link`, component instances and
+cameras `left.arm` and `top.color`, and a camera's media track `top-color`
+(`media.track_name`). A name holds neither `/` nor `.`.
+
+The composed body carries its recipe as `robot.composition` (`sx.composition/v1`: each member's
+embodiment id or module id, its pose and parent, and the cell's front). The recipe is not part
+of the body's identity or document. `compose_document(recipe, bodies, modules)` renders the same
+body, byte for byte, on a host that holds the members. A cell faces the way its root-standing
+bodies agree on, or the way the composer says (`front=`); `known.facing(robot)` answers for a
+registered body and a cell alike, and a cell whose members disagree has no front until told one.
+
 Component instances and URDF frames are namespaced. `robot.joint_names` resolves the
 unique description joints in native state order. Composition writes its generated URDF
 to the asset cache under its digest. Sharing it with another host requires distributing
@@ -253,6 +266,23 @@ rigid offset from its moving pelvis. `sx-actions` owns URR semantic bindings, re
 missing observations and controller correspondence. Historical documents migrate with no sites;
 reading them does not authorize execution against the newer body's sites.
 
+`sx_embodiments.anatomy.anatomy(robot)` is the one derived view a program is written over, the
+same for a registered body and a cell composed a moment ago (`sx.anatomy/v1`):
+
+- `hands`: each tool with its side, its arm, every movable joint from the root to it, its tool
+  point, its gripper's joints with `travel_m`, `aperture(positions)` and
+  `drive_at(aperture_m)`, the cameras riding it (`views`), and whether a person carries it
+  (`held`, and `tracked`, the frame their tracked device holds).
+- `gazes`: the cameras on no hand that stand rigidly together, with the joints that turn them
+  (`active` when a joint or the person wearing them turns them) and
+  `ray(kinematics, positions)`, where they look from and along in the root frame.
+- `groups`: each component's description joints in state order, and `ready`, the work-ready
+  position of every joint whose chain declares one.
+
+Nothing is read from a link's name. A program asks for `anatomy(robot).hand("left")` and gets
+the same answers on an SO-101, a humanoid and a mixed cell. `Kinematics` carries each joint's
+`limit` (lower, upper, effort, velocity), so no consumer parses the description for limits.
+
 Controller semantics stay in `sx-actions`; one embodiment can expose several action interfaces
 without changing hardware identity. Runtime status belongs to episodes or sessions, not the
 nominal embodiment.
@@ -271,6 +301,20 @@ document and carrying its method, time, residual and evidence:
   Every driver applies `actuator = sign * direction * (joint - zero_offset) * reduction`, the
   unit's zero and direction entering at the one Rust seam `BoundAxis::calibrated`; unmeasured
   they are `UNCALIBRATED_ZERO` and 1.
+
+`resolve(body, configuration, calibrations).kinematics(body)` is the built robot's tree: the
+description with every resolved rigid edge in place (an absolute measurement replaces the
+design transform, a description correction is composed on it). A measurement across a moving
+joint is refused. Tool points, hand-eye and camera mounts of one unit are read from it like
+any design pose.
+
+A cell takes its members' instances: `compose_instances(cell, {"left": MemberInstance(
+configuration, calibrations)}, units=..., calibrations=...)` returns the cell's configuration
+and calibrations. Unit slots are filled under the member's name, a unit's own calibration is
+the same document, and a member's rigid or dynamics calibration is carried onto the cell's
+description with the member document's id as sealed evidence. `units` and `calibrations` add
+what belongs to the cell itself: a member module's serial, and where a member was measured to
+stand. An instance of another body, a module, or a slot filled twice is refused.
 
 A driver opens a built robot from its instance: `drive_document(body, resolve(...))` renders
 `sx.instance-drive/v1`, each driven joint's zero and direction in state order, and
