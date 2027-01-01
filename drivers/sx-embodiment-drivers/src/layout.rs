@@ -91,6 +91,15 @@ pub enum LayoutError {
     },
 }
 
+/// An action interface states a command and names no body: the layout's `embodiment` says
+/// whose it is. A document rendered when an interface also named a body still reads, and then
+/// the body it names is this layout's.
+fn names_no_other_body(action_interface: &serde_json::Value, embodiment: &str) -> bool {
+    action_interface
+        .get("embodiment_id")
+        .is_none_or(|named| named == embodiment)
+}
+
 fn content_id(value: &str) -> bool {
     value.len() == 64
         && value
@@ -135,11 +144,13 @@ impl RobotLayout {
         for served in &layout.served_interfaces {
             let document = &served.action_interface;
             if !content_id(served.id())
-                || document["embodiment_id"] != layout.embodiment.as_str()
+                || !names_no_other_body(document, &layout.embodiment)
                 || document["groups"].as_array().is_none_or(Vec::is_empty)
                 || served.name.is_empty()
             {
-                return refuse("a served interface is a named document of this body with an id");
+                return refuse(
+                    "a served interface is a named document with an id, of no other body",
+                );
             }
         }
         let blank = |value: &str| value.is_empty() || value.chars().any(char::is_whitespace);
@@ -163,7 +174,7 @@ impl RobotLayout {
     fn check_documents(&self) -> Result<(), String> {
         let action = &self.action_interface;
         let state = &self.state_interface;
-        if action["embodiment_id"] != self.embodiment.as_str()
+        if !names_no_other_body(action, &self.embodiment)
             || state["embodiment_id"] != self.embodiment.as_str()
         {
             return Err("an interface document is of another body".to_owned());
@@ -252,7 +263,7 @@ mod tests {
             "period_ns": 20_000_000_u64,
             "controls": [{"joint": "j1", "component_id": "arm", "coordinate_id": "j1",
                           "lower": -1.0, "upper": 1.0}],
-            "action_interface": {"id": id, "embodiment_id": "b".repeat(64), "control_hz": 50.0,
+            "action_interface": {"id": id, "control_hz": 50.0,
                 "groups": [{"coordinates": [{"component_id": "arm", "coordinate_id": "j1",
                     "bounds": {"lower": -1.0, "upper": 1.0}}]}]},
             "state_interface": {"embodiment_id": "b".repeat(64),
@@ -287,18 +298,37 @@ mod tests {
         assert!(RobotLayout::parse(&rate.to_string(), "unit").is_err());
         let mut served = document("unit");
         served["served_interfaces"] = serde_json::json!([{"name": "ee_pose:hand",
-            "action_interface": {"id": "e".repeat(64), "embodiment_id": "f".repeat(64),
-                "groups": [{"kind": "cartesian"}]}}]);
-        assert!(
-            RobotLayout::parse(&served.to_string(), "unit").is_err(),
-            "another body's"
-        );
-        served["served_interfaces"][0]["action_interface"]["embodiment_id"] =
-            serde_json::json!("b".repeat(64));
+            "action_interface": {"id": "e".repeat(64), "groups": [{"kind": "cartesian"}]}}]);
         let layout = RobotLayout::parse(&served.to_string(), "unit").expect("served");
         assert_eq!(layout.served_interfaces[0].id(), "e".repeat(64));
         let mut unknown = document("unit");
         unknown["extra"] = serde_json::json!(1);
         assert!(RobotLayout::parse(&unknown.to_string(), "unit").is_err());
+    }
+
+    /// An action interface document names no body. One rendered when it did still reads for
+    /// the body it names, and is refused for any other; the state interface names its body.
+    #[test]
+    fn an_action_interface_that_names_a_body_is_this_layouts_or_refused() {
+        let (own, other) = ("b".repeat(64), "f".repeat(64));
+        let mut named = document("unit");
+        named["action_interface"]["embodiment_id"] = serde_json::json!(own);
+        named["served_interfaces"] = serde_json::json!([{"name": "ee_pose:hand",
+            "action_interface": {"id": "e".repeat(64), "embodiment_id": own,
+                "groups": [{"kind": "cartesian"}]}}]);
+        RobotLayout::parse(&named.to_string(), "unit").expect("a rendering that names its body");
+        let mut native = named.clone();
+        native["action_interface"]["embodiment_id"] = serde_json::json!(other);
+        assert!(RobotLayout::parse(&native.to_string(), "unit").is_err());
+        let mut served = named.clone();
+        served["served_interfaces"][0]["action_interface"]["embodiment_id"] =
+            serde_json::json!(other);
+        assert!(
+            RobotLayout::parse(&served.to_string(), "unit").is_err(),
+            "another body's"
+        );
+        let mut state = document("unit");
+        state["state_interface"]["embodiment_id"] = serde_json::json!(other);
+        assert!(RobotLayout::parse(&state.to_string(), "unit").is_err());
     }
 }
