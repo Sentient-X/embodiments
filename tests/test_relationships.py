@@ -50,6 +50,7 @@ from sx_embodiments.friction import (
 )
 from sx_embodiments.instance import (
     InstanceError,
+    ResolvedDynamics,
     ResolvedInstance,
     RobotConfiguration,
     Slot,
@@ -224,6 +225,20 @@ def test_a_fit_stands_until_its_motor_is_replaced() -> None:
     source, rotor, added = moving(_robot(body, joint, MOTOR_B, fit))
     assert (source, rotor) == (Source.ACTUATOR_MODEL, Source.ACTUATOR_MODEL)
     assert added == pytest.approx(0.001 * 2.0 + _at_joint(TYPICAL, 0.1, 0.3))
+
+
+def test_a_fit_made_against_another_description_is_shown_and_never_computed_with() -> None:
+    body = embodiments["so101"]
+    joint = SO101_JOINT
+    robot = _robot(body, joint, MOTOR_A, _bench(MOTOR_A))
+    fit = replace(_fit(body, joint, MOTOR_A), description_sha256=Sha256Digest("0" * 64))
+    shown = replace(robot, dynamics=(ResolvedDynamics(calibration_id(fit), fit, holds=False),))
+    chain = shown.relationships(body, STS3215).joint(joint).friction
+    assert chain.considered[0].standing is Standing.ANOTHER_DESCRIPTION
+    assert chain.considered[0].value is not None
+    assert chain.in_force is not None and chain.in_force.source is Source.ACTUATOR_UNIT
+    with pytest.raises(InstanceError, match="another description"):
+        BodyDynamics.of(body, shown)
 
 
 def test_link_inertials_outlive_the_motor() -> None:

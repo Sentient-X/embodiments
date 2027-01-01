@@ -95,6 +95,8 @@ class BodyDynamics:
             instance = resolve(embodiment, nominal_instance(embodiment), ())
         elif instance.instance.embodiment != embodiment.id:
             raise InstanceError("the instance is of a different embodiment")
+        elif not all(item.holds for item in instance.dynamics):
+            raise InstanceError("a dynamics calibration was identified against another description")
         tree = RigidBodyTree.of(embodiment.urdf_bytes)
         fits = tuple(item.calibration for item in instance.dynamics)
         fitted = {item.link for fit in fits for item in fit.links}

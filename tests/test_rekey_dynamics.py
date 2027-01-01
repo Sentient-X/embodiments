@@ -124,6 +124,43 @@ def test_a_change_no_identified_joint_carries_rekeys_and_one_it_carries_is_refus
     ) == ({"arm"}, {"arm_joint", "neck_joint"})
 
 
+#: Kept descriptions of the static upper body, and joints whose fit against each a station takes
+#: and refuses (``Dynamics::calibrated`` over the same files): one revision moved the neck, one
+#: the chest.
+KEPT = (
+    ("a15896916502f5f9a0a5bdbd0c58d6f943a294f569b48dc83cb355a1b62ebab7", "so101_elbow_flex_joint"),
+    ("e0c31b235c0827e434ef75eb6eb89d0b0bcccdeaf4dd6df68a6788c3e9950eb2", "torso_joint"),
+)
+
+
+def test_a_fit_holds_against_a_kept_description_that_differs_in_nothing_it_depends_on() -> None:
+    from sx_contracts import Sha256Digest
+
+    from sx_embodiments import development_embodiments
+    from sx_embodiments.calibration import (
+        CalibrationMethod,
+        DynamicsCalibration,
+        JointFriction,
+        Measurement,
+    )
+    from sx_embodiments.friction import BamFriction
+    from sx_embodiments.redescription import still_describes
+
+    body = development_embodiments["sentient-static-upper-body"]
+
+    def holds(description: str, joint: str) -> bool:
+        entry = JointFriction(joint, BamFriction(0.5, 0.05).model, 0.04)
+        measured = Measurement(CalibrationMethod.UNRECORDED, None)
+        fit = DynamicsCalibration(Sha256Digest(description), 0.02, (), (entry,), (), measured)
+        return still_describes(body, fit)
+
+    arm = "left_elbow_pitch_joint"
+    assert holds(str(body.urdf.sha256), arm)
+    for description, moved in KEPT:
+        assert holds(description, arm) and not holds(description, moved)
+    assert not holds("0" * 64, arm)
+
+
 def test_a_compact_document_rekeys_as_a_spaced_one(tmp_path: Path) -> None:
     old = _write(tmp_path, "old.urdf", "1.0", "0.5")
     new = _write(tmp_path, "new.urdf", "1.0", "3.77")

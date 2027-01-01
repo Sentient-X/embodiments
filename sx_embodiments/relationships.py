@@ -11,7 +11,8 @@ only the design, only the motors, or everything is known::
 **The rule.** A joint's friction, and its rotor inertia, are each the first of these that
 states one:
 
-1. the fit made in place on this robot, unless another actuator has driven the joint since;
+1. the fit made in place on this robot, unless it was made against another description of the
+   body or another actuator has driven the joint since;
 2. the installed actuator's own bench calibration;
 3. what is known of its product (:mod:`sx_embodiments.actuators`);
 4. nothing: unknown, never zero.
@@ -19,6 +20,9 @@ states one:
 The second and third are stated at the actuator's output shaft and reach the joint through its
 drive map (:class:`~sx_embodiments.friction.DriveFriction`; inertia by the ratio squared). A
 joint without a documented drive map takes neither.
+
+**Another description** sets the whole fit aside, link inertials too
+(:mod:`sx_embodiments.redescription`): its numbers are the parameters of another model.
 
 **A replaced actuator** sets the joint's fit aside, friction and rotor inertia both. The fit's
 link inertials stay in force: they describe the structure the joint carries, and a replacement
@@ -74,6 +78,7 @@ class Standing(StrEnum):
     IN_FORCE = "in_force"
     OUTRANKED = "outranked"  # it states a value, and a better source does too
     ACTUATOR_REPLACED = "actuator_replaced"  # fitted with another actuator than is installed
+    ANOTHER_DESCRIPTION = "another_description"  # fitted against another description of the body
     NO_DRIVE_MAP = "no_drive_map"  # an actuator's number, and no ratio to carry it through
     NOT_STATED = "not_stated"  # it says nothing of this
 
@@ -256,7 +261,12 @@ def robot_relationships(
     )
     declared = {camera.name for camera in embodiment.cameras}
     frames = {camera.name: str(camera.frame) for camera in fitted.cameras}
-    masses = {item.link: fit.measured for fit in robot.dynamics for item in fit.calibration.links}
+    masses = {
+        item.link: fit.measured
+        for fit in robot.dynamics
+        if fit.holds
+        for item in fit.calibration.links
+    }
     members: dict[str, list[str]] = {}
     for joint in joints:
         if joint.component is not None:
@@ -353,9 +363,14 @@ def _joint(
         model = Considered[T](Source.ACTUATOR_MODEL, Standing.NOT_STATED, None)
         if fit is not None and fitted is not None:
             identity = Identity.of(fit[1].actuator, installed)
+            standing = Standing.IN_FORCE
+            if not fit[0].holds:
+                standing = Standing.ANOTHER_DESCRIPTION
+            elif identity is Identity.REPLACED:
+                standing = Standing.ACTUATOR_REPLACED
             in_place = Considered(
                 Source.ROBOT_FIT,
-                Standing.ACTUATOR_REPLACED if identity is Identity.REPLACED else Standing.IN_FORCE,
+                standing,
                 fitted,
                 fit[0].measured,
                 fit[1].actuator,
