@@ -9,6 +9,7 @@ from sx_embodiments.calibration import (
     CalibrationMethod,
     DynamicsCalibration,
     JointFriction,
+    JointUnitCalibration,
     LinkInertia,
     Measurement,
 )
@@ -16,6 +17,8 @@ from sx_embodiments.friction import BamFriction, FrictionModel
 from sx_embodiments.inspection import (
     Reading,
     dynamics_readings,
+    joint_zero_bounds,
+    joint_zero_refusal,
     servo_readings,
     simulated_ports,
 )
@@ -36,6 +39,22 @@ def test_a_servo_is_located_by_port_and_id_even_with_an_arbitrary_motor_key() ->
     table["other"] = table["left_shoulder_pan"]
     with pytest.raises(CalibrationError, match="two motors"):
         list(servo_readings(body, port, table))
+
+
+def test_a_zero_a_motor_turn_off_is_said_to_be_one() -> None:
+    body = embodiments["so101"]
+    joint = "shoulder_pan"
+    accepted = joint_zero_bounds(body, joint)
+    assert accepted is not None
+
+    def refusal(zero: float) -> str | None:
+        measured = Measurement(CalibrationMethod.HOMING, None)
+        return joint_zero_refusal(body, joint, JointUnitCalibration(None, zero, 1, None, measured))
+
+    assert refusal(accepted[0]) is None and refusal(accepted[1]) is None
+    for zero in (accepted[0] - 0.01, accepted[1] + 0.01):
+        refused = refusal(zero)
+        assert refused is not None and "a whole motor turn off" in refused
 
 
 def test_center_of_mass_is_derived_in_link_coordinates_and_friction_is_per_joint() -> None:

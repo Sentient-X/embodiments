@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -36,6 +37,7 @@ from sx_embodiments.embodiment import Embodiment, embodiment_from_definition
 from sx_embodiments.errors import EmbodimentSchemaError
 from sx_embodiments.instance import (
     InstanceError,
+    ResolvedInstance,
     RobotConfiguration,
     Slot,
     SlotKind,
@@ -44,7 +46,10 @@ from sx_embodiments.instance import (
     resolve,
     slots,
 )
+from sx_embodiments.kinematics import Kinematics
 from sx_embodiments.known import definitions, embodiments
+from sx_embodiments.layout import EncoderReadout, JointLayout
+from sx_embodiments.parts import ChainSpec
 
 DRIVERS = Path(__file__).resolve().parents[1] / "drivers"
 
@@ -291,7 +296,7 @@ def test_an_instance_document_round_trips_and_its_id_is_its_content() -> None:
     )
 
 
-def test_an_instance_binds_only_to_its_body_its_slots_and_its_selection() -> None:
+def test_a_joint_is_measured_by_the_newest_zero_that_holds_else_it_is_the_design_s() -> None:
     arm = _so101()
     actuator = next(slot for slot in slots(arm) if slot.kind is SlotKind.ACTUATOR)
     component = next(slot for slot in slots(arm) if slot.kind is SlotKind.COMPONENT)
@@ -302,32 +307,94 @@ def test_an_instance_binds_only_to_its_body_its_slots_and_its_selection() -> Non
     with pytest.raises(InstanceError, match="no camera 'nowhere'"):
         bad = {Slot(SlotKind.CAMERA, "nowhere"): UnitSerial("x")}
         resolve(arm, RobotConfiguration.of(arm.id, bad, ()), ())
-    with pytest.raises(InstanceError, match="not the ones"):
-        resolve(arm, RobotConfiguration.of(arm.id, placed, (joint,)), ())
-    with pytest.raises(InstanceError, match="not on this robot"):
-        resolve(arm, RobotConfiguration.of(arm.id, {}, (joint,)), (joint,))
-    with pytest.raises(InstanceError, match="does not measure"):
-        wrong = {component: UnitSerial("motor-1")}
-        resolve(arm, RobotConfiguration.of(arm.id, wrong, (joint,)), (joint,))
+
+    def robot(
+        units: dict[Slot, UnitSerial],
+        selected: tuple[Calibration, ...],
+        supplied: tuple[Calibration, ...] | None = None,
+    ) -> ResolvedInstance:
+        configuration = RobotConfiguration.of(arm.id, units, selected)
+        found = resolve(arm, configuration, selected if supplied is None else supplied)
+        # The record is as it was written, and what a driver runs of it resolves the same.
+        assert found.instance == configuration
+        ran = resolve(arm, found.in_use, supplied or selected)
+        assert (ran.joints, ran.frames) == (found.joints, found.frames)
+        return found
+
+    def unused(found: ResolvedInstance) -> list[tuple[Calibration | None, str]]:
+        """What was set aside, of a robot none of whose joints is measured."""
+        assert all(item.measured is None and item.zero_offset == 0.0 for item in found.joints)
+        assert found.in_use.calibrations == ()
+        return [(item.calibration, item.reason) for item in found.set_aside]
+
+    assert unused(robot(placed, (joint,), ())) == [
+        (None, "the robot's record uses it, and it is not recorded")
+    ]
+    assert unused(robot(placed, (), (joint,))) == [(joint, "the robot's record does not use it")]
+    assert unused(robot({}, (joint,))) == [(joint, "part motor-1 is not on this robot")]
+    [(_, reason)] = unused(robot({component: UnitSerial("motor-1")}, (joint,)))
+    assert "does not measure" in reason
     unnamed = JointUnitCalibration(None, 0.0, 1, None, MEASURED)
-    with pytest.raises(InstanceError, match="does not say which part"):
-        resolve(arm, RobotConfiguration.of(arm.id, placed, (unnamed,)), (unnamed,))
+    assert unused(robot(placed, (unnamed,))) == [
+        (unnamed, "it does not say which part it measured")
+    ]
+    # Two undated zeros of one motor: nothing says which it has now.
     second = _joint(zero=0.5)
-    with pytest.raises(InstanceError, match="two calibrations"):
-        resolve(arm, RobotConfiguration.of(arm.id, placed, (joint, second)), (joint, second))
+    assert {item for item, _ in unused(robot(placed, (joint, second)))} == {joint, second}
+    # A dated one is used before them, and the newest of the dated ones before it.
+    dated = replace(second, measurement=MEASURED)
+    later = replace(
+        _joint(zero=0.2),
+        measurement=replace(MEASURED, measured_at=datetime(2026, 11, 1, tzinfo=UTC)),
+    )
+    found = robot(placed, (joint, dated, later))
+    assert found.joint(actuator).measured == calibration_id(later)
+    assert {item.calibration for item in found.set_aside} == {joint, dated}
+    assert all(item.reason.endswith("and the newer is used") for item in found.set_aside)
+    # One that does not hold never takes the place of one that does.
+    broken = replace(later, range=(50.0, 51.0))
+    found = robot(placed, (dated, broken))
+    assert found.joint(actuator).measured == calibration_id(dated)
     with pytest.raises(InstanceError, match="one part is in two places"):
         RobotConfiguration.of(arm.id, {actuator: UnitSerial("m"), component: UnitSerial("m")}, ())
 
 
+def test_a_motor_and_an_encoder_of_one_joint_measured_to_travel_apart() -> None:
+    """A joint with both: what it reaches is what both reach, and when that is nothing the
+    newer of the two stands."""
+    design = _so101()
+    component, *others = design.components
+    part = component.part
+    assert isinstance(part, ChainSpec)
+    axis, *rest = part.layout.axes
+    read = JointLayout((replace(axis, observation=EncoderReadout("as5600")), *rest))
+    attachment = replace(component.attachment, part=replace(part, layout=read))
+    body = replace(design, components=(replace(component, attachment=attachment), *others))
+    [encoder] = [slot for slot in slots(body) if slot.kind is SlotKind.ENCODER]
+    motor = Slot(SlotKind.ACTUATOR, encoder.name)
+    units = {motor: UnitSerial("motor-1"), encoder: UnitSerial("encoder-1")}
+    low = replace(_joint("motor-1"), range=(-1.5, 0.5), measurement=MEASURED)
+    for travel, kept in (((-0.5, 1.5), 2), ((0.6, 1.5), 1)):
+        high = replace(_joint("encoder-1"), range=travel)
+        both = (low, high)
+        robot = resolve(body, RobotConfiguration.of(body.id, units, both), both)
+        assert robot.joint(motor).measured == calibration_id(low)
+        assert len([joint for joint in robot.joints if joint.measured]) == kept
+        limit = Kinematics.of(robot.body(body).urdf_bytes).joints[body.joint_names[0]].limit
+        assert limit is not None
+        assert (limit.lower, limit.upper) == ((-0.5, 0.5) if kept == 2 else (-1.5, 0.5))
+    [aside] = robot.set_aside
+    assert aside.calibration == high and "travel apart" in aside.reason
+
+
 def test_a_rigid_calibration_joins_true_links_of_the_exact_description() -> None:
     arm = _so101()
-    links = sorted(description_links(arm.urdf_bytes))
+    links = ("gripper_link", "gripper_frame_link")
+    assert set(links) <= description_links(arm.urdf_bytes)
     good = _rigid(links[0], links[1], arm)
     resolved = resolve(arm, RobotConfiguration.of(arm.id, {}, (good,)), (good,))
     assert resolved.frames[0].calibration == good
     invented = _rigid(links[0], "not_a_link", arm)
-    with pytest.raises(InstanceError, match="no link 'not_a_link'"):
-        resolve(arm, RobotConfiguration.of(arm.id, {}, (invented,)), (invented,))
     other = RigidCalibration(
         links[0],
         links[1],
@@ -337,19 +404,30 @@ def test_a_rigid_calibration_joins_true_links_of_the_exact_description() -> None
         (),
         MEASURED,
     )
-    with pytest.raises(InstanceError, match="against another description"):
-        resolve(arm, RobotConfiguration.of(arm.id, {}, (other,)), (other,))
+    gone = replace(good, units=(UnitSerial("cam-9"),))
+    edges = (good, invented, other, gone)
+    resolved = resolve(arm, RobotConfiguration.of(arm.id, {}, edges), edges)
+    assert [frame.calibration for frame in resolved.frames] == [good]
+    assert {item.measured: item.reason for item in resolved.set_aside} == {
+        calibration_id(gone): "part cam-9 is not on this robot",
+        calibration_id(invented): "this robot has no link 'not_a_link'",
+        calibration_id(other): "it was made against another description of the robot",
+    }
 
 
-def test_a_camera_measured_at_another_raster_than_the_body_declares_is_refused() -> None:
+def test_a_camera_measured_at_another_raster_than_the_body_declares_keeps_its_nominal_lens() -> (
+    None
+):
     head = _quest()
     name = head.cameras[0].name
     camera = _camera(width=1920, height=1080)
     instance = RobotConfiguration.of(
         head.id, {Slot(SlotKind.CAMERA, name): UnitSerial("cam-1")}, (camera,)
     )
-    with pytest.raises(InstanceError, match="the camera records 1280x960"):
-        resolve(head, instance, (camera,))
+    resolved = resolve(head, instance, (camera,))
+    assert resolved.camera(name).calibration is None and resolved.camera(name).unit == "cam-1"
+    [aside] = resolved.set_aside
+    assert "the camera records 1280x960" in aside.reason
 
 
 def test_physical_identity_is_independent_of_body_units_and_calibration() -> None:

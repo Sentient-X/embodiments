@@ -87,39 +87,25 @@ def joint_calibration(
     return calibration
 
 
-class JointZeroOutOfBoundsError(CalibrationError):
-    """A submitted joint zero outside the zeros a correct measurement of the joint can give."""
+def joint_zero_refusal(
+    embodiment: Embodiment, joint: str, calibration: JointUnitCalibration
+) -> str | None:
+    """Why a newly measured zero is not one a correct measurement of ``joint`` can give,
+    ``None`` when it is (:func:`joint_zero_bounds`).
 
-    def __init__(self, joint: str, zero_offset: float, accepted: tuple[float, float]) -> None:
-        self.joint = joint
-        self.zero_offset = zero_offset
-        self.accepted = accepted
-        lower, upper = accepted
-        super().__init__(
-            f"joint calibration {joint!r}: zero {zero_offset:.6g} is outside"
-            f" [{lower:.6g}, {upper:.6g}], the zeros under which some pose in the joint's range"
-            " reads in range; a zero measured or typed a whole motor turn off lands here, so"
-            " measure it again"
-        )
-
-
-def submitted_joint_calibrations(
-    embodiment: Embodiment,
-    documents: Mapping[str, Mapping[str, JsonValue]],
-    ports: Mapping[str, str],
-) -> dict[str, dict[str, JsonValue]]:
-    """Joint zeros a request submits, each within :func:`joint_zero_bounds`.
-
-    Only new measurements are bounded: a zero already stored is kept as it was measured
-    and is never rewritten by a later bound.
+    Only a new measurement is asked this. A zero a robot already runs on is kept as it was
+    measured: setting it aside for a later bound would move the joint.
     """
-
-    for joint, document in documents.items():
-        zero = joint_calibration(embodiment, joint, document, ports).zero_offset
-        accepted = joint_zero_bounds(embodiment, joint)
-        if accepted is not None and not accepted[0] <= zero <= accepted[1]:
-            raise JointZeroOutOfBoundsError(joint, zero, accepted)
-    return {joint: dict(document) for joint, document in documents.items()}
+    accepted = joint_zero_bounds(embodiment, joint)
+    zero = calibration.zero_offset
+    if accepted is None or accepted[0] <= zero <= accepted[1]:
+        return None
+    lower, upper = accepted
+    return (
+        f"its zero {zero:.6g} is outside [{lower:.6g}, {upper:.6g}], the zeros under which some"
+        " pose in the joint's range reads in range; a zero measured or typed a whole motor turn"
+        " off lands here, so measure it again"
+    )
 
 
 def serial_servos(embodiment: Embodiment, port: str) -> frozenset[int]:

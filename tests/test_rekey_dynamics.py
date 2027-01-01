@@ -228,7 +228,7 @@ def test_a_fit_holds_against_a_kept_description_that_differs_in_nothing_it_depen
         Measurement,
     )
     from sx_embodiments.friction import BamFriction
-    from sx_embodiments.instance import InstanceError, nominal_instance, resolve
+    from sx_embodiments.instance import nominal_instance, resolve
     from sx_embodiments.redescription import still_describes
 
     body = development_embodiments["sentient-static-upper-body"]
@@ -239,12 +239,9 @@ def test_a_fit_holds_against_a_kept_description_that_differs_in_nothing_it_depen
         measured = Measurement(CalibrationMethod.UNRECORDED, None)
         fit = DynamicsCalibration(Sha256Digest(description), 0.02, (), (entry,), (), measured)
         found = still_describes(body, fit)
-        # A robot takes exactly the fits that hold.
-        if found:
-            assert design.with_dynamics(body, (fit,), ()).dynamics[0].holds
-        else:
-            with pytest.raises(InstanceError, match="another description"):
-                design.with_dynamics(body, (fit,), ())
+        # A robot uses exactly the fits that hold.
+        robot = design.with_dynamics(body, (fit,), (), identified=False)
+        assert (len(robot.dynamics), len(robot.set_aside)) == ((1, 0) if found else (0, 1))
         return found
 
     arm = "left_elbow_pitch_joint"

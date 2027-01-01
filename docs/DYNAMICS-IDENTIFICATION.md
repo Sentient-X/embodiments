@@ -144,7 +144,7 @@ python tools/identify_dynamics.py fit --holds holds.csv --excitation left.csv --
 
 **To land it:**
 1. Merge the friction terms from `friction.json` into `dynamics.json`, one joint each; the sweep fit wins for friction, where the sweep showed any.
-2. Check it in Python: `resolve(...).with_dynamics(body, (calibration,), buses)` refuses it for a description that differs in anything the fit depends on, or for a bus the robot is not commissioned with, and `BodyDynamics.of(body, resolved)` gives its gravity and friction torque.
+2. Check it in Python: `resolve(...).with_dynamics(body, (calibration,), buses, identified=True)` has it in `dynamics`, or in `set_aside` with the reason: a description that differs in something the fit depends on, a bus the robot is not commissioned with, or a newer fit of the same joint. `BodyDynamics.of(body, resolved)` gives its gravity and friction torque.
 3. On the station:
    - `Dynamics::of(urdf, UPRIGHT)?.calibrated(&DynamicsCalibration::parse(doc)?)?`
    - then `DamiaoChain::set_feedforward_limits` with each axis' torque bound.
@@ -174,7 +174,7 @@ python tools/import_reference_dynamics.py --reference-root <handoff>/reference_s
 - **Receipt.** `<name>.receipt.json` records the per-joint offsets, the residuals, and the masses against the description's.
 - **Not carried.** The handoff's gravity share, feed-forward slew and torque clamps are controller settings, not the arm's physics.
 - **One fit per link and joint.** The station refuses two calibrations that name the same link or joint. `--supersede` therefore writes the robot's existing whole-body fit without what the new file names, as `<name>.trimmed.dynamics.json`; assign both files.
-  - **The pair travels together.** The arm's file names the fit it was certified beside (`certified_beside` evidence: that file's sha256), and the trimmed file names the same digest as its source. Fleet (`uncertified_together`) and the station (`certified_together`) refuse the arm's file without exactly that trimmed file, and a fit certified on the description alone beside any other file.
+  - **The pair travels together.** The arm's file names the fit it was certified beside (`certified_beside` evidence: that file's sha256), and the trimmed file names the same digest as its source. `resolve` uses or sets aside the two as one (`uncertified_together`), and the same for a fit certified on the description alone beside any other. The station (`certified_together`) refuses the arm's file without exactly that trimmed file.
   - **The arm is fitted beside that fit.** The handoff lumps the gripper into its wrist link. The importer takes the gripper back out at the values the station will run: the existing fit's, where it names them (the Spark's gripper base is 0.086 kg; the description's is 0.048 kg). The residual is certified on that whole model: the description, the trimmed file and the new one.
   - Fitted against the description's gripper instead, the arm's file moved the arm's gravity by up to 0.21 N·m at the shoulders once it sat beside the whole-body fit. Its oracle error rose from 0.038 to 0.134 N·m (the refute of 2026-11-14). Always pass `--supersede` when the robot carries a fit.
   - The trimmed file is a subset of a measurement. It keeps the original's method, time and evidence, adds the digest of the document it was cut from, and claims no residual, because the whole fit's residual covered joints it no longer carries.
@@ -186,7 +186,7 @@ python tools/import_reference_dynamics.py --reference-root <handoff>/reference_s
 
 A fit's friction and rotor inertia are the motor's in that joint. `resolve(...).relationships(body)` sets them aside once the joint's `actuator` differs from the unit installed, and uses that motor's own bench calibration or its product's facts instead. The [README](../README.md) states the rule under "A joint and its actuator".
 
-- **Do not name the motors in a fit that a robot will run.** `DynamicsFit.calibration(...)` accepts `actuators={joint: serial}`, but no station reads a fit that carries one: `check_dynamics_set` refuses to assign it, and the station's own tools refuse the file.
+- **Do not name the motors in a fit that a robot will run.** `DynamicsFit.calibration(...)` accepts `actuators={joint: serial}`, but no station reads a fit that carries one (`driver_refusal`), and the station's own tools refuse the file.
 - **After replacing a motor, remove or repeat that joint's fit** and measure its zero again. A fit without a motor's name cannot show the swap, and neither can a bus address, because the new motor answers at it too: the station keeps feeding the old fit forward.
 - **Link inertials stay** when the replacement is the same product. Repeat the gravity holds if it is not.
 
