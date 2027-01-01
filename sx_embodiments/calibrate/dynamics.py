@@ -39,7 +39,7 @@ import importlib
 import math
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Final, cast
 
@@ -691,7 +691,9 @@ class DynamicsFit:
         actuators: Mapping[str, UnitSerial] | None = None,
     ) -> DynamicsCalibration:
         """The sealed record a robot instance selects. ``actuators`` are the units that drove
-        the joints while they were recorded, by joint, where they are known."""
+        the joints while they were recorded, by joint, where they are known. A joint whose
+        friction and rotor inertia the recordings did not show (held poses show neither) has no
+        entry."""
         from ..calibration import Evidence
 
         links = tuple(
@@ -716,6 +718,11 @@ class DynamicsFit:
             )
             for joint in self.joints
         )
+        joints = tuple(
+            item
+            for item in joints
+            if item.identified_model is not None or item.identified_armature is not None
+        )
         return DynamicsCalibration(
             description_sha256=Sha256Digest(description_sha256),
             stiction_velocity=self.stiction_velocity,
@@ -729,6 +736,23 @@ class DynamicsFit:
                 evidence=tuple(item for item in evidence if isinstance(item, Evidence)),
             ),
         )
+
+
+def with_swept_friction(
+    calibration: DynamicsCalibration, swept: Sequence[JointFriction]
+) -> DynamicsCalibration:
+    """``calibration`` with the friction each sweep identified. A sweep at constant speed does
+    not see rotor inertia, so the one an excitation identified stays, as its friction does where
+    the sweep identified none."""
+    joints = {item.joint: item for item in calibration.joints}
+    for item in swept:
+        if item.identified_model is None:
+            continue
+        excited = joints.get(item.joint)
+        if item.identified_armature is None and excited is not None:
+            item = replace(item, armature=excited.armature)
+        joints[item.joint] = item
+    return replace(calibration, joints=tuple(joints[name] for name in sorted(joints)))
 
 
 def _triple(values: Array) -> tuple[float, float, float]:

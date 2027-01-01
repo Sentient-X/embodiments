@@ -205,7 +205,7 @@ def test_a_fit_that_needs_more_names_every_joint_s_friction_by_kind(wrist: Joint
     assert calibration_from_dict(written) == fit
     # One document is written in one form.
     mixed = {**written, "joints": [json.loads(FLAT_FIT)["joints"][0], joints[1]]}
-    with pytest.raises(CalibrationError, match="or none's"):
+    with pytest.raises(CalibrationError, match="not the others'"):
         calibration_from_dict(mixed)
 
 

@@ -37,9 +37,9 @@ def camera_calibration(
     except CalibrationError as error:
         raise CalibrationError(f"a camera calibration: {error}") from error
     if not isinstance(calibration, CameraUnitCalibration | RigidCalibration):
-        raise CalibrationError("a camera calibration is of kind camera_unit or rigid")
+        raise CalibrationError("a camera calibration: it measures something else")
     if isinstance(calibration, RigidCalibration) and not calibration.units:
-        raise CalibrationError("a rigid camera calibration names the camera units it measured")
+        raise CalibrationError("a camera calibration: it does not say which cameras it measured")
     return calibration
 
 
@@ -281,7 +281,9 @@ def joint_readings(
 
 
 def dynamics_readings(record: DynamicsCalibration) -> Iterator[Reading]:
-    """Inertia is about the link origin, ordered xx, xy, xz, yy, yz, zz."""
+    """The document's own numbers, its zeros too: which of them say something of the robot is
+    :mod:`sx_embodiments.relationships`' answer. Inertia is about the link origin, ordered xx,
+    xy, xz, yy, yz, zz."""
     yield Reading("", "stiction_velocity", "rad/s", (record.stiction_velocity,))
     for link in record.links:
         yield Reading(link.link, "mass", "kg", (link.mass,))

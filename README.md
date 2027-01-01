@@ -380,7 +380,8 @@ are read here; any other is carried whole as an `OtherCalibration`, on
   measured on a bench at its output shaft. It names the motor, so it holds on whichever joint
   that motor is installed.
 - `DynamicsCalibration`: one robot's identified link inertials, and each identified joint's
-  rotor inertia and friction, valid for exactly the description it was fitted to. A robot
+  rotor inertia and friction, valid for the description it was fitted to and any that differs
+  from it in nothing the fit depends on (`redescription.still_describes`). A robot
   carries several on disjoint links and joints, one per arm. Each joint may name the `actuator`
   that drove it when it was measured.
 
@@ -426,7 +427,8 @@ whole, only by its motors, or both. A joint's friction, and its rotor inertia, a
 of these that states one:
 
 1. the fit made in place on this robot, unless it was made against another description of the body
-   or another actuator has driven the joint since;
+   or another actuator has driven the joint since. A zero in it (every friction term, or the rotor
+   inertia) states nothing: its recordings did not show the number;
 2. the installed motor's own `ActuatorUnitCalibration`;
 3. what is known of its product, `ActuatorFacts`;
 4. nothing: unknown, never zero.
@@ -470,8 +472,8 @@ A station does not rank sources: it feeds forward the fits it is assigned, which
 installed, and its parser has no `actuator` field, so `check_dynamics_set` refuses to assign a fit
 that carries one. It does refuse a fit made against another description, and then feeds none
 forward. `redescription.still_describes` is that rule: the fit names the body's description, or a
-kept earlier one (`_by_digest/`) that differs in nothing the fit depends on. `resolve` and
-`with_dynamics` take only the exact description; a fit that does not hold can be carried to be
+kept earlier one (`_by_digest/`) that differs in nothing the fit depends on. `resolve`,
+`with_dynamics` and `check_dynamics_set` hold to it too; a fit that does not hold can be carried to be
 shown (`ResolvedDynamics.holds`), as `Standing.ANOTHER_DESCRIPTION`.
 
 `resolve(...).body(body)` is the built robot as one body, for whatever reads a body

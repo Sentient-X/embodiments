@@ -124,6 +124,90 @@ def test_a_change_no_identified_joint_carries_rekeys_and_one_it_carries_is_refus
     ) == ({"arm"}, {"arm_joint", "neck_joint"})
 
 
+#: A hand whose second finger mimics the first from a branch of its own.
+GRIPPER = """<robot name="r"><link name="base"><inertial><mass value="1.0"/></inertial></link>
+<link name="left"><inertial><mass value="0.1"/></inertial></link>
+<link name="right"><inertial><mass value="0.1"/></inertial>
+<visual><geometry><box size="1 1 1"/></geometry></visual></link>
+<joint name="left_joint" type="prismatic"><parent link="base"/><child link="left"/>
+<limit lower="0" upper="1" effort="5" velocity="1"/></joint>
+<joint name="right_joint" type="prismatic"><parent link="base"/><child link="right"/>
+<mimic joint="left_joint" multiplier="-1"/>
+<limit lower="0" upper="1" effort="5" velocity="1"/></joint></robot>
+"""
+
+
+@pytest.mark.parametrize(
+    ("was", "now", "holds"),
+    [
+        ('<box size="1 1 1"/>', '<box size="2 2 2"/>', True),
+        ('multiplier="-1"', 'multiplier="-0.9"', False),
+        (
+            '<link name="right"><inertial><mass value="0.1"/>',
+            '<link name="right"><inertial><mass value="0.2"/>',
+            False,
+        ),
+        ('"base"', '"body"', False),
+        (
+            "</robot>",
+            '<link name="world"/><joint name="stand" type="fixed"><parent link="world"/>'
+            '<child link="base"/></joint></robot>',
+            False,
+        ),
+    ],
+    ids=["visual", "multiplier", "follower mass", "renamed root", "root above"],
+)
+def test_a_fit_reaches_what_its_joint_moves_and_the_root_it_stands_on(
+    was: str, now: str, holds: bool
+) -> None:
+    """Each verdict is ``Dynamics::calibrated``'s for the same two descriptions."""
+    from sx_embodiments.redescription import RedescriptionError, check_reaches_none
+
+    assert was in GRIPPER
+    old, new = GRIPPER.encode(), GRIPPER.replace(was, now).encode()
+    if holds:
+        check_reaches_none(old, new, links=set(), joints={"left_joint"})
+    else:
+        with pytest.raises(RedescriptionError):
+            check_reaches_none(old, new, links=set(), joints={"left_joint"})
+
+
+#: Kept descriptions that differ from the body's own only in what dynamics never read.
+SHAPED = {
+    "panda_omron": "a6083f958c833ad83ccfac25b2409cc3f0129dac4f86a91305e7e8e16d3c8dcd",
+    "stararm102-ld": "2316cbdd6f1ac529ef329888452cd9f8c6e36220dbae88cac3c258e20cf1d280",
+}
+
+
+def test_a_kept_description_that_differs_only_in_its_shapes_keeps_every_fit() -> None:
+    from sx_contracts import Sha256Digest
+
+    from sx_embodiments import development_embodiments, embodiments
+    from sx_embodiments.calibration import (
+        CalibrationMethod,
+        DynamicsCalibration,
+        JointFriction,
+        Measurement,
+    )
+    from sx_embodiments.friction import BamFriction
+    from sx_embodiments.kinematics import ONE_DOF, Kinematics
+    from sx_embodiments.redescription import still_describes
+
+    bodies = {**embodiments, **development_embodiments}
+    for name, kept in SHAPED.items():
+        body = bodies[name]
+        joints = sorted(
+            joint.name
+            for joint in Kinematics.of(body.urdf_bytes).joints.values()
+            if joint.type in ONE_DOF and joint.mimic is None
+        )
+        model = BamFriction(0.5, 0.05).model
+        entries = tuple(JointFriction(joint, model, 0.04) for joint in joints)
+        measured = Measurement(CalibrationMethod.UNRECORDED, None)
+        fit = DynamicsCalibration(Sha256Digest(kept), 0.02, (), entries, (), measured)
+        assert joints and still_describes(body, fit), name
+
+
 #: Kept descriptions of the static upper body, and joints whose fit against each a station takes
 #: and refuses (``Dynamics::calibrated`` over the same files): one revision moved the neck, one
 #: the chest.
@@ -144,15 +228,24 @@ def test_a_fit_holds_against_a_kept_description_that_differs_in_nothing_it_depen
         Measurement,
     )
     from sx_embodiments.friction import BamFriction
+    from sx_embodiments.instance import InstanceError, nominal_instance, resolve
     from sx_embodiments.redescription import still_describes
 
     body = development_embodiments["sentient-static-upper-body"]
+    design = resolve(body, nominal_instance(body), ())
 
     def holds(description: str, joint: str) -> bool:
         entry = JointFriction(joint, BamFriction(0.5, 0.05).model, 0.04)
         measured = Measurement(CalibrationMethod.UNRECORDED, None)
         fit = DynamicsCalibration(Sha256Digest(description), 0.02, (), (entry,), (), measured)
-        return still_describes(body, fit)
+        found = still_describes(body, fit)
+        # A robot takes exactly the fits that hold.
+        if found:
+            assert design.with_dynamics(body, (fit,), ()).dynamics[0].holds
+        else:
+            with pytest.raises(InstanceError, match="another description"):
+                design.with_dynamics(body, (fit,), ())
+        return found
 
     arm = "left_elbow_pitch_joint"
     assert holds(str(body.urdf.sha256), arm)

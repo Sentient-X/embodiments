@@ -180,7 +180,7 @@ def test_a_calibration_of_another_kind_is_carried_whole() -> None:
     robot = resolve(arm, RobotConfiguration.of(arm.id, {}, (calibration,)), (calibration,))
     assert robot.others == (calibration,)
     # A kind this package reads is read as that kind, or not at all.
-    with pytest.raises(CalibrationError, match="not another kind"):
+    with pytest.raises(CalibrationError, match="its kind is not one"):
         OtherCalibration("rigid", {}, MEASURED)
 
 
@@ -299,23 +299,23 @@ def test_an_instance_binds_only_to_its_body_its_slots_and_its_selection() -> Non
     placed = {actuator: UnitSerial("motor-1")}
     with pytest.raises(InstanceError, match="different embodiment"):
         resolve(_quest(), RobotConfiguration.of(arm.id, placed, (joint,)), (joint,))
-    with pytest.raises(InstanceError, match="no camera slot"):
+    with pytest.raises(InstanceError, match="no camera 'nowhere'"):
         bad = {Slot(SlotKind.CAMERA, "nowhere"): UnitSerial("x")}
         resolve(arm, RobotConfiguration.of(arm.id, bad, ()), ())
     with pytest.raises(InstanceError, match="not the ones"):
         resolve(arm, RobotConfiguration.of(arm.id, placed, (joint,)), ())
-    with pytest.raises(InstanceError, match="not placed"):
+    with pytest.raises(InstanceError, match="not on this robot"):
         resolve(arm, RobotConfiguration.of(arm.id, {}, (joint,)), (joint,))
-    with pytest.raises(InstanceError, match="cannot describe"):
+    with pytest.raises(InstanceError, match="does not measure"):
         wrong = {component: UnitSerial("motor-1")}
         resolve(arm, RobotConfiguration.of(arm.id, wrong, (joint,)), (joint,))
     unnamed = JointUnitCalibration(None, 0.0, 1, None, MEASURED)
-    with pytest.raises(InstanceError, match="named units"):
+    with pytest.raises(InstanceError, match="does not say which part"):
         resolve(arm, RobotConfiguration.of(arm.id, placed, (unnamed,)), (unnamed,))
     second = _joint(zero=0.5)
     with pytest.raises(InstanceError, match="two calibrations"):
         resolve(arm, RobotConfiguration.of(arm.id, placed, (joint, second)), (joint, second))
-    with pytest.raises(InstanceError, match="two slots"):
+    with pytest.raises(InstanceError, match="one part is in two places"):
         RobotConfiguration.of(arm.id, {actuator: UnitSerial("m"), component: UnitSerial("m")}, ())
 
 
@@ -326,7 +326,7 @@ def test_a_rigid_calibration_joins_true_links_of_the_exact_description() -> None
     resolved = resolve(arm, RobotConfiguration.of(arm.id, {}, (good,)), (good,))
     assert resolved.frames[0].calibration == good
     invented = _rigid(links[0], "not_a_link", arm)
-    with pytest.raises(InstanceError, match="not a link"):
+    with pytest.raises(InstanceError, match="no link 'not_a_link'"):
         resolve(arm, RobotConfiguration.of(arm.id, {}, (invented,)), (invented,))
     other = RigidCalibration(
         links[0],
@@ -337,7 +337,7 @@ def test_a_rigid_calibration_joins_true_links_of_the_exact_description() -> None
         (),
         MEASURED,
     )
-    with pytest.raises(InstanceError, match="different description"):
+    with pytest.raises(InstanceError, match="against another description"):
         resolve(arm, RobotConfiguration.of(arm.id, {}, (other,)), (other,))
 
 
@@ -348,7 +348,7 @@ def test_a_camera_measured_at_another_raster_than_the_body_declares_is_refused()
     instance = RobotConfiguration.of(
         head.id, {Slot(SlotKind.CAMERA, name): UnitSerial("cam-1")}, (camera,)
     )
-    with pytest.raises(InstanceError, match="declares"):
+    with pytest.raises(InstanceError, match="the camera records 1280x960"):
         resolve(head, instance, (camera,))
 
 

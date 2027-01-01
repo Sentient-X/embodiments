@@ -59,7 +59,7 @@ from sx_embodiments.instance import (
     nominal_instance,
     resolve,
 )
-from sx_embodiments.kinematics import Kinematics
+from sx_embodiments.kinematics import Kinematics, link_inertials
 from sx_embodiments.relationships import Identity, Source, Standing
 
 BODIES = {**embodiments, **development_embodiments}
@@ -243,7 +243,7 @@ def test_a_fit_made_against_another_description_is_shown_and_never_computed_with
 
 def test_link_inertials_outlive_the_motor() -> None:
     body = embodiments["so101"]
-    link = LinkInertia("upper_arm_link", 0.2, (0.01, 0.0, 0.0), (1e-3, 0.0, 0.0, 2e-3, 0.0, 2e-3))
+    link = LinkInertia("upper_arm_link", 0.2, (-0.01, 0.0, 0.0), (1e-3, 0.0, 0.0, 2e-3, 0.0, 2e-3))
     fit = replace(_fit(body, SO101_JOINT, MOTOR_A), links=(link,))
     held = [
         BodyDynamics.of(body, _robot(body, SO101_JOINT, unit, fit)) for unit in (MOTOR_A, MOTOR_B)
@@ -329,6 +329,84 @@ def test_a_motor_s_friction_reaches_the_joint_through_its_drive_map(direction: i
         assert math.copysign(1.0, force.value) == math.copysign(1.0, velocity)
     rotor = robot.relationships(body).joint(joint).armature.in_force
     assert rotor is not None and rotor.value == pytest.approx(0.002 * binding.reduction**2)
+
+
+def test_a_zero_in_a_fit_states_nothing_and_the_next_source_ranks() -> None:
+    """The fit is bounded at zero, so what its recordings did not show is exactly that."""
+    body = embodiments["so101"]
+    nothing = BamFriction(0.0, 0.0, stribeck_velocity=0.1, stribeck_exponent=2.0)
+    fit = _fit(body, SO101_JOINT, MOTOR_A, nothing.model)
+    still = replace(fit, joints=(replace(fit.joints[0], armature=0.0),))
+    robot = _robot(body, SO101_JOINT, MOTOR_A, still, _bench(MOTOR_A))
+    assert _standings(robot, body, SO101_JOINT) == [
+        Standing.NOT_STATED,
+        Standing.IN_FORCE,
+        Standing.OUTRANKED,
+    ]
+    joint = robot.relationships(body, STS3215).joint(SO101_JOINT)
+    assert joint.armature.in_force is not None
+    assert joint.armature.in_force.source is Source.ACTUATOR_UNIT
+    # Each is judged alone: this fit's rotor inertia was identified, and one term is friction.
+    for model, friction in (
+        (nothing.model, Source.ACTUATOR_UNIT),
+        (BamFriction(0.0, 0.1).model, Source.ROBOT_FIT),
+    ):
+        robot = _robot(
+            body, SO101_JOINT, MOTOR_A, _fit(body, SO101_JOINT, MOTOR_A, model), _bench(MOTOR_A)
+        )
+        joint = robot.relationships(body, STS3215).joint(SO101_JOINT)
+        assert joint.friction.in_force is not None and joint.armature.in_force is not None
+        assert joint.friction.in_force.source is friction
+        assert joint.armature.in_force.source is Source.ROBOT_FIT
+
+
+@pytest.mark.parametrize("installed", [MOTOR_A, MOTOR_B])
+@pytest.mark.parametrize("holds", [True, False])
+def test_a_fit_that_covers_a_joint_and_found_nothing_is_named(
+    installed: UnitSerial, holds: bool
+) -> None:
+    """Whatever became of the motor or the description since, it stated nothing."""
+    body = embodiments["so101"]
+    found = _fit(body, SO101_JOINT, MOTOR_A, BamFriction(0.0, 0.0).model)
+    fit = replace(found, joints=(replace(found.joints[0], armature=0.0),))
+    robot = replace(
+        _robot(body, SO101_JOINT, installed),
+        dynamics=(ResolvedDynamics(calibration_id(fit), fit, holds=holds),),
+    )
+    relations = robot.relationships(body, STS3215)
+    covered, other = relations.joint(SO101_JOINT), relations.joint("elbow_flex")
+    for chain in (covered.friction, covered.armature):
+        item = chain.considered[0]
+        assert (item.source, item.standing, item.value) == (
+            Source.ROBOT_FIT,
+            Standing.NOT_STATED,
+            None,
+        )
+        assert item.calibration == calibration_id(fit)
+        assert item.unit is None and item.identity is None
+        assert chain.in_force is not None and chain.in_force.source is Source.ACTUATOR_MODEL
+    # No fit covers the other joint, and none ever identifies a torque constant.
+    for chain in (other.friction, other.armature, covered.torque_constant):
+        item = chain.considered[0]
+        assert (item.standing, item.calibration) == (Standing.NOT_STATED, None)
+
+
+@pytest.mark.parametrize("kind", ["learned-net", "test-lopsided"])
+def test_only_bam_friction_is_judged_zero(kind: str) -> None:
+    """What a zero means in another kind is that kind's own, whether this process has no law for
+    it or another package registered one: it keeps its rank, even with every number zero."""
+    body = embodiments["so101"]
+    model = FrictionModel(kind, {"coulomb": 0.0, "viscous": 0.0})
+    assert model.known is (kind == "test-lopsided")
+    robot = _robot(
+        body, SO101_JOINT, MOTOR_A, _fit(body, SO101_JOINT, MOTOR_A, model), _bench(MOTOR_A)
+    )
+    chosen = robot.relationships(body, STS3215).joint(SO101_JOINT).friction.in_force
+    assert chosen is not None and chosen.source is Source.ROBOT_FIT
+    assert chosen.value is not None and chosen.value.shaft.model == model
+    if not model.known:
+        with pytest.raises(UnknownFrictionError, match=kind):
+            BodyDynamics.of(body, robot).friction({SO101_JOINT: FrictionState(0.1)})
 
 
 def test_an_unknown_kind_is_carried_at_every_level_and_refused_only_when_evaluated() -> None:
@@ -456,20 +534,20 @@ def test_the_documents_round_trip_and_an_old_fit_keeps_its_id() -> None:
     assert "actuator" not in str(calibration_to_dict(silent))
     # Two robots with one fit's numbers have the same measured values, whichever motor.
     assert measured_values(fit) == measured_values(silent)
-    with pytest.raises(CalibrationError, match="measures something"):
+    with pytest.raises(CalibrationError, match="measures nothing"):
         ActuatorUnitCalibration(MOTOR_A, None, None, None, None, BENCH)
     document = calibration_to_dict(bench)
-    with pytest.raises(CalibrationError, match="unexpected"):
+    with pytest.raises(CalibrationError, match="does not read: gain"):
         calibration_from_dict({**document, "gain": 1})
 
 
 def test_a_bench_calibration_needs_its_motor_installed_as_one() -> None:
     body = embodiments["so101"]
     bench = _bench(MOTOR_A)
-    with pytest.raises(InstanceError, match="not placed"):
+    with pytest.raises(InstanceError, match="not on this robot"):
         _robot(body, SO101_JOINT, MOTOR_B, bench)
     arm = Slot(SlotKind.COMPONENT, next(c.instance for c in body.components))
-    with pytest.raises(InstanceError, match="cannot describe"):
+    with pytest.raises(InstanceError, match="does not measure"):
         resolve(body, RobotConfiguration.of(body.id, {arm: MOTOR_A}, (bench,)), (bench,))
     twice = (bench, _bench(MOTOR_A, TYPICAL.model))
     with pytest.raises(InstanceError, match="two bench calibrations"):
@@ -479,7 +557,7 @@ def test_a_bench_calibration_needs_its_motor_installed_as_one() -> None:
 def test_a_fit_that_names_its_motor_is_not_assigned_to_a_station_that_cannot_read_it() -> None:
     body = embodiments["so101"]
     named = calibration_to_dict(_fit(body, SO101_JOINT, MOTOR_A))
-    with pytest.raises(InstanceError, match="driver does not read"):
+    with pytest.raises(InstanceError, match="names the motors it was made with"):
         check_dynamics_set(body, {"arm": named}, {}, commissioned=False)
     silent = calibration_to_dict(_fit(body, SO101_JOINT, None))
     check_dynamics_set(body, {"arm": silent}, {}, commissioned=False)
@@ -496,3 +574,62 @@ def test_a_fit_a_station_s_driver_would_refuse_is_not_assigned() -> None:
     steep = calibration_to_dict(replace(fit, joints=(replace(joint, model=law.model),)))
     with pytest.raises(InstanceError, match="exponent below 1"):
         check_dynamics_set(body, {"arm": steep}, {}, commissioned=False)
+
+
+@pytest.mark.parametrize(
+    "name", ["b601-dm", "b601-dm-station", "bimanual-b601-dm", "sentient-bimanual-arm-d405"]
+)
+def test_a_fit_of_a_mimic_joint_is_not_assigned(name: str) -> None:
+    """A mimic joint has no position of its own: a station says its description lacks it."""
+    body = BODIES[name]
+    joints = Kinematics.of(body.urdf_bytes).joints.values()
+    mimic = next(joint for joint in joints if joint.mimic is not None)
+    assert mimic.mimic is not None
+    follower = calibration_to_dict(_fit(body, mimic.name, None))
+    with pytest.raises(
+        InstanceError, match=f"do not move on their own on this robot: {mimic.name}"
+    ):
+        check_dynamics_set(body, {"grip": follower}, {}, commissioned=False)
+    leader = calibration_to_dict(_fit(body, mimic.mimic.leader, None))
+    check_dynamics_set(body, {"grip": leader}, {}, commissioned=False)
+
+
+def test_a_fit_of_a_link_and_a_joint_of_one_name_is_not_assigned() -> None:
+    """A station counts links and joints together (``identified_dynamics``), and this body names a
+    joint after the link it moves."""
+    body = BODIES["sentient-rwh"]
+    name = "FL_tyre"
+    mass, *rest = link_inertials(body.urdf_bytes)[name]
+    x, y, z, *about = rest
+    xx, xy, xz, yy, yz, zz = about
+    link = LinkInertia(name, mass, (x, y, z), (xx, xy, xz, yy, yz, zz))
+    joint = _fit(body, name, None)
+    check_dynamics_set(body, {"base": calibration_to_dict(joint)}, {}, commissioned=False)
+    both = calibration_to_dict(replace(joint, links=(link,)))
+    with pytest.raises(InstanceError, match=f"both a link and a joint named {name}"):
+        check_dynamics_set(body, {"base": both}, {}, commissioned=False)
+
+
+@pytest.mark.parametrize(
+    ("mass", "shift", "taken"),
+    [(1.2, 0.0, True), (1.21, 0.0, False), (0.2, 0.099, True), (0.2, 0.101, False)],
+)
+def test_a_link_far_from_its_design_is_not_assigned(mass: float, shift: float, taken: bool) -> None:
+    """``upper_arm_link`` is designed at 0.103 kg: a fit is at most twice that plus 1 kg, its
+    centre within 0.1 m (``Dynamics::calibrated``)."""
+    body = embodiments["so101"]
+    design, *moment = link_inertials(body.urdf_bytes)["upper_arm_link"][:4]
+    x, y, z = (value / design for value in moment)
+    x += shift
+    square = x * x + y * y + z * z + 0.01
+    about = (square - x * x, -x * y, -x * z, square - y * y, -y * z, square - z * z)
+    xx, xy, xz, yy, yz, zz = (mass * value for value in about)
+    link = LinkInertia(
+        "upper_arm_link", mass, (mass * x, mass * y, mass * z), (xx, xy, xz, yy, yz, zz)
+    )
+    fit = calibration_to_dict(replace(_fit(body, SO101_JOINT, None), links=(link,)))
+    if taken:
+        check_dynamics_set(body, {"arm": fit}, {}, commissioned=False)
+    else:
+        with pytest.raises(InstanceError, match=r"makes upper_arm_link .* not believable"):
+            check_dynamics_set(body, {"arm": fit}, {}, commissioned=False)
