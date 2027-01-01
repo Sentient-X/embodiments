@@ -128,7 +128,9 @@ def _last_link(
 
 def tools(embodiment: Embodiment) -> tuple[tuple[Component, str], ...]:
     """Every tool of a body and the frame it is stated in, in component order: each gripper at
-    its mount frame, and each arm carrying no gripper at its last link."""
+    its mount frame, and each arm whose last link carries neither a gripper nor more arm (a
+    wrist joint added at its flange), at that link. What is mounted further up an arm leaves
+    its flange bare."""
     kinematics = Kinematics.of(embodiment.urdf_bytes)
     found: list[tuple[Component, str]] = []
     for component in embodiment.components:
@@ -138,14 +140,16 @@ def tools(embodiment: Embodiment) -> tuple[tuple[Component, str], ...]:
         if isinstance(part, GripperSpec):
             found.append((component, component.mount.frame))
         elif isinstance(part, ChainSpec) and component.limb is Limb.ARM:
-            carries_gripper = any(
+            flange = _last_link(embodiment, component, part, kinematics)
+            goes_on = any(
                 getattr(other.mount, "parent", None) == component.instance
                 and other.role is ComponentRole.BODY
-                and isinstance(other.part, GripperSpec)
+                and (isinstance(other.part, GripperSpec) or other.limb is Limb.ARM)
+                and kinematics.is_rigid(flange, other.mount.frame)
                 for other in embodiment.components
             )
-            if not carries_gripper:
-                found.append((component, _last_link(embodiment, component, part, kinematics)))
+            if not goes_on:
+                found.append((component, flange))
     return tuple(found)
 
 

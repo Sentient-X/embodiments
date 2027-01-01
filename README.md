@@ -449,6 +449,10 @@ its unit, joints and measured edges, and whose inertials each link has.
   `ratio = sign * direction * reduction`, the shaft turns at `ratio * velocity`, its torque reaches
   the joint times `ratio`, and its inertia times `ratio²`. The law is evaluated at the shaft, so
   this holds for a friction of any kind. A joint with no documented drive map takes neither.
+- *Speed* is a fact of the design: `joint_speeds.joint_speeds(body)` gives each joint's, from its
+  motors' rating first, then the description's `<limit velocity>`, else unknown. URDF requires a
+  velocity, so some descriptions write one nobody knows. `joint_speeds.STAND_INS` names those
+  numbers, and none is taken for a limit.
 - *A replaced actuator* sets aside the joint's fitted friction and rotor inertia
   (`Standing.ACTUATOR_REPLACED`). The fit's link inertials stay: a replacement of the same product
   weighs what it replaced, and another product is another design.
@@ -570,7 +574,9 @@ mount, the arm's last link) whose grip is `Jaws` (parallel, or a single moving j
 fixed one: the unit closing line, the approach normal to it, the grasp point) or `NoJaws` with
 its reason (`multi_finger_hand`, `bare_flange`, `device_undescribed`, `jaws_undescribed`,
 `no_jaw_motion`), never a guessed axis. One rule for every body: the jaws are what the
-gripper's joints move, the closing line is their relative velocity at the grasp point as they
+gripper's joints move, read from their collision geometry, or their visual geometry where they
+have none; the approach runs from the mount, or from the jaws' hinges where the mount frame is
+drawn at the fingertips; the closing line is their relative velocity at the grasp point as they
 open (a prismatic jaw's axis, a revolute jaw's motion across its hinge), parallel jaws' signed
 largest-component-positive and a single jaw's from the fixed jaw to the moving one.
 `tests/test_tool_frames.py` holds every body in both registries to it, and parallel jaws to

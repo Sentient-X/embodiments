@@ -8,8 +8,9 @@ jaws meet, or :class:`NoJaws` with the reason a closing line does not exist. A c
 never guessed: a multi-finger hand, a bare flange, a device whose jaw no source describes, and
 jaws the description draws no geometry for each say so.
 
-One rule for every body, from the description's joints and collision geometry, in the tool's
-frame:
+One rule for every body, from the description's joints and geometry, in the tool's frame. The
+geometry is the collision geometry, or the visual geometry of a gripper whose jaws have no
+collision geometry:
 
 1. The **jaws** are the links the gripper's joints (its actuated joints and their mimics) move.
    Each joint whose parent the gripper does not move starts one jaw piece (a linkage has
@@ -21,13 +22,19 @@ frame:
    further from the fixed jaw's geometry), and closed at the other.
 3. Each side's **fingertip** is its vertex furthest from the mount with the jaws closed, and
    the link carrying it is that side's jaw. The **grasp point** is the gripper's declared
-   ``grasp_centre_m``, else the midpoint of the fingertips.
+   ``grasp_centre_m``, else the midpoint of the fingertips. Parallel jaws' fingertips must then
+   be a **mirrored pair**: equally far out along the approach, their midpoint on the plane
+   midway between the closed jaws' pads, each within :data:`_MIRRORED_M`. Two vertices that
+   are not are not both fingertips, and the jaws are left undescribed.
 4. The **closing line** is the jaws' relative velocity at the grasp point as the gripper opens
    from closed (a fixed jaw stands still): the finger joints' own motion, so a prismatic jaw
    closes along its axis and a revolute one across its hinge. Parallel jaws' line is signed so
    its largest component is positive; a single moving jaw's runs from the fixed jaw to the
    moving one.
 5. The **approach** runs from the mount to the grasp point, made normal to the closing line.
+6. Where the mount frame is drawn at the fingertips of hinged jaws (the jaws' ends furthest from
+   their hinges stand nearer the mount than the hinges do), fingertips and approach are measured
+   from the hinges instead of the mount.
 
 ``tests/test_tool_frames.py`` holds every body in the registry to this, and parallel jaws'
 closing line to the line between their fingertips with the jaws open. Needs the ``render``
@@ -39,6 +46,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import cached_property
 from typing import Final
 
 import numpy as np
@@ -51,7 +59,7 @@ from .collision_proxies import (
 from .compose import Component, ComponentRole
 from .embodiment import Embodiment
 from .frames import tools as body_tools
-from .kinematics import Kinematics
+from .kinematics import JointType, Kinematics
 from .layout import Bounds, Unbounded
 from .parts import DeviceSpec, GraspKind, GripperSpec
 
@@ -65,6 +73,9 @@ _SIDE_SHARE: Final = 0.1
 _STEP: Final = 1e-4
 #: How far back from a fingertip's furthest point its pad reaches, m.
 _PAD_M: Final = 0.005
+#: How far two fingertips may be from a mirrored pair, m: along the approach, and their midpoint
+#: from the middle plane of the pads. Left and right meshes are cut apart, so not zero.
+_MIRRORED_M: Final = 0.001
 
 
 class JawKind(StrEnum):
@@ -85,7 +96,8 @@ class NoJawsReason(StrEnum):
     BARE_FLANGE = "bare_flange"
     #: A device mounted on an arm whose jaw no source describes.
     DEVICE_UNDESCRIBED = "device_undescribed"
-    #: The description draws no collision geometry on the moving jaws: no fingertip to place.
+    #: The description draws no geometry on the moving jaws, or none whose fingertips are a
+    #: mirrored pair: no fingertip to place.
     JAWS_UNDESCRIBED = "jaws_undescribed"
     #: The gripper's joints move no geometry between their two ends.
     NO_JAW_MOTION = "no_jaw_motion"
@@ -140,14 +152,12 @@ def tool_frames(embodiment: Embodiment) -> tuple[ToolFrame, ...]:
     kinematics = Kinematics.of(embodiment.urdf_bytes)
     joints = _resolved_joints(embodiment)
     mounts = {component.instance: component.mount.frame for component in embodiment.components}
-    meshes: dict[str, list[tuple[_Floats, _Floats]]] | None = None
+    geometry = _Geometry(embodiment)
     tools: list[ToolFrame] = []
     for component, frame in body_tools(embodiment):
         part = component.part
         if isinstance(part, GripperSpec):
-            if meshes is None:
-                meshes = _collision_meshes(embodiment, embodiment.urdf_bytes)
-            tools.append(_gripper(component, part, kinematics, joints, mounts, meshes))
+            tools.append(_gripper(component, part, kinematics, joints, mounts, geometry))
         else:
             tools.append(_flange(embodiment, component, frame))
     return tuple(tools)
@@ -213,13 +223,37 @@ def _subtree_joints(kinematics: Kinematics, frame: str, boundaries: set[str]) ->
     return scoped
 
 
+_Meshes = dict[str, list[tuple[_Floats, _Floats]]]
+
+
+@dataclass(frozen=True)
+class _Geometry:
+    """A description's meshes by link, each kind read when a gripper first asks for it."""
+
+    embodiment: Embodiment
+
+    @cached_property
+    def collision(self) -> _Meshes:
+        return _collision_meshes(self.embodiment, self.embodiment.urdf_bytes)
+
+    @cached_property
+    def visual(self) -> _Meshes:
+        return _collision_meshes(self.embodiment, self.embodiment.urdf_bytes, "visual")
+
+    def of(self, jaws: set[str]) -> _Meshes | None:
+        """The meshes that draw ``jaws``: collision, else visual; ``None`` when neither does."""
+        if any(self.collision.get(link) for link in jaws):
+            return self.collision
+        return self.visual if any(self.visual.get(link) for link in jaws) else None
+
+
 @dataclass(frozen=True, slots=True)
 class _Jaw:
     """One gripper's jaws as the rule reads them, in its mount frame."""
 
     kinematics: Kinematics
     frame: str
-    meshes: dict[str, list[tuple[_Floats, _Floats]]]
+    meshes: _Meshes
     kind: JawKind
     #: Each side's links: the first moves along +``direction`` as the jaws open.
     sides: tuple[frozenset[str], ...]
@@ -242,19 +276,56 @@ class _Jaw:
         ]
         return np.vstack(points) if points else np.zeros((0, 3))
 
-    def tip(self, links: frozenset[str], positions: dict[str, float]) -> tuple[str, _Floats]:
-        """The jaw's fingertip: its vertex furthest from the mount, and the link carrying it."""
+    def hinges_behind_tips(self) -> tuple[_Floats, ...] | None:
+        """Where each side's closed jaw turns (the middle of its hinges), for a mount frame drawn
+        at the fingertips: the jaws' ends furthest from their hinges stand nearer the mount than
+        the hinges do. ``None`` for any other mount, and for a jaw that slides: a slide's origin
+        may be drawn anywhere along it."""
+        found: list[_Floats] = []
+        for side in self.sides:
+            held = [
+                joint
+                for joint in self.kinematics.joints.values()
+                if joint.child in side and joint.parent not in side
+            ]
+            if any(joint.type is JointType.PRISMATIC for joint in held):
+                return None
+            found.append(
+                np.mean([self.pose(joint.child, self.closed)[:3, 3] for joint in held], axis=0)
+            )
+        tips = [
+            self.tip(side, self.closed, hinge)[1]
+            for side, hinge in zip(self.sides, found, strict=True)
+        ]
+        nearer = np.linalg.norm(np.mean(tips, axis=0)) < np.linalg.norm(np.mean(found, axis=0))
+        return tuple(found) if nearer else None
+
+    def tip(
+        self, links: frozenset[str], positions: dict[str, float], attached: _Floats | None = None
+    ) -> tuple[str, _Floats]:
+        """The jaw's fingertip: its vertex furthest from where it is ``attached`` (the mount
+        when ``None``), and the link carrying it."""
+        start = np.zeros(3) if attached is None else attached
         best: tuple[str, _Floats, float] | None = None
         for link in sorted(links):
             points = self.vertices(frozenset((link,)), positions)
             if not points.size:
                 continue
-            far = int(np.argmax(np.linalg.norm(points, axis=1)))
-            reach = float(np.linalg.norm(points[far]))
+            far = int(np.argmax(np.linalg.norm(points - start, axis=1)))
+            reach = float(np.linalg.norm(points[far] - start))
             if best is None or reach > best[2]:
                 best = (link, points[far], reach)
         assert best is not None, "every side carries geometry"
         return best[0], best[1]
+
+    def pad(self, links: frozenset[str], positions: dict[str, float], approach: _Floats) -> _Floats:
+        """The centre of the jaw's pad: the middle of the extent of its vertices within
+        :data:`_PAD_M` of its furthest out along the approach. An extent's middle does not
+        move with how finely one part of the mesh is cut, as the vertices' mean does."""
+        points = self.vertices(links, positions)
+        out = points @ approach
+        end = points[out >= out.max() - _PAD_M]
+        return (end.min(axis=0) + end.max(axis=0)) / 2
 
 
 def _gripper(
@@ -263,13 +334,19 @@ def _gripper(
     kinematics: Kinematics,
     joints: dict[tuple[str, str], str],
     mounts: dict[str, str],
-    meshes: dict[str, list[tuple[_Floats, _Floats]]],
+    geometry: _Geometry,
 ) -> ToolFrame:
     frame = component.mount.frame
-    jaw = _jaw(component, part, kinematics, joints, mounts, meshes)
+    jaw = _jaw(component, part, kinematics, joints, mounts, geometry)
     if isinstance(jaw, NoJaws):
         return ToolFrame(component.instance, frame, jaw)
-    tips = [jaw.tip(side, jaw.closed) for side in jaw.sides]
+    return ToolFrame(component.instance, frame, _grip(part, jaw, jaw.hinges_behind_tips()))
+
+
+def _grip(part: GripperSpec, jaw: _Jaw, attached: tuple[_Floats, ...] | None) -> Jaws | NoJaws:
+    """How the jaws grip, measured from where each side is ``attached``, or from the mount."""
+    starts = attached or (np.zeros(3),) * len(jaw.sides)
+    tips = [jaw.tip(side, jaw.closed, start) for side, start in zip(jaw.sides, starts, strict=True)]
     if part.grasp_centre_m is not None:
         point = np.asarray(part.grasp_centre_m, dtype=np.float64)
     else:
@@ -289,10 +366,20 @@ def _gripper(
     closing = _unit(relative)
     if jaw.kind is JawKind.PARALLEL and closing[int(np.argmax(np.abs(closing)))] < 0:
         closing = -closing
-    approach = _unit(point - float(point @ closing) * closing)
-    return ToolFrame(
-        component.instance, frame, Jaws(jaw.kind, _vec(closing), _vec(approach), _vec(point))
-    )
+    along = point - np.mean(starts, axis=0)
+    approach = _unit(along - float(along @ closing) * closing)
+    if part.grasp_centre_m is None and jaw.kind is JawKind.PARALLEL:
+        pads = [jaw.pad(side, jaw.closed, approach) for side in jaw.sides]
+        uneven = abs(float((tips[0][1] - tips[1][1]) @ approach))
+        aside = abs(float((point - np.mean(pads, axis=0)) @ closing))
+        if max(uneven, aside) > _MIRRORED_M:
+            return NoJaws(
+                NoJawsReason.JAWS_UNDESCRIBED,
+                f"the ends of {part.part_id}'s two jaws are not a mirrored pair: "
+                f"{uneven * 1e3:.1f} mm apart along the approach, their middle "
+                f"{aside * 1e3:.1f} mm from the middle plane of the pads",
+            )
+    return Jaws(jaw.kind, _vec(closing), _vec(approach), _vec(point))
 
 
 def _jaw(
@@ -301,7 +388,7 @@ def _jaw(
     kinematics: Kinematics,
     joints: dict[tuple[str, str], str],
     mounts: dict[str, str],
-    meshes: dict[str, list[tuple[_Floats, _Floats]]],
+    geometry: _Geometry,
 ) -> _Jaw | NoJaws:
     frame = component.mount.frame
     if part.grasp is GraspKind.DEXTEROUS:
@@ -321,15 +408,35 @@ def _jaw(
             for joint in kinematics._ancestry(link)  # pyright: ignore[reportPrivateUsage]
         )
     }
-    if not any(meshes.get(link) for link in moving):
+    meshes = geometry.of(moving)
+    if meshes is None:
         return NoJaws(
             NoJawsReason.JAWS_UNDESCRIBED,
-            f"the description draws no collision geometry on {part.part_id}'s jaws",
+            f"the description draws no geometry on {part.part_id}'s jaws",
         )
     tops = sorted(name for name in gripper if kinematics.joints[name].parent not in moving)
     pieces = {top: frozenset(_below(kinematics, kinematics.joints[top].child)) for top in tops}
-    near = {name: min(max(0.0, lo), hi) for name, (lo, hi) in actuated.items()}
-    far = {name: lo if abs(lo) >= abs(hi) else hi for name, (lo, hi) in actuated.items()}
+
+    def driven(positions: dict[str, float]) -> dict[str, float]:
+        """``positions`` with every joint only the part says follows another: a description
+        that states the following itself (``<mimic>``) answers for its own."""
+        followers = {mimic.joint_name: mimic for mimic in part.mimic_joints}
+
+        def value(local: str) -> float:
+            mimic = followers.get(local)
+            if mimic is None:
+                return positions[joints[(component.instance, local)]]
+            return mimic.multiplier * value(mimic.of)
+
+        named = {_resolve(scoped, local, component.instance): local for local in followers}
+        return positions | {
+            name: value(local)
+            for name, local in named.items()
+            if kinematics.joints[name].mimic is None
+        }
+
+    near = driven({name: min(max(0.0, lo), hi) for name, (lo, hi) in actuated.items()})
+    far = driven({name: lo if abs(lo) >= abs(hi) else hi for name, (lo, hi) in actuated.items()})
     hand = frozenset(
         link
         for link in kinematics.links
@@ -385,19 +492,11 @@ def fingertip_line(embodiment: Embodiment, tool: ToolFrame) -> Vec3 | None:
     kinematics = Kinematics.of(embodiment.urdf_bytes)
     joints = _resolved_joints(embodiment)
     mounts = {c.instance: c.mount.frame for c in embodiment.components}
-    meshes = _collision_meshes(embodiment, embodiment.urdf_bytes)
-    jaw = _jaw(component, part, kinematics, joints, mounts, meshes)
+    jaw = _jaw(component, part, kinematics, joints, mounts, _Geometry(embodiment))
     assert isinstance(jaw, _Jaw)
     approach = np.asarray(tool.grip.approach_axis)
-
-    def tip(links: frozenset[str]) -> _Floats:
-        """The centre of the jaw's pad: its vertices within :data:`_PAD_M` of its furthest
-        out along the approach."""
-        points = jaw.vertices(links, jaw.opened)
-        out = points @ approach
-        return points[out >= out.max() - _PAD_M].mean(axis=0)
-
-    line = tip(jaw.sides[0]) - tip(jaw.sides[1])
+    first, second = (jaw.pad(side, jaw.opened, approach) for side in jaw.sides)
+    line = first - second
     line = _unit(line - float(line @ approach) * approach)
     return _vec(line if float(line @ np.asarray(tool.grip.closing_axis)) >= 0 else -line)
 

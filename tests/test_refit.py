@@ -20,12 +20,21 @@ from sx_embodiments import (
 from sx_embodiments.anatomy import Hand, anatomy
 from sx_embodiments.assembly import AtLink, Pose, Subtree
 from sx_embodiments.assets import PackagedAsset
-from sx_embodiments.compose import Component, ComponentRole
+from sx_embodiments.compose import (
+    Component,
+    ComponentRole,
+    MountedOn,
+    RootMount,
+    body_component,
+)
 from sx_embodiments.composition import PlacedEmbodiment, compose_embodiments
 from sx_embodiments.embodiment import Embodiment
 from sx_embodiments.errors import CompositionError, InterfaceMismatchError, SocketError
+from sx_embodiments.frames import tools
+from sx_embodiments.identity import PartId
 from sx_embodiments.kinematics import JointType, Kinematics, Transform, compose
 from sx_embodiments.known import definitions, facing
+from sx_embodiments.known._authoring import bounded_layout
 from sx_embodiments.known.b601 import B601_GRIPPER_MODULE
 from sx_embodiments.known.panda import PANDA_HAND_MODULE
 from sx_embodiments.known.so101 import SO101_URDF
@@ -36,8 +45,9 @@ from sx_embodiments.known.yubi_parallel import (
     YUBI_PARALLEL_V2_LEFT_HAND,
     YUBI_PARALLEL_V2_RIGHT_HAND,
 )
-from sx_embodiments.mechanical import Box, InterfaceId, Module, Slot, rigid_module
-from sx_embodiments.parts import DeviceSpec, GripperSpec
+from sx_embodiments.layout import CoordinateUnit
+from sx_embodiments.mechanical import Box, InterfaceId, Module, ModuleId, Slot, rigid_module
+from sx_embodiments.parts import ChainSpec, DeviceSpec, GripperSpec, Limb
 
 BODIES: Final = {**dict(embodiments), **dict(development_embodiments)}
 #: Definitions with no tool on an arm: a person carries their hands, or they have none.
@@ -306,6 +316,7 @@ def test_hinged_jaws_grasp_in_the_plane_they_swing_in() -> None:
         "sentient-humanoid",
         "sentient-static-upper-body",
         "ffw-bg2",
+        "stararm102-ld",
         "das-umi-v4",
         "yubi",
         "yubi-parallel",
@@ -334,6 +345,79 @@ def test_a_refitted_body_is_a_member_like_any_other() -> None:
     assert hand.arm == "arm.arm" and hand.travel_m == YUBI_JAW.travel_m
     with pytest.raises(CompositionError, match="refit the registry's body"):
         refit(cell, {hand.name: YUBI_LEFT_HAND}, name="x", label="X")
+
+
+def _hinge(plug: InterfaceId, takes: InterfaceId) -> Module:
+    """A part between flange and tool that turns: one joint across the flange's axis."""
+    plate = adapter_plate(plug, takes)
+    (top,) = plate.sockets
+    assert isinstance(plate.description, bytes)
+    robot = ET.fromstring(plate.description)
+    ET.SubElement(robot, "link", {"name": "turned"})
+    joint = ET.SubElement(robot, "joint", {"name": "hinge", "type": "revolute"})
+    ET.SubElement(joint, "parent", {"link": "mount"})
+    ET.SubElement(joint, "child", {"link": "turned"})
+    ET.SubElement(joint, "origin", top.pose.origin())
+    ET.SubElement(joint, "axis", {"xyz": "1 0 0"})
+    ET.SubElement(joint, "limit", {"lower": "-1.5", "upper": "1.5", "effort": "3", "velocity": "4"})
+    part = ChainSpec(
+        part_id=PartId("hinge"),
+        layout=bounded_layout(
+            names=("hinge",), units=(CoordinateUnit.RADIAN,), lower=(-1.5,), upper=(1.5,)
+        ),
+        home=(0.0,),
+    )
+    return replace(
+        plate,
+        module_id=ModuleId(f"hinge-{plug}-to-{takes}"),
+        description=ET.tostring(robot),
+        sockets=(replace(top, link="turned", pose=Pose(), carrier="hinge"),),
+        components=(
+            body_component("hinge", part, RootMount("mount"), limb=Limb.ARM),
+            Slot(top.name),
+        ),
+    )
+
+
+@pytest.mark.parametrize("name", ["so101", "sentient-humanoid-upper-body", "piper"])
+def test_an_arm_that_gains_a_joint_has_the_same_hands(name: str) -> None:
+    """A joint added at the flange is more arm: the arm behind it is not a second, empty hand."""
+    body = BODIES[name]
+    plated = _with_yubi(body)
+    tools = {hand.name: _yubi(hand) for hand in anatomy(body).hands}
+    hinged = refit(body, tools, name=f"{name}-hinged", label="Hinged", adapter=_hinge)
+    before, after = anatomy(plated).hands, anatomy(hinged).hands
+    assert [hand.name for hand in after] == [hand.name for hand in before]
+    for was, now in zip(before, after, strict=True):
+        assert now.grasp is not None
+        assert len(now.joints) == len(was.joints) + 1
+        assert set(was.joints) < set(now.joints)
+
+
+def test_an_arm_mounted_up_another_leaves_that_ones_flange_bare() -> None:
+    """Only what sits on an arm's last link takes its flange: a second arm on the upper arm of
+    the first does not."""
+    pair = BODIES["aloha"]
+    left = tuple(c for c in pair.components if c.instance != "left_gripper")
+    bare = replace(pair, components=left)
+    flanges = {component.instance: frame for component, frame in tools(bare)}
+    assert set(flanges) == {"left_arm", "right_gripper"}
+
+    def moved(frame: str) -> Embodiment:
+        return replace(
+            bare,
+            components=tuple(
+                replace(c, mount=MountedOn(parent="left_arm", frame=frame))
+                if c.instance == "right_arm"
+                else c
+                for c in bare.components
+            ),
+        )
+
+    up = {component.instance: frame for component, frame in tools(moved("left/upper_arm_link"))}
+    assert up == flanges
+    at_flange = tools(moved(flanges["left_arm"]))
+    assert {component.instance for component, _ in at_flange} == {"right_gripper"}
 
 
 def test_a_refit_that_names_no_flange_is_refused() -> None:
