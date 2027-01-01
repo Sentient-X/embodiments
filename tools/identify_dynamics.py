@@ -24,7 +24,7 @@ import json
 import math
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -43,6 +43,7 @@ from sx_embodiments.calibrate.dynamics import (  # noqa: E402
     excitation,
     fit,
     hold_poses,
+    with_swept_friction,
 )
 from sx_embodiments.calibrate.targets import CalibrationSolveError  # noqa: E402
 from sx_embodiments.calibrate.friction import Segment, SegmentLimits, fit_joint  # noqa: E402
@@ -734,7 +735,7 @@ def fit_friction(urdf: bytes, paths: Sequence[Path], units: Sequence[str], out: 
                 key=lambda item: item.link,
             )
         ),
-        joints=tuple(frictions),
+        joints=tuple(item for item in frictions if item.identified_model is not None),
         units=tuple(sorted({UnitSerial(unit) for unit in units})),
         measurement=Measurement(CalibrationMethod.DYNAMICS_IDENTIFICATION, datetime.now(UTC)),
     )
@@ -857,18 +858,11 @@ def main() -> None:
         datetime.now(UTC),
     )
     # Held poses do not see friction; the sweeps' fits do, and win for their joints.
-    swept: dict[str, JointFriction] = {}
     for path in args.friction:
         document = calibration_from_dict(json.loads(path.read_text()))
         if not isinstance(document, DynamicsCalibration):
             raise SystemExit(f"{path} is not a dynamics calibration")
-        swept.update({item.joint: item for item in document.joints})
-    if swept:
-        kept = {item.joint: item for item in calibration.joints}
-        kept.update(swept)
-        calibration = replace(
-            calibration, joints=tuple(sorted(kept.values(), key=lambda item: item.joint))
-        )
+        calibration = with_swept_friction(calibration, document.joints)
     args.out.write_text(json.dumps(calibration_to_dict(calibration), indent=1) + "\n")
     print(f"wrote {args.out}: calibration {calibration_id(calibration)}")
 

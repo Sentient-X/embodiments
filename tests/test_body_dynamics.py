@@ -224,9 +224,9 @@ def test_a_robot_carries_several_fits_on_disjoint_joints() -> None:
     added = dynamics.friction(dict.fromkeys(dynamics.frictional, state))
     assert added["left_elbow_pitch_joint"].value == pytest.approx(0.4 * math.tanh(0.03 / 0.02))
     assert added["right_elbow_pitch_joint"].value == pytest.approx(0.6 * math.tanh(0.03 / 0.05))
-    with pytest.raises(InstanceError, match="identified by both"):
+    with pytest.raises(InstanceError, match=r"measures left_elbow_pitch_joint, which .* too"):
         _robot(body, left, fit("left_elbow_pitch_joint", 0.5, 0.02))
-    with pytest.raises(InstanceError, match="not placed"):
+    with pytest.raises(InstanceError, match="not on this robot"):
         resolve(body, nominal_instance(body), ()).with_dynamics(body, (left,), ())
 
 

@@ -21,6 +21,10 @@ The second and third are stated at the actuator's output shaft and reach the joi
 drive map (:class:`~sx_embodiments.friction.DriveFriction`; inertia by the ratio squared). A
 joint without a documented drive map takes neither.
 
+**A fit states only what it identified.** One whose entry for the joint is zero in every friction
+term, or whose rotor inertia is zero, states nothing of it
+(:attr:`~sx_embodiments.calibration.JointFriction.identified_model`), and the next source ranks.
+
 **Another description** sets the whole fit aside, link inertials too
 (:mod:`sx_embodiments.redescription`): its numbers are the parameters of another model.
 
@@ -108,6 +112,8 @@ class Considered[T]:
     standing: Standing
     #: ``None`` where it states nothing, or nothing that can be carried to the joint.
     value: T | None
+    #: The measurement it is. A robot fit that covers the joint and did not identify the
+    #: quantity has one and states nothing; where no fit covers the joint there is none.
     calibration: CalibrationId | None = None
     #: The actuator it was measured on, for a fit or a bench calibration that says.
     unit: UnitSerial | None = None
@@ -345,8 +351,25 @@ def _joint(
     product = named or (next(iter(design)) if len(set(design)) == 1 else None)
     known = facts(product) if product is not None else None
 
+    def fitted[T](value: T | None) -> Considered[T]:
+        """What a fit says of a quantity it can identify. One that covers the joint and did not
+        identify it is named; with no ``calibration`` no fit covers the joint."""
+        if fit is None:
+            return Considered(Source.ROBOT_FIT, Standing.NOT_STATED, None)
+        if value is None:
+            return Considered(Source.ROBOT_FIT, Standing.NOT_STATED, None, fit[0].measured)
+        identity = Identity.of(fit[1].actuator, installed)
+        standing = Standing.IN_FORCE
+        if not fit[0].holds:
+            standing = Standing.ANOTHER_DESCRIPTION
+        elif identity is Identity.REPLACED:
+            standing = Standing.ACTUATOR_REPLACED
+        return Considered(
+            Source.ROBOT_FIT, standing, value, fit[0].measured, fit[1].actuator, identity
+        )
+
     def sources[S, T](
-        fitted: T | None,
+        in_place: Considered[T],
         measured: S | None,
         typical: S | None,
         carry: Callable[[S], T | None],
@@ -358,24 +381,8 @@ def _joint(
             standing = Standing.IN_FORCE if joint is not None else Standing.NO_DRIVE_MAP
             return Considered(source, standing, joint)
 
-        in_place = Considered[T](Source.ROBOT_FIT, Standing.NOT_STATED, None)
         unit = Considered[T](Source.ACTUATOR_UNIT, Standing.NOT_STATED, None)
         model = Considered[T](Source.ACTUATOR_MODEL, Standing.NOT_STATED, None)
-        if fit is not None and fitted is not None:
-            identity = Identity.of(fit[1].actuator, installed)
-            standing = Standing.IN_FORCE
-            if not fit[0].holds:
-                standing = Standing.ANOTHER_DESCRIPTION
-            elif identity is Identity.REPLACED:
-                standing = Standing.ACTUATOR_REPLACED
-            in_place = Considered(
-                Source.ROBOT_FIT,
-                standing,
-                fitted,
-                fit[0].measured,
-                fit[1].actuator,
-                identity,
-            )
         if bench is not None and measured is not None:
             unit = replace(
                 carried(Source.ACTUATOR_UNIT, measured),
@@ -403,21 +410,24 @@ def _joint(
         design,
         named,
         sources(
-            DriveFriction(fit[1].shaft(fit[0].calibration.stiction_velocity))
-            if fit is not None
-            else None,
+            fitted(
+                DriveFriction(fit[1].shaft(fit[0].calibration.stiction_velocity))
+                if fit is not None and fit[1].identified_model is not None
+                else None
+            ),
             own.friction if own is not None else None,
             known.friction if known is not None else None,
             friction,
         ),
         sources(
-            fit[1].armature if fit is not None else None,
+            fitted(fit[1].identified_armature if fit is not None else None),
             own.armature if own is not None else None,
             known.armature if known is not None else None,
             armature,
         ),
         sources(
-            None,
+            # No fit made in place identifies it.
+            Considered(Source.ROBOT_FIT, Standing.NOT_STATED, None),
             own.torque_constant if own is not None else None,
             known.torque_constant if known is not None else None,
             lambda constant: constant,

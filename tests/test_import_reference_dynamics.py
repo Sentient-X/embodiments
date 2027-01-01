@@ -26,7 +26,7 @@ from sx_embodiments.calibration import (  # noqa: E402
     calibration_from_dict,
     calibration_id,
     calibration_to_dict,
-    certified_together,
+    uncertified_together,
 )
 from sx_embodiments.friction import BamFriction  # noqa: E402
 
@@ -149,10 +149,10 @@ def test_a_fit_over_the_bound_is_no_calibration() -> None:
     # wherever it is read (Fleet here, the station by DynamicsCalibration::parse).
     document = json.loads((FIXTURES / "left-arm.dynamics.json").read_text())
     document["measurement"]["residual"]["value"] = 0.061
-    with pytest.raises(ValueError, match="over the 0.001 N·m bound"):
+    with pytest.raises(ValueError, match=r"over the 0\.001 N·m allowed"):
         calibration_from_dict(document)
     document["measurement"]["residual"] = None
-    with pytest.raises(ValueError, match="records its residual"):
+    with pytest.raises(ValueError, match="does not give its remaining error"):
         calibration_from_dict(document)
 
 
@@ -233,7 +233,7 @@ def test_a_deadband_is_carried_only_when_set() -> None:
     assert isinstance(banded, DynamicsCalibration)
     assert banded.joints[0].velocity_deadband == 0.02
     entry["velocity_deadband"] = -1.0
-    with pytest.raises(ValueError, match="velocity deadband"):
+    with pytest.raises(ValueError, match="speed deadband"):
         calibration_from_dict(document)
 
 
@@ -358,15 +358,15 @@ def test_a_reference_fit_applies_only_with_the_fit_it_was_certified_beside(
     # file it was certified beside, and then ran on the description's gripper. It names that
     # fit's digest; the trimmed file names it as its source.
     calibration, _ = settled
+    assert isinstance(WHOLE, DynamicsCalibration)
     trimmed = IMPORTER.superseded(WHOLE, calibration, WHOLE_SHA256)
-    certified_together({"left-arm": calibration, "static-upper-body": trimmed})
-    for alone in ({"left-arm": calibration}, {"left-arm": calibration, "whole": WHOLE}):
-        with pytest.raises(ValueError, match="exactly the trimmed file"):
-            certified_together(alone)
+    assert not uncertified_together({"left-arm": calibration, "static-upper-body": trimmed})
     stranger = IMPORTER.superseded(WHOLE, calibration, "cd" * 32)
-    with pytest.raises(ValueError, match="exactly the trimmed file"):
-        certified_together({"left-arm": calibration, "static-upper-body": stranger})
+    for beside in ({}, {"whole": WHOLE}, {"static-upper-body": stranger}):
+        refused = uncertified_together({"left-arm": calibration, **beside})
+        assert set(refused) == {"left-arm"}
+        assert "exactly the trimmed file" in refused["left-arm"]
     bare, _ = _build(beside=None)
-    certified_together({"left-arm": bare})
-    with pytest.raises(ValueError, match="description alone"):
-        certified_together({"left-arm": bare, "static-upper-body": trimmed})
+    assert not uncertified_together({"left-arm": bare})
+    refused = uncertified_together({"left-arm": bare, "static-upper-body": trimmed})
+    assert "design alone" in refused["left-arm"]

@@ -2,6 +2,7 @@
 parameters from its torque, and the result is a calibration one robot instance selects."""
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from sx_embodiments.calibrate.dynamics import (  # noqa: E402
     excitation,
     fit,
     hold_poses,
+    with_swept_friction,
 )
 from sx_embodiments.calibration import (  # noqa: E402
     CalibrationError,
@@ -136,6 +138,28 @@ def test_holds_and_an_excitation_recover_gravity_and_friction(tree: RigidBodyTre
     assert {item.joint for item in record.joints} == set(ARM)
     by_joint = {item.joint: item for item in record.joints}
     assert abs(BamFriction.of(by_joint["right_elbow_pitch_joint"].model).coulomb - 0.4) < 0.05
+    # Held poses move nothing, so they show no friction and no rotor inertia: no entry says so.
+    still = fit(tree, ARM, holds, [], rest).calibration("ab" * 32, (), datetime.now(UTC))
+    assert still.links and not still.joints
+    # A sweep's friction wins for its joint, and the excitation's rotor inertia stays; a sweep
+    # that states its own, and a joint only swept, keep the sweep's.
+    elbow, shoulder = "right_elbow_pitch_joint", "right_shoulder_roll_joint"
+    record = replace(record, joints=(replace(by_joint[elbow], armature=0.03),))
+    sweep = BamFriction(0.7, 0.2).model
+    merged = with_swept_friction(
+        record, (JointFriction(elbow, sweep), JointFriction(shoulder, sweep))
+    )
+    assert merged.joints == (
+        JointFriction(elbow, sweep, 0.03),
+        JointFriction(shoulder, sweep),
+    )
+    assert merged.links == record.links
+    own = JointFriction(elbow, sweep, 0.05)
+    assert with_swept_friction(record, (own,)).joints == (own,)
+    # A sweep that identified no friction takes none away, and adds no entry that says nothing.
+    none = BamFriction(0.0, 0.0).model
+    empty = (JointFriction(elbow, none), JointFriction(shoulder, none))
+    assert with_swept_friction(record, empty) == record
 
 
 def _record(sha: str, link: str = "right_elbow_pitch_link") -> DynamicsCalibration:
@@ -144,7 +168,7 @@ def _record(sha: str, link: str = "right_elbow_pitch_link") -> DynamicsCalibrati
     return DynamicsCalibration(
         description_sha256=sha,  # pyright: ignore[reportArgumentType]
         stiction_velocity=0.02,
-        links=(LinkInertia(link, 0.5, (0.0, 0.0, -0.05), (0.008, 0.0, 0.0, 0.008, 0.0, 0.0005)),),
+        links=(LinkInertia(link, 0.5, (0.0, 0.0, -0.02), (0.008, 0.0, 0.0, 0.008, 0.0, 0.0005)),),
         joints=(JointFriction("right_elbow_pitch_joint", BamFriction(0.3, 0.1).model, 0.01),),
         units=(),
         measurement=Measurement(

@@ -205,7 +205,7 @@ def test_a_measured_camera_stands_where_it_was_measured_with_its_own_lens(name: 
     correction = replace(
         mount, reference=RigidReference.DESCRIPTION, description_sha256=case.body.urdf.sha256
     )
-    with pytest.raises(InstanceError, match="not a link of the body's description"):
+    with pytest.raises(InstanceError, match="this robot has no link"):
         _robot(case, (correction,))
 
 
@@ -228,7 +228,7 @@ def test_what_cannot_stand_on_the_body_is_refused() -> None:
     with pytest.raises(InstanceError, match="names no camera"):
         AddedCamera("Left/cell", D405, "head_link")
     twice = (AddedCamera("cell", D405, "head_link"), AddedCamera("cell", D405, "chest_link"))
-    with pytest.raises(InstanceError, match="unique"):
+    with pytest.raises(InstanceError, match="repeated or out of order"):
         RobotConfiguration.of(body.id, {}, (), twice)
     with pytest.raises(InstanceError, match="different embodiment"):
         RobotConfiguration.of(body.id, {}, (), twice[:1]).fitted(embodiments["so101"])
@@ -242,7 +242,7 @@ def test_a_camera_is_commissioned_with_the_robot_it_was_added_to() -> None:
     )
     assert placed.placements(SlotKind.CAMERA) == {"cell.color": "cam-1"}
     assert placed.cameras == (added,)
-    with pytest.raises(InstanceError, match="does not declare"):
+    with pytest.raises(InstanceError, match=r"no camera of this name: cell\.color"):
         installed_configuration(case.body, {"cell.color": "cam-1"}, components={})
 
 
@@ -301,7 +301,7 @@ def test_a_robot_with_no_added_camera_keeps_its_bytes_and_its_id() -> None:
         assert nominal_instance(body).fitted(body) is body
         assert resolve(body, nominal_instance(body), ()).body(body) is body
     # One robot has one document: an empty list is not another way to add nothing.
-    with pytest.raises(InstanceError, match="lists none"):
+    with pytest.raises(InstanceError, match="names none"):
         RobotConfiguration.from_dict({**configuration.to_dict(), "cameras": []})
 
 
@@ -318,5 +318,8 @@ def test_the_station_and_the_registry_agree_on_a_configuration_s_id() -> None:
     assert configuration.id == "017597d719a2ae350acd0b166dd5a1718aaebdb0c7ec9531dbd1f8444fdff359"
     assert RobotConfiguration.from_dict(configuration.to_dict()).id == configuration.id
     unknown = {**configuration.cameras[0].to_dict(), "module": "gone"}
-    with pytest.raises(InstanceError, match="no registered module"):
+    with pytest.raises(InstanceError, match="unknown model: gone"):
         RobotConfiguration.from_dict({**configuration.to_dict(), "cameras": [unknown]})
+    flat = {**configuration.cameras[0].to_dict(), "xyz": "here"}
+    with pytest.raises(InstanceError, match=r"^an added camera's details are incomplete$"):
+        RobotConfiguration.from_dict({**configuration.to_dict(), "cameras": [flat]})

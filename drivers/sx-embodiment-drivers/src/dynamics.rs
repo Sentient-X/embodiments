@@ -680,7 +680,7 @@ impl DynamicsCalibration {
 /// certified on the description alone needs to be the only file. Before 2026-11-15 the arm's
 /// file could be assigned without its trimmed companion and run on the description's gripper
 /// (the second refute of the reference-model merge). `sx_embodiments.calibration.
-/// certified_together` refuses the same sets at Fleet.
+/// uncertified_together` refuses the same sets at Fleet.
 ///
 /// # Errors
 ///

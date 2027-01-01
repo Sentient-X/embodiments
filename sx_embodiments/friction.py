@@ -87,7 +87,7 @@ def register_friction(kind: str, reader: FrictionReader) -> None:
 
 def _named(kind: str) -> None:
     if not kind.strip() or kind != kind.strip():
-        raise FrictionError("a friction model names its kind")
+        raise FrictionError("its friction does not say what kind it is")
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,7 +123,7 @@ def _copy(parameters: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
     try:
         return cast("dict[str, JsonValue]", json.loads(canonical_json(dict(parameters))))
     except (TypeError, ValueError) as error:
-        raise FrictionError(f"friction parameters are a finite JSON object: {error}") from error
+        raise FrictionError("its friction holds a value that cannot be recorded") from error
 
 
 #: rad/s: the speed at which dry friction's smooth sign reaches tanh(1) of it, where a friction
@@ -144,9 +144,9 @@ class ShaftFriction:
 
     def __post_init__(self) -> None:
         if not (math.isfinite(self.stiction_velocity) and self.stiction_velocity > 0.0):
-            raise FrictionError("the stiction velocity is a positive speed")
+            raise FrictionError("its sliding speed is not above zero")
         if not (math.isfinite(self.velocity_deadband) and self.velocity_deadband >= 0.0):
-            raise FrictionError("a velocity deadband is finite and >= 0")
+            raise FrictionError("its speed deadband is below zero or not a usable number")
 
     def torque(self, state: FrictionState) -> float:
         """What the drive adds against friction in ``state``: the drag, and the dry budget with
@@ -232,9 +232,9 @@ class BamFriction:
 
     def __post_init__(self) -> None:
         if not all(math.isfinite(value) and value >= 0.0 for value in self.terms.values()):
-            raise FrictionError("friction terms are finite and >= 0")
+            raise FrictionError("a friction value is below zero or not a usable number")
         if self.fades and not (self.stribeck_velocity > 0.0 and self.stribeck_exponent > 0.0):
-            raise FrictionError("Stribeck terms need a positive velocity and a positive exponent")
+            raise FrictionError("its Stribeck friction has no speed or exponent above zero")
 
     @property
     def fades(self) -> bool:
@@ -247,6 +247,15 @@ class BamFriction:
                 self.load_motor_quadratic,
                 self.load_external_quadratic,
             )
+        )
+
+    @property
+    def resists(self) -> bool:
+        """Whether any term adds torque in some state; the Stribeck curve's shape alone does not."""
+        return any(
+            value
+            for name, value in self.terms.items()
+            if name not in ("stribeck_velocity", "stribeck_exponent")
         )
 
     @property
@@ -273,16 +282,17 @@ class BamFriction:
 
     @classmethod
     def read(cls, parameters: Mapping[str, JsonValue]) -> BamFriction:
-        unknown = sorted(set(parameters) - set(BAM_TERMS))
-        missing = sorted({"coulomb", "viscous"} - set(parameters))
-        if unknown or missing:
+        if missing := sorted({"coulomb", "viscous"} - set(parameters)):
+            raise FrictionError(f"its friction does not give its {' or '.join(missing)} value")
+        if unknown := sorted(set(parameters) - set(BAM_TERMS)):
             raise FrictionError(
-                f"bam friction parameters disagree: missing {missing}, unexpected {unknown}"
+                f"its friction has values this version does not read: {', '.join(unknown)}"
             )
         terms: dict[str, float] = {}
         for name, value in parameters.items():
             if isinstance(value, bool) or not isinstance(value, int | float):
-                raise FrictionError(f"bam friction {name} is a number")
+                said = name.replace("_", " ")
+                raise FrictionError(f"its friction does not give its {said} as a number")
             terms[name] = float(value)
         return cls(**terms)
 

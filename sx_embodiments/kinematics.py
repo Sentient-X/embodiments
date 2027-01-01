@@ -44,7 +44,8 @@ class JointType(StrEnum):
     PLANAR = "planar"
 
 
-_ONE_DOF: Final = frozenset({JointType.REVOLUTE, JointType.CONTINUOUS, JointType.PRISMATIC})
+#: The joints one number places.
+ONE_DOF: Final = frozenset({JointType.REVOLUTE, JointType.CONTINUOUS, JointType.PRISMATIC})
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +156,47 @@ def _triple(element: ET.Element | None, key: str, default: str) -> tuple[float, 
     return (values[0], values[1], values[2])
 
 
+def link_inertials(urdf: bytes) -> dict[str, tuple[float, ...]]:
+    """Each link's ``<inertial>`` in description order, as the ten numbers of a
+    :class:`~sx_embodiments.calibration.LinkInertia` on the link's own frame: mass, first
+    moment, then the tensor about the link's origin; zeros where the description has none."""
+    root = ET.fromstring(urdf)  # nosec B314 - registry-owned description bytes
+    return {
+        name: _inertial(link.find("inertial"))
+        for link in root.findall("link")
+        if (name := link.get("name")) is not None
+    }
+
+
+def _inertial(element: ET.Element | None) -> tuple[float, ...]:
+    """A URDF ``<inertial>`` as the ten parameters about the link origin, on its axes
+    (``sx_embodiment_drivers::LinkInertia::from_centre``)."""
+    if element is None:
+        return (0.0,) * 10
+    origin, mass_element, tensor = (element.find(tag) for tag in ("origin", "mass", "inertia"))
+    centre = _triple(origin, "xyz", "0 0 0")
+    frame = from_xyz_rpy(centre, _triple(origin, "rpy", "0 0 0"))
+    turn = (frame[0:3], frame[4:7], frame[8:11])
+    mass = 0.0 if mass_element is None else float(mass_element.get("value", "0"))
+    xx, xy, xz, yy, yz, zz = (
+        0.0 if tensor is None else float(tensor.get(key, "0"))
+        for key in ("ixx", "ixy", "ixz", "iyy", "iyz", "izz")
+    )
+    local = ((xx, xy, xz), (xy, yy, yz), (xz, yz, zz))
+    squared = sum(value * value for value in centre)
+
+    def about_origin(i: int, j: int) -> float:
+        # R I R^T, then the parallel-axis shift to the link origin.
+        turned = sum(turn[i][k] * local[k][m] * turn[j][m] for k in range(3) for m in range(3))
+        return turned + mass * ((squared if i == j else 0.0) - centre[i] * centre[j])
+
+    return (
+        mass,
+        *(mass * value for value in centre),
+        *(about_origin(i, j) for i, j in ((0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2))),
+    )
+
+
 def _rpy(transform: Transform) -> tuple[float, float, float]:
     """The fixed-axis roll, pitch, yaw :func:`from_xyz_rpy` turns back into this rotation."""
     pitch = math.asin(max(-1.0, min(1.0, -transform[8])))
@@ -226,7 +268,7 @@ class Kinematics:
             origin = element.find("origin")
             axis = _triple(element.find("axis"), "xyz", "1 0 0")
             norm = math.sqrt(sum(value * value for value in axis))
-            if kind in _ONE_DOF and norm < 1e-12:
+            if kind in ONE_DOF and norm < 1e-12:
                 raise KinematicsError(f"joint {name!r} moves about a zero axis")
             mimic_element = element.find("mimic")
             mimic = None
@@ -323,7 +365,7 @@ class Kinematics:
         return {
             joint.name: self._position(joint, positions)
             for joint in self.joints.values()
-            if joint.type in _ONE_DOF
+            if joint.type in ONE_DOF
         }
 
     def _parent_joint(self, link: str) -> Joint | None:
