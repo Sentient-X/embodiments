@@ -449,6 +449,10 @@ its unit, joints and measured edges, and whose inertials each link has.
   `ratio = sign * direction * reduction`, the shaft turns at `ratio * velocity`, its torque reaches
   the joint times `ratio`, and its inertia times `ratio²`. The law is evaluated at the shaft, so
   this holds for a friction of any kind. A joint with no documented drive map takes neither.
+- *Speed* is a fact of the design: `joint_speeds.joint_speeds(body)` gives each joint's, from its
+  motors' rating first, then the description's `<limit velocity>`, else unknown. URDF requires a
+  velocity, so some descriptions write one nobody knows. `joint_speeds.STAND_INS` names those
+  numbers, and none is taken for a limit.
 - *A replaced actuator* sets aside the joint's fitted friction and rotor inertia
   (`Standing.ACTUATOR_REPLACED`). The fit's link inertials stay: a replacement of the same product
   weighs what it replaced, and another product is another design.

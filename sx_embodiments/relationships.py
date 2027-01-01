@@ -32,6 +32,9 @@ term, or whose rotor inertia is zero, states nothing of it
 link inertials stay in force: they describe the structure the joint carries, and a replacement
 of the same product weighs what it replaced. A motor of another product is another design.
 
+**How fast a joint turns** is a fact of the design, so :mod:`sx_embodiments.joint_speeds` answers
+it, by the same ranking, for a body of which no robot is known.
+
 **What may be acted on.** An estimate is good enough to simulate and to show. A controller
 feeds friction forward only from :attr:`Resolution.actionable`: a number measured on the very
 motor that is installed (:attr:`Identity.CONFIRMED`). Too little friction leaves a joint
@@ -68,12 +71,12 @@ from .parts import CameraSpec
 
 
 class Source(StrEnum):
-    """Whose number a torque rests on."""
+    """Whose number a torque or a speed rests on."""
 
     ROBOT_FIT = "robot_fit"  # a fit made in place on this robot
     ACTUATOR_UNIT = "actuator_unit"  # the installed motor's own bench calibration
     ACTUATOR_MODEL = "actuator_model"  # what is known of that motor's product
-    DESCRIPTION = "description"  # the design's estimated inertials
+    DESCRIPTION = "description"  # the design's estimated inertials and stated limits
 
 
 class Standing(StrEnum):
@@ -119,7 +122,7 @@ class Considered[T]:
     unit: UnitSerial | None = None
     #: ``None`` for a source that is not a measurement of one actuator, or is absent.
     identity: Identity | None = None
-    #: Where a product's facts are from.
+    #: Where a product's facts are from, or why the description's number is not one.
     reference: str | None = None
 
 
