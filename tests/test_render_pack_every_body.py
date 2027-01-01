@@ -75,6 +75,19 @@ def test_only_the_viewers_pack_carries_body_facts(name: str) -> None:
     assert {**served.files, "pack.json": b""} == {**built.files, "pack.json": b""}
 
 
+def test_the_viewers_pack_carries_each_jaws_design_aperture() -> None:
+    from sx_embodiments.render_pack import body_facts, for_viewer
+    from sx_embodiments.yubi import jaw_gap_m
+
+    apertures = json.loads(for_viewer(BODIES["yubi"]["yubi"]).document)["body"]["apertures"]
+    assert set(apertures) == {"left_jaw", "right_jaw"}
+    for knots in apertures.values():
+        assert [gap for _, gap in knots] == [jaw_gap_m(angle) for angle, _ in knots]
+        assert (knots[0], knots[-1]) == ([0.0, 0.0], [0.785398, 0.100083349])
+    # A gripper whose opening is linear in its drive has no curve to state.
+    assert body_facts(BODIES["so101"]["so101"])["apertures"] == {}
+
+
 def test_a_body_whose_facts_cannot_be_derived_still_draws(monkeypatch: pytest.MonkeyPatch) -> None:
     from sx_embodiments import render_pack
     from sx_embodiments.urr import RoleError

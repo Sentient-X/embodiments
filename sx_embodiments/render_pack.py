@@ -74,7 +74,9 @@ from .errors import EmbodimentError
 from .frames import body_frames, sides
 from .kinematics import JointType, Kinematics, Transform, from_xyz_rpy
 from .known import tool_points_checked_of, viewing_of
+from .layout import CoordinateUnit
 from .materialize import materialize
+from .parts import GripperSpec
 from .tool_frames import Jaws, ToolFrame, tool_frames, tool_grips
 from .tool_points import tool_chain
 from .urr import roles
@@ -1107,8 +1109,11 @@ def for_viewer(body: Embodiment) -> RenderPack:
 
 def body_facts(body: Embodiment) -> dict[str, JsonValue]:
     """What a person reads about a body beside its drawing: its ``anatomy``
-    (:mod:`sx_embodiments.anatomy`), the ``roles`` its frames fill (:mod:`sx_embodiments.urr`)
-    and ``units``, the unit (``rad`` or ``m``) of each joint in the anatomy's ready pose."""
+    (:mod:`sx_embodiments.anatomy`), the ``roles`` its frames fill (:mod:`sx_embodiments.urr`),
+    ``units``, the unit (``rad`` or ``m``) of each joint in the anatomy's ready pose, and
+    ``apertures``, the gap in metres each jaw with a curve opens to at its drive angle in
+    radians. That curve is the design's: what one unit measures (:mod:`sx_embodiments.jaw_unit`)
+    is never in it."""
     found = anatomy(body)
     joints = Kinematics.of(body.urdf_bytes).joints
     return {
@@ -1117,6 +1122,13 @@ def body_facts(body: Embodiment) -> dict[str, JsonValue]:
         "units": {
             joint: "m" if joints[joint].type is JointType.PRISMATIC else "rad"
             for joint in found.ready
+        },
+        "apertures": {
+            str(component.component_id): [[knot.x, knot.y] for knot in part.gap_curve.knots]
+            for component in body.components
+            if isinstance(part := component.part, GripperSpec)
+            and part.gap_curve is not None
+            and [axis.unit for axis in part.layout.axes] == [CoordinateUnit.RADIAN]
         },
     }
 
