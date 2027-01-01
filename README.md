@@ -425,7 +425,8 @@ Without an instance it answers from the description's estimated inertials and sa
 whole, only by its motors, or both. A joint's friction, and its rotor inertia, are each the first
 of these that states one:
 
-1. the fit made in place on this robot, unless another actuator has driven the joint since;
+1. the fit made in place on this robot, unless it was made against another description of the body
+   or another actuator has driven the joint since;
 2. the installed motor's own `ActuatorUnitCalibration`;
 3. what is known of its product, `ActuatorFacts`;
 4. nothing: unknown, never zero.
@@ -465,8 +466,13 @@ its unit, joints and measured edges, and whose inertials each link has.
 - *A friction of an unknown kind* keeps its rank and is refused when evaluated. It is not passed
   over for a lesser source.
 
-A station does not apply this rule: it feeds forward the fits it is assigned, and its parser has no
-`actuator` field, so `check_dynamics_set` refuses to assign a fit that carries one.
+A station does not rank sources: it feeds forward the fits it is assigned, whichever motor is
+installed, and its parser has no `actuator` field, so `check_dynamics_set` refuses to assign a fit
+that carries one. It does refuse a fit made against another description, and then feeds none
+forward. `redescription.still_describes` is that rule: the fit names the body's description, or a
+kept earlier one (`_by_digest/`) that differs in nothing the fit depends on. `resolve` and
+`with_dynamics` take only the exact description; a fit that does not hold can be carried to be
+shown (`ResolvedDynamics.holds`), as `Standing.ANOTHER_DESCRIPTION`.
 
 `resolve(...).body(body)` is the built robot as one body, for whatever reads a body
 (`anatomy`, `Kinematics`): its added cameras are on it, measured edges stand in its description,

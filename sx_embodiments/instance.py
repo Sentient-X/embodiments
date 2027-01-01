@@ -272,6 +272,9 @@ class RobotConfiguration:
             )
             if not added:
                 raise InstanceError("a robot with no added camera lists none")
+        embodiment = document["embodiment"]
+        if not isinstance(embodiment, str):
+            raise InstanceError("a robot instance names its embodiment")
         units = document["units"]
         selected = document["calibrations"]
         if not isinstance(units, list) or not isinstance(selected, list):
@@ -294,7 +297,7 @@ class RobotConfiguration:
         if not all(isinstance(item, str) for item in cast("list[object]", selected)):
             raise InstanceError("selected calibrations are ids")
         return cls(
-            EmbodimentId(cast("str", document["embodiment"])),
+            EmbodimentId(embodiment),
             tuple(placed),
             tuple(
                 CalibrationId(Sha256Digest(cast("str", item)))
@@ -523,6 +526,11 @@ class ResolvedFrame:
 class ResolvedDynamics:
     measured: CalibrationId
     calibration: DynamicsCalibration
+    #: Whether it holds for the body as it is described now
+    #: (:func:`sx_embodiments.redescription.still_describes`). :func:`resolve` and
+    #: :meth:`ResolvedInstance.with_dynamics` take no other; one that does not is carried only to
+    #: be shown, and nothing computes with it.
+    holds: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -1026,6 +1034,14 @@ def require_dynamics(
     and moving joints, and fitted only units placed in this instance."""
     if calibration.description_sha256 != embodiment.urdf.sha256:
         raise InstanceError("the dynamics calibration was identified against another description")
+    require_identified(embodiment, calibration)
+    for unit in calibration.units:
+        if unit not in placed:
+            raise InstanceError(f"unit {unit} is not placed in this instance")
+
+
+def require_identified(embodiment: Embodiment, calibration: DynamicsCalibration) -> None:
+    """The calibration names only links and moving joints of this body's description."""
     links = description_links(embodiment.urdf_bytes)
     absent = [item.link for item in calibration.links if item.link not in links]
     if absent:
@@ -1040,9 +1056,6 @@ def require_dynamics(
     unknown = [item.joint for item in calibration.joints if item.joint not in moving]
     if unknown:
         raise InstanceError(f"the dynamics calibration names joints that do not move: {unknown}")
-    for unit in calibration.units:
-        if unit not in placed:
-            raise InstanceError(f"unit {unit} is not placed in this instance")
 
 
 def description_links(urdf: bytes) -> frozenset[str]:
