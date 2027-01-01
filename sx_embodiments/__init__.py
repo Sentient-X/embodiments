@@ -14,7 +14,7 @@ from .assemble import (
 )
 from .assets import resolve_asset
 from .compose import BaseMount, Direction, MountKind, OperatorMount, OperatorSite, SupportEdge
-from .composition import PlacedEmbodiment, compose_embodiments, hand_tools, refit
+from .composition import PlacedEmbodiment, Waypoint, compose_embodiments, hand_tools, refit
 from .embodiment import Embodiment, EmbodimentMigration, migrate
 from .errors import (
     AssemblyError,
@@ -123,6 +123,7 @@ __all__ = [
     "UnknownEmbodimentError",
     "Unobserved",
     "VendorReadout",
+    "Waypoint",
     "adapter_plate",
     "admit_module",
     "admit_part",

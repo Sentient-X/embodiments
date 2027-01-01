@@ -61,6 +61,26 @@ Real-time shape:
 - A tick runs at most `max_iterations` (40) and stops at `Settings::deadline` (4 ms) with
   `Solve::Held`.
 
+## A whole motion at once
+
+`Ik` answers one tick for a robot that is moving. Two modules answer for a recorded motion,
+from any body's URDF, with no render pack and no robot running:
+
+- **`whole`** (`Kinematics`): every link's pose at given joint states, and the joint states
+  that best meet a set of asks over a whole motion.
+- **`follow`** (`Kinematics::stand`, `Kinematics::follow`): where the body has to stand for its
+  tools to follow a motion, and the joints that follow it from there. A `Motion` names the
+  tools, the poses each is asked at each moment, the joints that may move and how fast each
+  one may turn. The answer is one path: a moment counts as reached only when the joints can
+  arrive there in time from the moments already counted. A joint whose speed is `None` is not
+  held to one.
+
+Tools that share no moving joint are followed apart, each by its own arm, from one stand.
+Two robots in one cell are one composed description, so they stand together the same way.
+
+`follow` plans; it does not check collisions and it drives nothing. A path for a real robot
+still goes through `Ik`.
+
 How fluid and how quick it is, before and after a change (`tests/fluid.rs`): every registry
 body with a tool frame (`tests/fixtures/registry.json`, rendered by
 `tools/render_ik_registry.py`) follows a scripted tremor, and `table_station`,
