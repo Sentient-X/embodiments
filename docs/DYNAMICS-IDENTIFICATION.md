@@ -144,7 +144,7 @@ python tools/identify_dynamics.py fit --holds holds.csv --excitation left.csv --
 
 **To land it:**
 1. Merge the friction terms from `friction.json` into `dynamics.json`, one joint each; the sweep fit wins for friction, where the sweep showed any.
-2. Check it in Python: `resolve(...).with_dynamics(body, (calibration,), buses)` has it in `dynamics`, or in `set_aside` with the reason: a description that differs in something the fit depends on, a bus the robot is not commissioned with, or a newer fit of the same joint. `BodyDynamics.of(body, resolved)` gives its gravity and friction torque.
+2. Check it in Python: `resolve(...).with_dynamics(body, (calibration,), buses, identified=True)` has it in `dynamics`, or in `set_aside` with the reason: a description that differs in something the fit depends on, a bus the robot is not commissioned with, or a newer fit of the same joint. `BodyDynamics.of(body, resolved)` gives its gravity and friction torque.
 3. On the station:
    - `Dynamics::of(urdf, UPRIGHT)?.calibrated(&DynamicsCalibration::parse(doc)?)?`
    - then `DamiaoChain::set_feedforward_limits` with each axis' torque bound.

@@ -27,7 +27,7 @@ import json
 import math
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final, Literal, NewType, cast
 
@@ -60,6 +60,8 @@ UNCALIBRATED_ZERO: Final = 0.0
 #: fit above it feeds forward a gravity the robot was never measured to have. The station's
 #: ``DynamicsCalibration::parse`` holds the same bound.
 REFERENCE_RESIDUAL_BOUND_NM: Final = 1e-3
+#: How far ahead of this computer's clock the one that dated a measurement may run.
+CLOCK_DIFFERENCE: Final = timedelta(minutes=5)
 
 UnitSerial = NewType("UnitSerial", str)
 """The identity a physical unit reports or carries: a serial, a flash UID, a bus serial."""
@@ -110,6 +112,9 @@ class EvidenceKind(StrEnum):
     #: sha256 of the dynamics fit a reference model was certified beside: the robot's existing
     #: fit, which ships trimmed and names the same digest as its ``sealed_document``
     CERTIFIED_BESIDE = "certified_beside"
+    #: who confirmed that the part measured is the one fitted now, and when: why a measurement
+    #: made at another address holds at this one
+    CONFIRMED_SAME_PART = "confirmed_same_part"
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +151,14 @@ class Measurement:
             raise CalibrationError("its measurement time has no time zone")
         if len(set(self.evidence)) != len(self.evidence):
             raise CalibrationError("it lists one of its sources twice")
+
+    def refusal(self) -> str | None:
+        """Why a measurement with this record does not hold, whatever it measured: it is dated
+        later than now, beyond what two clocks differ by, so the date that says it is the newest
+        is wrong."""
+        if self.measured_at is None or self.measured_at <= datetime.now(UTC) + CLOCK_DIFFERENCE:
+            return None
+        return f"it is dated in the future ({self.measured_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC)"
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {

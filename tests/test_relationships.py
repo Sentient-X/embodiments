@@ -603,7 +603,7 @@ def test_what_a_station_s_driver_cannot_read_is_said_and_still_holds_here() -> N
     ):
         refused = driver_refusal(fit)
         assert refused is not None and why in refused
-        assert dynamics_refusal(body, fit, ()) is None
+        assert dynamics_refusal(body, fit, (), identified=False) is None
 
 
 @pytest.mark.parametrize(
@@ -615,14 +615,15 @@ def test_a_fit_of_a_mimic_joint_is_not_used(name: str) -> None:
     joints = Kinematics.of(body.urdf_bytes).joints.values()
     mimic = next(joint for joint in joints if joint.mimic is not None)
     assert mimic.mimic is not None
-    refused = dynamics_refusal(body, _fit(body, mimic.name, None), ())
+    refused = _unused(body, _fit(body, mimic.name, None))
     assert refused is not None
     assert f"do not move on their own on this robot: {mimic.name}" in refused
-    assert dynamics_refusal(body, _fit(body, mimic.mimic.leader, None), ()) is None
+    assert _unused(body, _fit(body, mimic.mimic.leader, None)) is None
 
 
 def _unused(body: Embodiment, fit: DynamicsCalibration) -> str | None:
-    return dynamics_set_aside(body, {calibration_id(fit): fit}, ()).get(calibration_id(fit))
+    key = calibration_id(fit)
+    return dynamics_set_aside(body, {key: fit}, (), identified=False).get(key)
 
 
 def test_a_fit_of_a_link_and_a_joint_of_one_name_is_not_used() -> None:

@@ -108,7 +108,7 @@ def _body() -> Embodiment:
 
 def _robot(body: Embodiment, *fits: DynamicsCalibration) -> ResolvedInstance:
     return resolve(body, nominal_instance(body), ()).with_dynamics(
-        body, fits, {unit for fit in fits for unit in fit.units}
+        body, fits, {unit for fit in fits for unit in fit.units}, identified=False
     )
 
 
@@ -232,7 +232,8 @@ def test_a_robot_carries_several_fits_on_disjoint_joints() -> None:
     assert [item.calibration for item in tied.dynamics] == [right]
     assert len(tied.set_aside) == 2
     assert all("measures left_elbow_pitch_joint" in item.reason for item in tied.set_aside)
-    elsewhere = resolve(body, nominal_instance(body), ()).with_dynamics(body, (left,), ())
+    design = resolve(body, nominal_instance(body), ())
+    elsewhere = design.with_dynamics(body, (left,), (), identified=False)
     assert elsewhere.dynamics == ()
     assert [item.reason for item in elsewhere.set_aside] == ["part bus:1 is not on this robot"]
 
@@ -263,8 +264,36 @@ def test_the_newest_fit_that_holds_is_used_whole() -> None:
     assert reasons[calibration_id(old)].endswith("and the newer is used")
     assert "another description" in reasons[calibration_id(gone)]
     # A fit added later is judged with the rest, whatever order they came in.
-    later = _robot(body, new).with_dynamics(body, (gone, old), ())
+    later = _robot(body, new).with_dynamics(body, (gone, old), (), identified=False)
     assert (later.dynamics, later.set_aside) == (robot.dynamics, robot.set_aside)
+
+
+def test_an_identified_robot_uses_its_own_fit_and_none_that_names_no_robot() -> None:
+    """A fit that says nothing of where it was made may be any robot's: however new it is, it
+    does not take the place of this robot's own."""
+    body = _body()
+    bus = UnitSerial("bridge:1")
+
+    def fit(day: int, coulomb: float, *units: UnitSerial) -> DynamicsCalibration:
+        entry = JointFriction("left_elbow_pitch_joint", BamFriction(coulomb, 0.0).model)
+        measured = replace(UNMEASURED, measured_at=datetime(2026, 12, day, tzinfo=UTC))
+        description = Sha256Digest(body.urdf.sha256)
+        return DynamicsCalibration(description, 0.02, (), (entry,), units, measured)
+
+    own, unbound = fit(1, 0.4, bus), fit(2, 9.0)
+    design = resolve(body, nominal_instance(body), ())
+
+    alone = design.with_dynamics(body, (unbound,), (bus,), identified=True)
+    assert alone.dynamics == ()
+    assert [item.reason for item in alone.set_aside] == [
+        "it does not say which robot it was made on"
+    ]
+    both = design.with_dynamics(body, (own, unbound), (bus,), identified=True)
+    assert [item.calibration for item in both.dynamics] == [own]
+    assert [item.calibration for item in both.set_aside] == [unbound]
+    # Where nobody recorded which robot this is, there is no robot to be another's.
+    unnamed = design.with_dynamics(body, (unbound,), (bus,), identified=False)
+    assert [item.calibration for item in unnamed.dynamics] == [unbound]
 
 
 def test_a_reference_fit_and_the_fit_it_was_certified_beside_are_used_or_set_aside_as_one() -> None:

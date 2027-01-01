@@ -240,7 +240,7 @@ def test_a_fit_holds_against_a_kept_description_that_differs_in_nothing_it_depen
         fit = DynamicsCalibration(Sha256Digest(description), 0.02, (), (entry,), (), measured)
         found = still_describes(body, fit)
         # A robot uses exactly the fits that hold.
-        robot = design.with_dynamics(body, (fit,), ())
+        robot = design.with_dynamics(body, (fit,), (), identified=False)
         assert (len(robot.dynamics), len(robot.set_aside)) == ((1, 0) if found else (0, 1))
         return found
 

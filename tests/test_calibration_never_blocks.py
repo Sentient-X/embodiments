@@ -223,6 +223,38 @@ def test_every_question_asked_of_a_robot_is_answered(name: str, seed: int) -> No
     assert {item.reason for item in again.set_aside} <= {"the robot's record does not use it"}
 
 
+def test_a_measurement_dated_in_the_future_gives_way_to_the_newest_that_is_not() -> None:
+    """Its date is what would make it the newest, and its date is wrong."""
+    body = BODIES["so101"]
+    place = next(slot for slot in slots(body) if slot.kind is SlotKind.ACTUATOR)
+    motor = UnitSerial("motor-1")
+    joint = body.joint_names[0]
+
+    def at(year: int) -> Measurement:
+        return Measurement(CalibrationMethod.HOMING, datetime(year, 12, 1, tzinfo=UTC))
+
+    def fit(year: int) -> DynamicsCalibration:
+        entry = JointFriction(joint, BamFriction(year / 1e4, 0.0).model, 0.01)
+        return DynamicsCalibration(Sha256Digest(body.urdf.sha256), 0.02, (), (entry,), (), at(year))
+
+    def used(*calibrations: Calibration) -> tuple[list[str], list[str]]:
+        configuration = RobotConfiguration.of(body.id, {place: motor}, calibrations)
+        robot = resolve(body, configuration, calibrations)
+        assert all("dated in the future" in item.reason for item in robot.set_aside)
+        return _used(robot), [str(item.measured) for item in robot.set_aside]
+
+    zeros = [JointUnitCalibration(motor, 0.1, 1, None, at(year)) for year in (2025, 2099)]
+    fits = [fit(2025), fit(2099)]
+    for real, ahead in (zeros, fits):
+        assert used(real, ahead) == ([calibration_id(real)], [calibration_id(ahead)])
+        assert used(ahead) == ([], [calibration_id(ahead)])  # alone, it is no better
+
+    # Two clocks are never exactly alike.
+    soon = Measurement(CalibrationMethod.HOMING, datetime.now(UTC) + timedelta(seconds=30))
+    just_now = JointUnitCalibration(motor, 0.1, 1, None, soon)
+    assert used(just_now) == ([calibration_id(just_now)], [])
+
+
 def test_a_slot_of_another_body_is_still_refused() -> None:
     """A record of parts that names another body's place is a wrong record, not a calibration."""
     body = BODIES["so101"]

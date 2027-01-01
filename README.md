@@ -483,8 +483,9 @@ one is a `SetAside` on `set_aside`, with its reason in plain words:
 
 - *Alone first.* One that measured a part not on this robot, another description, a camera raster
   the body does not record, a travel outside the joint's own, an edge across a moving joint or a
-  friction nothing here computes is set aside by itself. So is one the record names and nobody
-  supplied (`calibration` is `None`).
+  friction nothing here computes is set aside by itself. So is one dated in the future, and one the
+  record names and nobody supplied (`calibration` is `None`). A fit that names no bus it was made
+  on may be another robot's: it is set aside on an `identified` one, which the caller says.
 - *Then together.* Of two that cannot both hold (one slot, one edge, one joint's friction, rigid
   edges that fit no single tree) the one measured last is used, and a dated one before an undated
   one. Of two with one date, or none, neither is used.

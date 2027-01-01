@@ -594,17 +594,20 @@ class ResolvedInstance:
         embodiment: Embodiment,
         calibrations: Iterable[DynamicsCalibration],
         buses: Collection[UnitSerial],
+        *,
+        identified: bool,
     ) -> ResolvedInstance:
         """The same robot with these fits as well, each made on one of its commissioned
         ``buses``. A fit is assigned to a robot beside its configuration, which names the
         measurements a driver's rendering depends on, so the configuration keeps its id. One
-        that is not used is in :attr:`set_aside` (:func:`dynamics_set_aside`)."""
+        that is not used is in :attr:`set_aside` (:func:`dynamics_set_aside`). ``identified``
+        is whether it is known which physical robot this is (:class:`RobotInstance`)."""
         if self.instance.embodiment != embodiment.id:
             raise InstanceError("the instance is of a different embodiment")
         fits = {item.measured: item.calibration for item in self.dynamics}
         fits.update((calibration_id(item), item) for item in calibrations)
         placed = {*buses, *(entry.unit for entry in self.instance.units)}
-        aside = dynamics_set_aside(embodiment, fits, placed)
+        aside = dynamics_set_aside(embodiment, fits, placed, identified=identified)
         known = {item.measured: item for item in self.set_aside if item.measured not in fits}
         known.update((key, SetAside(key, fits[key], reason)) for key, reason in aside.items())
         return replace(
@@ -796,6 +799,10 @@ def resolve(
     fits: dict[CalibrationId, DynamicsCalibration] = {}
     others: list[OtherCalibration] = []
     for identity, calibration in found.items():
+        refused = calibration.measurement.refusal()
+        if refused is not None and not isinstance(calibration, DynamicsCalibration):
+            aside[identity] = refused
+            continue  # a fit is judged below, with the one it holds beside
         match calibration:
             case CameraUnitCalibration() | JointUnitCalibration() | ActuatorUnitCalibration():
                 slot = _slot_measured(fitted, calibration, slot_of, designed)
@@ -874,7 +881,8 @@ def resolve(
         return None
 
     frames = sorted(_newest_that_hold([(key,) for key in edges], found, in_one_tree, aside))
-    aside.update(dynamics_set_aside(embodiment, fits, slot_of))
+    # A configuration names parts, not which physical robot they are in.
+    aside.update(dynamics_set_aside(embodiment, fits, slot_of, identified=False))
 
     cameras: list[ResolvedCamera] = []
     for camera in fitted.cameras:
@@ -1021,14 +1029,17 @@ def dynamics_set_aside(
     embodiment: Embodiment,
     fits: Mapping[CalibrationId, DynamicsCalibration],
     placed: Collection[UnitSerial],
+    *,
+    identified: bool,
 ) -> dict[CalibrationId, str]:
     """Each of one robot's fits that is not used, and why; the rest hold together.
+    ``identified`` is whether it is known which physical robot this is.
 
     A fit is one unit, and so are a reference model fit and the trimmed fit it was certified
     beside: their numbers were identified as one model, so a part of it is another model."""
     aside: dict[CalibrationId, str] = {}
     for identity, fit in fits.items():
-        if reason := dynamics_refusal(embodiment, fit, placed):
+        if reason := dynamics_refusal(embodiment, fit, placed, identified=identified):
             aside[identity] = reason
 
     def newest(identity: CalibrationId) -> tuple[bool, float]:
@@ -1284,13 +1295,21 @@ def dynamics_refusal(
     embodiment: Embodiment,
     calibration: DynamicsCalibration,
     placed: Collection[UnitSerial],
+    *,
+    identified: bool,
 ) -> str | None:
     """Why this fit, by itself, does not hold for the robot, ``None`` when it does: it describes
     the body as it is now (:func:`sx_embodiments.redescription.still_describes`), names only its
-    links and moving joints, was made on units placed in it, and its friction is of a kind this
-    process has a law for. Which of several hold together is :func:`dynamics_set_aside`."""
+    links and moving joints, was made on units placed in it, is not dated in the future, and its
+    friction is of a kind this process has a law for. A fit that names no unit may be another
+    robot's, so it does not hold for an ``identified`` one. Which of several hold together is
+    :func:`dynamics_set_aside`."""
     from .redescription import still_describes
 
+    if refused := calibration.measurement.refusal():
+        return refused
+    if identified and not calibration.units:
+        return "it does not say which robot it was made on"
     if not still_describes(embodiment, calibration):
         return ANOTHER_DESCRIPTION
     if refused := _identification_refusal(embodiment, calibration):
