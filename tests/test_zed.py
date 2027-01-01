@@ -150,12 +150,10 @@ def test_the_placed_zed_is_one_head_track_of_its_factory_eyes() -> None:
     assert all("so101_camera_tilt_joint" in cast("list[str]", view["moves_with"]) for view in views)
     # A VGA calibration does not describe the HD720 eyes the body declares.
     vga = zed_factory_calibration(FIXTURE.read_bytes(), "30371653", 672, 376, FRAMES)
-    with pytest.raises(CalibrationError):
-        resolve(
-            body,
-            RobotConfiguration.of(body.id, units, (vga.left, vga.right)),
-            (vga.left, vga.right),
-        )
+    lenses = (vga.left, vga.right)
+    resolved = resolve(body, RobotConfiguration.of(body.id, units, lenses), lenses)
+    assert all(camera.calibration is None for camera in resolved.cameras)
+    assert {item.calibration for item in resolved.set_aside} == set(lenses)
 
 
 def test_the_sources_left_optical_frame_is_an_upside_down_cameras_left_eye() -> None:

@@ -388,17 +388,17 @@ are read here; any other is carried whole as an `OtherCalibration`, on
 **Friction is any model.** A joint's friction is a `kind` and that kind's own parameters
 (`sx_embodiments.friction.FrictionModel`). `register_friction(kind, reader)` teaches a process a
 kind from any package. A model of a kind nobody registered is still read, written and
-identified like any other, and refused (`UnknownFrictionError`) when a torque is asked of it: it
-is never zero friction. `bam` is the kind shipped here, Rhoban's BAM models M1 to M6
-(`BamFriction`), and the only one a station's driver evaluates, so Fleet refuses to assign
-another and `sx_embodiment_drivers::DynamicsCalibration::parse` refuses to load it. That driver
-takes a Stribeck exponent of at least 1, and Fleet refuses to assign a fit below it.
+identified like any other. Evaluated, it has no answer (`UnknownFrictionError`) and is never zero
+friction, so a robot sets a calibration of that kind aside. `bam` is the kind shipped here,
+Rhoban's BAM models M1 to M6 (`BamFriction`), and the only one a station's driver evaluates, with
+a Stribeck exponent of at least 1. `driver_refusal(fit)` says why that driver
+(`sx_embodiment_drivers::DynamicsCalibration::parse`) cannot read a fit that holds.
 
 **A fit has one stored form**, so the same numbers have one id. BAM's terms are written flat beside each joint,
 which every station reads, when that says all of every joint. A fit with a quadratic term, a Stribeck exponent
-below 1, another kind or a joint's `actuator` names every joint's friction by `kind` and `parameters`. Of these Fleet
-assigns only the quadratic terms, and only to a station that has said it reads friction kinds. Both forms are read;
-one document never mixes them.
+below 1, another kind or a joint's `actuator` names every joint's friction by `kind` and `parameters`. Of these a
+station's driver reads only the quadratic terms, and only one that has said it reads friction kinds. Both forms are
+read; one document never mixes them.
 
 A BAM parameter file is read with `sx_embodiments.bam.BamParameters.read(document)` and written with
 `to_dict()`. Keys this package does not model are kept as given, so the round trip is whole, and a
@@ -419,15 +419,16 @@ held["left_elbow_pitch_joint"].inertials       # {Source.ROBOT_FIT}: this robot'
 ```
 
 Without an instance it answers from the description's estimated inertials and says so
-(`Source.DESCRIPTION`). A description that gives nothing a joint carries any mass is refused
-(`NoInertialsError`), and so is friction nobody stated (`NoFrictionError`).
+(`Source.DESCRIPTION`). A joint whose friction nobody stated has none in its torque, and its
+`friction` source is `None`. A description that gives nothing a joint carries any mass has no
+answer (`NoInertialsError`).
 
 **A joint and its actuator** (`sx_embodiments.relationships`). A robot may be known only as a
 whole, only by its motors, or both. A joint's friction, and its rotor inertia, are each the first
 of these that states one:
 
-1. the fit made in place on this robot, unless it was made against another description of the body
-   or another actuator has driven the joint since. A zero in it (every friction term, or the rotor
+1. the fit made in place on this robot, unless the robot set it aside or another actuator has
+   driven the joint since. A zero in it (every friction term, or the rotor
    inertia) states nothing: its recordings did not show the number;
 2. the installed motor's own `ActuatorUnitCalibration`;
 3. what is known of its product, `ActuatorFacts`;
@@ -438,7 +439,7 @@ relations = resolve(body, configuration, calibrations).relationships(body)
 joint = relations.joint("left_elbow_pitch_joint")
 joint.actuator.unit             # the motor in it, or None
 joint.friction.in_force         # the source used: its value, calibration, unit and identity
-joint.friction.considered       # all three sources, each with a `Standing`: why it is used or not
+joint.friction.considered       # every source, each with a `Standing`: why it is used or not
 joint.friction.actionable       # the one in force, if it was measured on the installed motor
 ```
 
@@ -469,16 +470,36 @@ its unit, joints and measured edges, and whose inertials each link has.
   friction. `feetech_sts3215`, which the SO-101 and the static upper body name, does not say which,
   so it has none until the installed motor's record names `feetech_sts3215_7_4v` or
   `feetech_sts3215_12v`.
-- *A friction of an unknown kind* keeps its rank and is refused when evaluated. It is not passed
-  over for a lesser source.
+- *A fit the robot set aside* stays in the list as `Standing.SET_ASIDE`, and its reason is on
+  `resolve(...).set_aside`.
+- *A product registered with a friction nothing computes* keeps its rank, and is refused when
+  evaluated: register the kind it names.
 
-A station does not rank sources: it feeds forward the fits it is assigned, whichever motor is
-installed, and its parser has no `actuator` field, so `check_dynamics_set` refuses to assign a fit
-that carries one. It does refuse a fit made against another description, and then feeds none
-forward. `redescription.still_describes` is that rule: the fit names the body's description, or a
-kept earlier one (`_by_digest/`) that differs in nothing the fit depends on. `resolve`,
-`with_dynamics` and `check_dynamics_set` hold to it too; a fit that does not hold can be carried to be
-shown (`ResolvedDynamics.holds`), as `Standing.ANOTHER_DESCRIPTION`.
+A station does not rank sources: it feeds forward the fits it is given, whichever motor is
+installed, and its parser has no `actuator` field. It loads no fit made against another
+description. `redescription.still_describes` is that rule: the fit names the body's description, or
+a kept earlier one (`_by_digest/`) that differs in nothing the fit depends on. `resolve` and
+`with_dynamics` set a fit aside by the same rule.
+
+**No calibration refuses a robot.** `resolve(body, configuration, calibrations)` uses, for each
+quantity, the newest calibration that holds, and the design's value where none does. Every other
+one is a `SetAside` on `set_aside`, with its reason in plain words:
+
+- *Alone first.* One that measured a part not on this robot, another description, a camera raster
+  the body does not record, a travel outside the joint's own, an edge across a moving joint or a
+  friction nothing here computes is set aside by itself. So is one dated in the future, and one the
+  record names and nobody supplied (`calibration` is `None`). A fit that names no bus it was made
+  on may be another robot's: it is set aside on an `identified` one, which the caller says.
+- *Then together.* Of two that cannot both hold (one slot, one edge, one joint's friction, rigid
+  edges that fit no single tree) the one measured last is used, and a dated one before an undated
+  one. Of two with one date, or none, neither is used.
+- *A fit is one unit*, and so is a reference model fit with the trimmed fit it was certified beside.
+
+`in_use` is the configuration with only the calibrations in use, which is what a driver runs. What
+`resolve` does refuse is a record of parts for another body, or for a place this body lacks. A
+document that cannot be read is refused by its parser (`calibration_from_dict`), so a caller
+sets that one aside alone. `dynamics_refusal` and `frame_refusal` answer for one calibration, and
+`dynamics_set_aside` for one robot's fits.
 
 `resolve(...).body(body)` is the built robot as one body, for whatever reads a body
 (`anatomy`, `Kinematics`): its added cameras are on it, measured edges stand in its description,
@@ -505,17 +526,18 @@ added camera's mass is in the gravity torque only once the arm is identified car
 configuration that adds no camera has no `cameras` field.
 
 `resolve(body, configuration, calibrations).kinematics(body)` is the built robot's tree: the
-description with every resolved rigid edge in place (an absolute measurement replaces the
+description with every rigid edge in use in place (an absolute measurement replaces the
 design transform, a description correction is composed on it), placed from the root outwards.
-A measurement across a moving joint is refused, and so are measurements that cannot all hold. Tool points, hand-eye and camera mounts of one unit are read from it like
-any design pose.
+An edge set aside stands as designed. Tool points, hand-eye and camera mounts of one unit are
+read from it like any design pose.
 
 A cell takes its members' instances: `compose_instances(cell, {"left": MemberInstance(
 configuration, calibrations)}, units=..., calibrations=..., cameras=...)` returns the cell's
 configuration and calibrations; a camera added to the member `left` as `over` is on the cell as
 `left_over`. Unit slots are filled under the member's name, a unit's own calibration is
 the same document, and a member's rigid or dynamics calibration is carried onto the cell's
-description with the member document's id as sealed evidence. `units` and `calibrations` add
+description with the member document's id as sealed evidence. One the member set aside keeps the
+description it names, so the cell sets it aside too. `units` and `calibrations` add
 what belongs to the cell itself: a member module's serial, and where a member was measured to
 stand. An instance of another body, a module, or a slot filled twice is refused.
 
@@ -626,13 +648,10 @@ Only the caller with verified unit provenance can associate it with an encoder.
 `measurement_sources` compares input observations across serials. `measured_values`
 compares model values independently of the serial and time. Neither is a certificate.
 
-`resolve(body, configuration, measurements)` checks the selected records,
-refusing a unit in a slot the body lacks, a calibration of a unit the instance does not place,
-two calibrations of one slot, a frame that is not a link of the description, or a correction
-of another description; every slot left unmeasured resolves to the design, labelled nominal.
-Neither object moves the embodiment's id. Calibrations recorded before these kinds keep their
-sealed bytes, and their readers parse them into the kinds with the sealed document as
-evidence; `tests/test_calibration.py` resolves every registered body through an instance.
+Every slot `resolve` leaves unmeasured is the design's, labelled nominal. Neither object moves
+the embodiment's id. Calibrations recorded before these kinds keep their sealed bytes, and their
+readers parse them into the kinds with the sealed document as evidence;
+`tests/test_calibration.py` resolves every registered body through an instance.
 
 The solvers that measure those kinds are `sx_embodiments.calibrate`, behind the `calibrate`
 extra (NumPy, SciPy, OpenCV); `sx_embodiments.dynamics` and the ego retargeter share its

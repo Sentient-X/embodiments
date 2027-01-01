@@ -20,6 +20,7 @@ from sx_contracts import Sha256Digest
 
 from ..calibration import (
     Calibration,
+    CalibrationId,
     CalibrationMethod,
     Evidence,
     EvidenceKind,
@@ -100,6 +101,8 @@ class MountMeasurement:
     calibration: RigidCalibration
     solve: MountSolve
     per_view_rms_px: tuple[float, ...]
+    #: The unit's intrinsics the views were read through; ``None`` for the nominal optics.
+    lens: CalibrationId | None
 
 
 def carrier_of(kinematics: Kinematics, frame: str) -> str:
@@ -128,11 +131,11 @@ def measure_mount(
 ) -> MountMeasurement:
     """Where the camera sits on its carrier link, from views of a target ``holder`` carries.
 
-    The lens is the unit's selected intrinsics when the instance selects one, else the body's
-    nominal optics. ``carrier`` defaults to the rigid body the camera frame rides; the result
-    is ``carrier → camera frame``, a correction of the description's own transform when
-    ``reference`` is ``DESCRIPTION``. A camera added to this robot is in no description, so its
-    mount is measured ``ABSOLUTE``.
+    The lens is the unit's intrinsics in use on this robot, else the body's nominal optics
+    (:attr:`MountMeasurement.lens` says which). ``carrier`` defaults to the rigid body the camera
+    frame rides; the result is ``carrier → camera frame``, a correction of the description's own
+    transform when ``reference`` is ``DESCRIPTION``. A camera added to this robot is in no
+    description, so its mount is measured ``ABSOLUTE``.
     """
     resolved = resolve(embodiment, instance, calibrations)
     fitted = instance.fitted(embodiment)
@@ -203,4 +206,9 @@ def measure_mount(
             ),
         ),
     )
-    return MountMeasurement(calibration, solve, tuple(float(value) for value in per_view))
+    return MountMeasurement(
+        calibration,
+        solve,
+        tuple(float(value) for value in per_view),
+        resolved.camera(camera).measured,
+    )

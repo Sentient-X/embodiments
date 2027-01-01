@@ -7,6 +7,7 @@ must give the truth back within its tolerance.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from datetime import UTC, datetime
 
@@ -35,14 +36,18 @@ from sx_embodiments.calibrate import (
     solve_mounts,
 )
 from sx_embodiments.calibrate.intrinsics import IntrinsicsLimits
+from sx_embodiments.calibrate.robot import MountMeasurement
 from sx_embodiments.calibrate.targets import Target
 from sx_embodiments.calibration import (
     Calibration,
     CalibrationMethod,
+    CameraUnitCalibration,
+    Measurement,
     RigidCalibration,
     RigidReference,
     UnitSerial,
     calibration_from_dict,
+    calibration_id,
     calibration_to_dict,
 )
 from sx_embodiments.instance import (
@@ -381,18 +386,23 @@ def test_a_camera_on_the_humanoid_s_head_is_measured_through_its_instance(name: 
         if detection is not None:
             views.append(JointView(positions, detection, _sha(len(views))))
 
-    def measure(reference: RigidReference) -> RigidCalibration:
+    def measured(
+        reference: RigidReference, lenses: tuple[CameraUnitCalibration, ...] = ()
+    ) -> MountMeasurement:
         return measure_mount(
             HUMANOID,
-            _instance(),
-            (),
+            _instance(*lenses),
+            lenses,
             name,
             holder="base_link",
             target=CHECKERBOARD,
             views=views,
             measured_at=AT,
             reference=reference,
-        ).calibration
+        )
+
+    def measure(reference: RigidReference) -> RigidCalibration:
+        return measured(reference).calibration
 
     if declared:
         calibration = measure(RigidReference.DESCRIPTION)
@@ -410,6 +420,22 @@ def test_a_camera_on_the_humanoid_s_head_is_measured_through_its_instance(name: 
     # The instance selects it, and resolving binds it to the body's own frames.
     resolved = resolve(HUMANOID, _instance(calibration), (calibration,))
     assert resolved.frames[0].calibration == calibration
+    # It says which lens it was read through. One the robot sets aside leaves the nominal optics.
+    optics = camera.camera.optics
+    own = CameraUnitCalibration(
+        UnitSerial("d435-0042"),
+        optics.width,
+        optics.height,
+        optics.image_from_camera,
+        optics.distortion_model,
+        optics.distortion_coefficients,
+        Measurement(CalibrationMethod.UNRECORDED, None),
+    )
+    unread = dataclasses.replace(own, width=2 * own.width, height=2 * own.height)
+    through = measured(RigidReference.ABSOLUTE, (own,))
+    nominal_lens = measured(RigidReference.ABSOLUTE, (unread,))
+    assert (through.lens, nominal_lens.lens) == (calibration_id(own), None)
+    assert nominal_lens.calibration == measure(RigidReference.ABSOLUTE)
 
 
 def test_the_humanoid_head_cameras_intrinsics_are_its_units() -> None:

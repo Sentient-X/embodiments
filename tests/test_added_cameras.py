@@ -205,8 +205,10 @@ def test_a_measured_camera_stands_where_it_was_measured_with_its_own_lens(name: 
     correction = replace(
         mount, reference=RigidReference.DESCRIPTION, description_sha256=case.body.urdf.sha256
     )
-    with pytest.raises(InstanceError, match="this robot has no link"):
-        _robot(case, (correction,))
+    _, robot = _robot(case, (correction,))
+    assert robot.frames == ()
+    [aside] = robot.set_aside
+    assert "this robot has no link" in aside.reason
 
 
 def test_what_cannot_stand_on_the_body_is_refused() -> None:

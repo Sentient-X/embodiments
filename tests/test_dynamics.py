@@ -33,7 +33,7 @@ from sx_embodiments.calibration import (  # noqa: E402
 )
 from sx_embodiments.embodiment import embodiment_from_definition  # noqa: E402
 from sx_embodiments.friction import BamFriction  # noqa: E402
-from sx_embodiments.instance import InstanceError, RobotConfiguration, resolve  # noqa: E402
+from sx_embodiments.instance import RobotConfiguration, resolve  # noqa: E402
 from sx_embodiments.known.static_upper_body import STATIC_UPPER_BODY_SPEC  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -185,11 +185,13 @@ def test_a_dynamics_calibration_is_selected_for_exactly_its_description() -> Non
     assert dynamics.calibration == record
     assert dynamics.measured == calibration_id(record)
     other = _record("0" * 64)
-    with pytest.raises(InstanceError):
-        resolve(body, RobotConfiguration.of(body.id, {}, (other,)), (other,))
     invented = _record(body.urdf.sha256, link="no_such_link")
-    with pytest.raises(InstanceError):
-        resolve(body, RobotConfiguration.of(body.id, {}, (invented,)), (invented,))
+    for refused, why in ((other, "another description"), (invented, "no_such_link")):
+        fits = (record, refused)
+        resolved = resolve(body, RobotConfiguration.of(body.id, {}, fits), fits)
+        assert [item.calibration for item in resolved.dynamics] == [record]
+        [aside] = resolved.set_aside
+        assert aside.calibration == refused and why in aside.reason
 
 
 def test_unphysical_inertia_is_refused() -> None:
