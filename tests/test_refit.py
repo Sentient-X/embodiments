@@ -20,10 +20,17 @@ from sx_embodiments import (
 from sx_embodiments.anatomy import Hand, anatomy
 from sx_embodiments.assembly import AtLink, Pose, Subtree
 from sx_embodiments.assets import PackagedAsset
-from sx_embodiments.compose import Component, ComponentRole, RootMount, body_component
+from sx_embodiments.compose import (
+    Component,
+    ComponentRole,
+    MountedOn,
+    RootMount,
+    body_component,
+)
 from sx_embodiments.composition import PlacedEmbodiment, compose_embodiments
 from sx_embodiments.embodiment import Embodiment
 from sx_embodiments.errors import CompositionError, InterfaceMismatchError, SocketError
+from sx_embodiments.frames import tools
 from sx_embodiments.identity import PartId
 from sx_embodiments.kinematics import JointType, Kinematics, Transform, compose
 from sx_embodiments.known import definitions, facing
@@ -385,6 +392,32 @@ def test_an_arm_that_gains_a_joint_has_the_same_hands(name: str) -> None:
         assert now.grasp is not None
         assert len(now.joints) == len(was.joints) + 1
         assert set(was.joints) < set(now.joints)
+
+
+def test_an_arm_mounted_up_another_leaves_that_ones_flange_bare() -> None:
+    """Only what sits on an arm's last link takes its flange: a second arm on the upper arm of
+    the first does not."""
+    pair = BODIES["aloha"]
+    left = tuple(c for c in pair.components if c.instance != "left_gripper")
+    bare = replace(pair, components=left)
+    flanges = {component.instance: frame for component, frame in tools(bare)}
+    assert set(flanges) == {"left_arm", "right_gripper"}
+
+    def moved(frame: str) -> Embodiment:
+        return replace(
+            bare,
+            components=tuple(
+                replace(c, mount=MountedOn(parent="left_arm", frame=frame))
+                if c.instance == "right_arm"
+                else c
+                for c in bare.components
+            ),
+        )
+
+    up = {component.instance: frame for component, frame in tools(moved("left/upper_arm_link"))}
+    assert up == flanges
+    at_flange = tools(moved(flanges["left_arm"]))
+    assert {component.instance for component, _ in at_flange} == {"right_gripper"}
 
 
 def test_a_refit_that_names_no_flange_is_refused() -> None:
