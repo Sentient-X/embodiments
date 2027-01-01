@@ -22,7 +22,10 @@ collision geometry:
    further from the fixed jaw's geometry), and closed at the other.
 3. Each side's **fingertip** is its vertex furthest from the mount with the jaws closed, and
    the link carrying it is that side's jaw. The **grasp point** is the gripper's declared
-   ``grasp_centre_m``, else the midpoint of the fingertips.
+   ``grasp_centre_m``, else the midpoint of the fingertips. Parallel jaws' fingertips must then
+   be a **mirrored pair**: equally far out along the approach, their midpoint on the plane
+   midway between the closed jaws' pads, each within :data:`_MIRRORED_M`. Two vertices that
+   are not are not both fingertips, and the jaws are left undescribed.
 4. The **closing line** is the jaws' relative velocity at the grasp point as the gripper opens
    from closed (a fixed jaw stands still): the finger joints' own motion, so a prismatic jaw
    closes along its axis and a revolute one across its hinge. Parallel jaws' line is signed so
@@ -70,6 +73,9 @@ _SIDE_SHARE: Final = 0.1
 _STEP: Final = 1e-4
 #: How far back from a fingertip's furthest point its pad reaches, m.
 _PAD_M: Final = 0.005
+#: How far two fingertips may be from a mirrored pair, m: along the approach, and their midpoint
+#: from the middle plane of the pads. Left and right meshes are cut apart, so not zero.
+_MIRRORED_M: Final = 0.001
 
 
 class JawKind(StrEnum):
@@ -90,7 +96,8 @@ class NoJawsReason(StrEnum):
     BARE_FLANGE = "bare_flange"
     #: A device mounted on an arm whose jaw no source describes.
     DEVICE_UNDESCRIBED = "device_undescribed"
-    #: The description draws no geometry on the moving jaws: no fingertip to place.
+    #: The description draws no geometry on the moving jaws, or none whose fingertips are a
+    #: mirrored pair: no fingertip to place.
     JAWS_UNDESCRIBED = "jaws_undescribed"
     #: The gripper's joints move no geometry between their two ends.
     NO_JAW_MOTION = "no_jaw_motion"
@@ -311,6 +318,15 @@ class _Jaw:
         assert best is not None, "every side carries geometry"
         return best[0], best[1]
 
+    def pad(self, links: frozenset[str], positions: dict[str, float], approach: _Floats) -> _Floats:
+        """The centre of the jaw's pad: the middle of the extent of its vertices within
+        :data:`_PAD_M` of its furthest out along the approach. An extent's middle does not
+        move with how finely one part of the mesh is cut, as the vertices' mean does."""
+        points = self.vertices(links, positions)
+        out = points @ approach
+        end = points[out >= out.max() - _PAD_M]
+        return (end.min(axis=0) + end.max(axis=0)) / 2
+
 
 def _gripper(
     component: Component,
@@ -327,7 +343,7 @@ def _gripper(
     return ToolFrame(component.instance, frame, _grip(part, jaw, jaw.hinges_behind_tips()))
 
 
-def _grip(part: GripperSpec, jaw: _Jaw, attached: tuple[_Floats, ...] | None) -> Jaws:
+def _grip(part: GripperSpec, jaw: _Jaw, attached: tuple[_Floats, ...] | None) -> Jaws | NoJaws:
     """How the jaws grip, measured from where each side is ``attached``, or from the mount."""
     starts = attached or (np.zeros(3),) * len(jaw.sides)
     tips = [jaw.tip(side, jaw.closed, start) for side, start in zip(jaw.sides, starts, strict=True)]
@@ -352,6 +368,17 @@ def _grip(part: GripperSpec, jaw: _Jaw, attached: tuple[_Floats, ...] | None) ->
         closing = -closing
     along = point - np.mean(starts, axis=0)
     approach = _unit(along - float(along @ closing) * closing)
+    if part.grasp_centre_m is None and jaw.kind is JawKind.PARALLEL:
+        pads = [jaw.pad(side, jaw.closed, approach) for side in jaw.sides]
+        uneven = abs(float((tips[0][1] - tips[1][1]) @ approach))
+        aside = abs(float((point - np.mean(pads, axis=0)) @ closing))
+        if max(uneven, aside) > _MIRRORED_M:
+            return NoJaws(
+                NoJawsReason.JAWS_UNDESCRIBED,
+                f"the ends of {part.part_id}'s two jaws are not a mirrored pair: "
+                f"{uneven * 1e3:.1f} mm apart along the approach, their middle "
+                f"{aside * 1e3:.1f} mm from the middle plane of the pads",
+            )
     return Jaws(jaw.kind, _vec(closing), _vec(approach), _vec(point))
 
 
@@ -468,17 +495,8 @@ def fingertip_line(embodiment: Embodiment, tool: ToolFrame) -> Vec3 | None:
     jaw = _jaw(component, part, kinematics, joints, mounts, _Geometry(embodiment))
     assert isinstance(jaw, _Jaw)
     approach = np.asarray(tool.grip.approach_axis)
-
-    def tip(links: frozenset[str]) -> _Floats:
-        """The centre of the jaw's pad: the middle of the extent of its vertices within
-        :data:`_PAD_M` of its furthest out along the approach. An extent's middle does not
-        move with how finely one part of the mesh is cut, as the vertices' mean does."""
-        points = jaw.vertices(links, jaw.opened)
-        out = points @ approach
-        pad = points[out >= out.max() - _PAD_M]
-        return (pad.min(axis=0) + pad.max(axis=0)) / 2
-
-    line = tip(jaw.sides[0]) - tip(jaw.sides[1])
+    first, second = (jaw.pad(side, jaw.opened, approach) for side in jaw.sides)
+    line = first - second
     line = _unit(line - float(line @ approach) * approach)
     return _vec(line if float(line @ np.asarray(tool.grip.closing_axis)) >= 0 else -line)
 

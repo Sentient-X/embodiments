@@ -292,7 +292,9 @@ class RobotConfiguration:
             raise InstanceError("it does not list its parts and its calibrations")
         placed: list[PlacedUnit] = []
         for raw in cast("list[object]", units):
-            entry = cast("Mapping[str, object]", raw) if isinstance(raw, Mapping) else {}
+            if not isinstance(raw, Mapping):
+                raise InstanceError("a part does not give its kind, place and serial number")
+            entry = cast("Mapping[str, object]", raw)
             if set(entry) != {"kind", "slot", "unit"} or not all(
                 isinstance(entry[key], str) for key in entry
             ):

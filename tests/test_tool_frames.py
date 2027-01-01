@@ -37,6 +37,10 @@ BODIES = {
 }
 #: How far, in degrees, parallel jaws' closing line may stand from their fingertip line.
 FINGERTIP_DEGREES = 1.0
+#: How far, in metres, a grasp point may stand from midway between two closed jaws' pads, and
+#: from midway between their outer faces (the static body's right shells differ by 2.8 mm).
+PADS_M = 0.001
+FACES_M = 0.002
 
 
 def _dot(a: tuple[float, ...], b: tuple[float, ...]) -> float:
@@ -102,6 +106,47 @@ def test_every_tool_of_every_body_says_how_it_grips(name: str) -> None:
                 assert isinstance(reason, NoJawsReason) and detail.strip(), tool
 
 
+@pytest.mark.parametrize("name", list(BODIES))
+def test_the_grasp_point_lies_between_the_closed_pads(name: str) -> None:
+    """Midway between two closed jaws: between their pads to :data:`PADS_M`, and between the
+    outer faces of the whole jaws, which the rule never reads, to :data:`FACES_M`. A point
+    inside one jaw is no grasp."""
+    import numpy as np
+
+    body = BODIES[name][name]
+    for tool in tool_frames(body):
+        if not isinstance(tool.grip, Jaws):
+            continue
+        closing, point = tool.grip.closing_axis, tool.grip.grasp_point_m
+        jaw = _read(body, tool)
+        if tool.grip.kind is JawKind.SINGLE_MOVING:
+            # One pad moves: the point is on it, where it comes down over the fixed jaw.
+            fixed = jaw.vertices(jaw.hand, jaw.closed) @ closing
+            assert fixed.min() < _dot(point, closing) < fixed.max(), tool
+            continue
+        at = _dot(point, closing)
+        approach = np.asarray(tool.grip.approach_axis)
+        first, second = (float(jaw.pad(side, jaw.closed, approach) @ closing) for side in jaw.sides)
+        assert abs((first + second) / 2 - at) <= PADS_M, (tool, first, second)
+        faces = [jaw.vertices(side, jaw.closed) @ closing for side in jaw.sides]
+        low, high = min(f.min() for f in faces), max(f.max() for f in faces)
+        assert abs((low + high) / 2 - at) <= FACES_M, (tool, low, high)
+
+
+def test_only_jaws_whose_ends_are_no_mirrored_pair_state_no_frame() -> None:
+    """The Piper-UMI's furthest vertices are one pad's tip and the other jaw's outer corner:
+    their middle is inside one jaw, so the rule says what it found and states no grasp. Every
+    other body's jaws state one, so the rule cannot drop a frame unseen."""
+    undescribed = {
+        (name, tool.component): tool.grip.detail
+        for name, registry in BODIES.items()
+        for tool in tool_frames(registry[name])
+        if isinstance(tool.grip, NoJaws) and tool.grip.reason is NoJawsReason.JAWS_UNDESCRIBED
+    }
+    assert set(undescribed) == {("piper-umi", "left_jaw"), ("piper-umi", "right_jaw")}
+    assert all("not a mirrored pair" in detail for detail in undescribed.values())
+
+
 def test_the_rule_is_deterministic() -> None:
     body = development_embodiments["sentient-static-upper-body"]
     assert tool_frames(body) == tool_frames(body)
@@ -156,10 +201,13 @@ def test_jaws_around_their_mount_are_measured_from_their_hinges() -> None:
 def test_hinged_jaws_ahead_of_their_mount_are_measured_from_it() -> None:
     """The YUBI's hinged jaws reach back past their mount frame, which still stands behind them:
     its grasp frame is what its recordings are read by, so it is held to its numbers."""
-    for tool in tool_frames(BODIES["yubi"]["yubi"]):
-        assert isinstance(tool.grip, Jaws)
-        assert tool.grip.approach_axis[2] > 0.3
-        assert tool.grip.grasp_point_m[0] == pytest.approx(0.1004, abs=5e-4)
+    tools = tool_frames(BODIES["yubi"]["yubi"])
+    assert [tool.frame for tool in tools] == ["left_hand_root", "right_hand_root"]
+    for tool in tools:
+        assert isinstance(tool.grip, Jaws) and tool.grip.kind is JawKind.PARALLEL
+        assert tool.grip.closing_axis == pytest.approx((0.001653, 0.999999, -0.000292), abs=1e-6)
+        assert tool.grip.approach_axis == pytest.approx((0.940708, -0.001456, 0.339215), abs=1e-6)
+        assert tool.grip.grasp_point_m == pytest.approx((0.100414, -0.000103, 0.036209), abs=1e-6)
 
 
 def test_bimanual_arm_wrist_mount_preserves_the_commissioned_tcp() -> None:
