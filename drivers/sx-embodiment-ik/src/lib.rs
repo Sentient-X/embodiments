@@ -47,6 +47,9 @@
 //! counts); nothing is formatted or logged on the tick; the QP runs at most
 //! [`Settings::max_iterations`] iterations and stops at [`Settings::deadline`]. Below the
 //! deadline the answer is deterministic.
+//!
+//! Without a clock, [`whole`] steps the same solver to a whole answer (a plan's positions), and
+//! [`follow`] places a body before a recorded motion and finds the joint path that follows it.
 
 // A numeric kernel: index loops over matched dense buffers, the formulas' own one-letter
 // names, and counts (at most a few hundred) as f64.
@@ -57,7 +60,9 @@
 )]
 
 mod body;
+mod chain;
 mod files;
+pub mod follow;
 mod geometry;
 pub mod hull;
 mod model;
@@ -69,6 +74,7 @@ mod solve;
 pub mod teleop;
 pub mod tool;
 pub mod tool_points;
+pub mod whole;
 
 use sx_embodiment_drivers::kinematics::TreeError;
 use thiserror::Error;

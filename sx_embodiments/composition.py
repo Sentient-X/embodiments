@@ -14,6 +14,7 @@ import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from functools import partial
+from itertools import pairwise
 from types import MappingProxyType
 from typing import Final
 from xml.etree import ElementTree as ET
@@ -46,18 +47,41 @@ INSTANCE_SEPARATOR: Final = "."
 COMPOSITION_SCHEMA: Final = "sx.composition/v1"
 #: The root link of a module placed as a member: what its own root link is seated on.
 MODULE_SEAT: Final = "seat"
+#: Arithmetic leaves a level body this far off level, and a path's start this far off zero.
+_LEVEL: Final = 1e-9
+
+
+@dataclass(frozen=True, slots=True)
+class Waypoint:
+    """Where a base has driven to at one time: its shift on the floor and its heading, metres
+    and radians, from where its body was placed and in the axes it was placed with."""
+
+    at_s: float
+    x: float
+    y: float
+    heading: float
+
+    def __post_init__(self) -> None:
+        if not all(map(math.isfinite, (self.at_s, self.x, self.y, self.heading))):
+            raise CompositionError("placement", "a waypoint is four finite values")
 
 
 @dataclass(frozen=True, slots=True)
 class PlacedEmbodiment:
-    """A complete body, or one module (a camera, a plate), placed on the composite root or a
-    member's link, metres and radians."""
+    """A complete body, or one module (a camera, a plate), and where it stands, metres and
+    radians: on a scene's root, a composite's root or a member's link.
+
+    A body that is bolted, clamped or stood there stays. One whose base drives
+    (:attr:`Embodiment.has_mobile_base`) may also say where it goes from there."""
 
     embodiment: Embodiment | Module
     xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
     rpy: tuple[float, float, float] = (0.0, 0.0, 0.0)
     #: A namespaced link of an earlier member ("torso/head_link"); the root when None.
     parent: str | None = None
+    #: The path its base drives over a level floor, in order of time and from where it is
+    #: placed; empty for a body that stays there.
+    drives: tuple[Waypoint, ...] = ()
 
     def __post_init__(self) -> None:
         if any(
@@ -65,6 +89,17 @@ class PlacedEmbodiment:
             for vector in (self.xyz, self.rpy)
         ):
             raise CompositionError("placement", "xyz and rpy must each contain three finite values")
+        if not self.drives:
+            return
+        if not (isinstance(self.embodiment, Embodiment) and self.embodiment.has_mobile_base):
+            raise CompositionError("placement", "only a body on a base that drives has a path")
+        if max(map(abs, self.rpy[:2])) > _LEVEL:
+            raise CompositionError("placement", "a body that drives stands upright on its floor")
+        first = self.drives[0]
+        if max(map(abs, (first.x, first.y, first.heading))) > _LEVEL:
+            raise CompositionError("placement", "a path starts where its body is placed")
+        if any(after.at_s <= before.at_s for before, after in pairwise(self.drives)):
+            raise CompositionError("placement", "a path's waypoints are in order of time")
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -327,6 +362,8 @@ def compose_embodiments(
     """
     if not members:
         raise CompositionError(name, "composition needs at least one member")
+    if any(placed.drives for placed in members.values()):
+        raise CompositionError(name, "a composed body is rigid: a member on a path is placed apart")
     if any(
         not namespace or FRAME_SEPARATOR in namespace or INSTANCE_SEPARATOR in namespace
         for namespace in members
