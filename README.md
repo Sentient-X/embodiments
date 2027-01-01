@@ -570,7 +570,9 @@ mount, the arm's last link) whose grip is `Jaws` (parallel, or a single moving j
 fixed one: the unit closing line, the approach normal to it, the grasp point) or `NoJaws` with
 its reason (`multi_finger_hand`, `bare_flange`, `device_undescribed`, `jaws_undescribed`,
 `no_jaw_motion`), never a guessed axis. One rule for every body: the jaws are what the
-gripper's joints move, the closing line is their relative velocity at the grasp point as they
+gripper's joints move, read from their collision geometry, or their visual geometry where they
+have none; the approach runs from the mount, or from the jaws' hinges where the mount frame is
+drawn at the fingertips; the closing line is their relative velocity at the grasp point as they
 open (a prismatic jaw's axis, a revolute jaw's motion across its hinge), parallel jaws' signed
 largest-component-positive and a single jaw's from the fixed jaw to the moving one.
 `tests/test_tool_frames.py` holds every body in both registries to it, and parallel jaws to

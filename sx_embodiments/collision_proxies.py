@@ -43,7 +43,7 @@ from __future__ import annotations
 import hashlib
 import math
 import xml.etree.ElementTree as ET
-from typing import Final
+from typing import Final, Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -85,15 +85,15 @@ def _matrix(transform: Transform) -> Floats:
 
 
 def _collision_meshes(
-    embodiment: Embodiment, urdf: bytes
+    embodiment: Embodiment, urdf: bytes, tag: Literal["collision", "visual"] = "collision"
 ) -> dict[str, list[tuple[Floats, Floats]]]:
-    """Each link's collision meshes in the link frame: vertices ``(n, 3)`` and triangles
-    ``(m, 3, 3)``."""
+    """Each link's collision meshes (its visual ones, asked by ``tag``) in the link frame:
+    vertices ``(n, 3)`` and triangles ``(m, 3, 3)``."""
     from .render_pack import shapes
 
     root = ET.fromstring(urdf)  # nosec B314 - registry-owned description bytes
     meshes: dict[str, list[tuple[Floats, Floats]]] = {}
-    for shape in shapes(embodiment, root, "collision"):
+    for shape in shapes(embodiment, root, tag):
         transform = _matrix(shape.origin)
         for _, _, mesh in shape.parts:
             vertices = mesh.vertices @ transform[:3, :3].T + transform[:3, 3]
