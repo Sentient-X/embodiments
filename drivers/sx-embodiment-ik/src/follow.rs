@@ -3,10 +3,12 @@
 //!
 //! [`Kinematics::stand`] searches for the placements (a shift and a turn about the vertical)
 //! from which the tools reach most of the motion: pose by pose on a few moments at first, then
-//! by the path. [`Kinematics::follow`] is given placements and answers with the best of them and its joint
-//! path. A pose reached alone is not yet a motion, so every placement is scored by its path: many
-//! joint paths are grown along the motion, each from another start, and the chain through them
-//! that reaches the most while no joint outruns its speed is kept ([`crate::chain`]).
+//! by the path. The placements a caller already has are answered with the ones found, so what
+//! is followed from the answer is never worse than from those. [`Kinematics::follow`] is given
+//! placements and answers with the best of them and its joint path. A pose reached alone is not
+//! yet a motion, so every placement is scored by its path: many joint paths are grown along the
+//! motion, each from another start, and the chain through them that reaches the most while no
+//! joint outruns its speed, and then moves the joints least, is kept ([`crate::chain`]).
 //!
 //! The body is one tree. Several robots that share a cell are followed together as the one
 //! composed tree they are, and a base that drives is moving joints above the body's root.
@@ -18,7 +20,7 @@
 use sx_frames::linalg::{Vec3, dot, norm, scale, sub, transpose};
 use sx_frames::{Rigid, about, matrix_rotation_vector};
 
-use crate::chain::{Candidates, best_chain};
+use crate::chain::{Candidates, Worth, best_chain};
 use crate::placement::Placement;
 use crate::qp::{cholesky, cholesky_solve};
 use crate::whole::{Kinematics, KinematicsError};
@@ -26,11 +28,15 @@ use crate::{Frames, Model};
 
 /// What a radian of a tool's turn counts for beside a metre of its distance, in a step.
 const M_PER_RAD: f64 = 0.3;
+/// How often the two are weighed again for a pose that is missed, and how many times over what
+/// is allowed a miss is given up at once.
+const FAIR: usize = 3;
+const HOPELESS: f64 = 4.0;
 /// A step settles to this share of the tolerance asked for.
 const SETTLED: f64 = 0.2;
 /// Joint states sampled over the limits: where a search and a path may start.
 const SAMPLED: usize = 2048;
-/// Moments a placement is searched on, and how many placements [`Kinematics::stand`] answers.
+/// Moments a placement is searched on, and how many placements [`Kinematics::stand`] finds.
 const JUDGED: usize = 20;
 const STANDS: usize = 3;
 /// Placements tried for each way at first, then in each of the rounds around the best ones.
@@ -47,9 +53,8 @@ const NEARER_M: [f64; 3] = [0.06, 0.03, 0.015];
 const NEARER: usize = 8;
 /// How far a tool is from where its body turns, about: what makes a turn of a shift.
 const REACH_M: f64 = 0.4;
-/// What coming near counts for beside reaching: enough to choose between two misses, never
-/// enough over a whole motion to give up a pose that is reached.
-const NEARNESS: f64 = 1e-4;
+/// A given placement stands at a height it is allowed when it is within this of one, metres.
+const SAME_HEIGHT_M: f64 = 1e-6;
 
 /// A motion, and the tools that are to follow it.
 #[derive(Clone, Copy, Debug)]
@@ -66,9 +71,10 @@ pub struct Motion<'a> {
     pub ways: &'a [Vec<Option<Rigid>>],
     /// The joints that may move; every other holds its `ready` position.
     pub moving: &'a [String],
-    /// The most each of `moving` moves in a second; `None` where nobody states it.
+    /// The most each of `moving` moves in a second; `None` where nobody states it. Nothing
+    /// holds such a joint back, and [`Followed::unlimited`] names it.
     pub speed: &'a [Option<f64>],
-    /// One position for every joint ([`Kinematics::joints`] order).
+    /// One position for every joint ([`Kinematics::joints`] order), within its limits.
     pub ready: &'a [f64],
     /// A tool is at its goal within this distance and angle. An infinite angle asks only for
     /// the position.
@@ -83,10 +89,20 @@ pub struct Stand {
     pub root_from_scene: Placement,
 }
 
+impl Stand {
+    /// How high the body's root is in the scene.
+    fn height(&self) -> f64 {
+        -self.root_from_scene.translation[2]
+    }
+}
+
 /// A motion followed from one stand.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Followed {
     pub stand: Stand,
+    /// The joints that move a tool and whose speed nobody states: the path is in time only as
+    /// far as the other joints go, because these are taken to be wherever they are asked.
+    pub unlimited: Vec<String>,
     /// Every joint at every moment, no joint outrunning its speed.
     pub q: Vec<Vec<f64>>,
     /// How far each tool is from its goal at `q`, `[moment][tool]`.
@@ -147,6 +163,8 @@ struct Arms<'a> {
     moving: Vec<usize>,
     limits: Vec<[f64; 2]>,
     speed: Vec<Option<f64>>,
+    /// Those of them whose speed nobody states, as indices into [`Motion::moving`].
+    free: Vec<usize>,
     /// Each tool's pose at the ready position.
     home: Vec<Rigid>,
     /// Joint states over the limits, the ready one first, and the tools' poses at each.
@@ -237,6 +255,11 @@ impl<'a> Arms<'a> {
             tips,
             limits,
             speed: chosen.iter().map(|&k| motion.speed[k]).collect(),
+            free: chosen
+                .iter()
+                .copied()
+                .filter(|&k| motion.speed[k].is_none())
+                .collect(),
             sampled: Vec::new(),
             frames,
             linear: vec![[0.0; 3]; count],
@@ -327,8 +350,50 @@ impl<'a> Arms<'a> {
         near
     }
 
-    /// Step `q` toward `goals`, at most `steps` times and each joint at most `most` a step.
+    /// Step `q` toward `goals`, at most `steps` times and each joint at most `most` a step; and
+    /// where that leaves a tool outside what is allowed, look for a pose that is inside it.
+    ///
+    /// An arm short of joints, or at a limit, cannot be exactly there. The nearest it comes by
+    /// [`M_PER_RAD`] may be 6 mm and no angle off where 4 mm and 2 degrees would do. So the
+    /// distance and the angle are then weighed by what each is allowed, and in every round more
+    /// by whichever is further over.
     fn settle(&mut self, q: &mut [f64], goals: &[Rigid], steps: usize, most: f64) -> Near {
+        let near = self.step(q, goals, steps, most, M_PER_RAD);
+        if near.reached == goals.len() || !self.motion.within_rad.is_finite() {
+            return near;
+        }
+        let allowed = self.motion.within_m / self.motion.within_rad;
+        let (mut trial, mut m_per_rad) = (q.to_vec(), allowed);
+        for _ in 0..FAIR {
+            let weighed = self.step(&mut trial, goals, steps, most, m_per_rad);
+            if weighed.reached > near.reached {
+                q.copy_from_slice(&trial);
+                return weighed;
+            }
+            let (mut far, mut turned) = (0.0_f64, 0.0_f64);
+            for (tool, goal) in goals.iter().enumerate() {
+                let (shift, turn) = self.miss(tool, goal);
+                far = far.max(norm(shift) / self.motion.within_m);
+                turned = turned.max(norm(turn) / self.motion.within_rad);
+            }
+            if far.min(turned) > 1.0 || far.max(turned) > HOPELESS {
+                break;
+            }
+            m_per_rad *= (turned.max(0.1) / far.max(0.1)).sqrt();
+        }
+        self.model.poses_into(q, &mut self.frames);
+        near
+    }
+
+    /// [`Arms::settle`] with a radian of turn counted as `m_per_rad` metres.
+    fn step(
+        &mut self,
+        q: &mut [f64],
+        goals: &[Rigid],
+        steps: usize,
+        most: f64,
+        m_per_rad: f64,
+    ) -> Near {
         let n = self.moving.len();
         let (close_m, close_rad) = (
             SETTLED * self.motion.within_m,
@@ -343,7 +408,7 @@ impl<'a> Arms<'a> {
             for (tool, goal) in goals.iter().enumerate() {
                 let (shift, turn) = self.miss(tool, goal);
                 there &= norm(shift) <= close_m && norm(turn) <= close_rad;
-                let turn = scale(turn, M_PER_RAD);
+                let turn = scale(turn, m_per_rad);
                 square += norm(shift).powi(2) + norm(turn).powi(2);
                 let link = self.tips[tool];
                 self.linear.fill([0.0; 3]);
@@ -360,11 +425,11 @@ impl<'a> Arms<'a> {
                 }
                 for i in 0..n {
                     let (v, w) = (self.linear[self.moving[i]], self.angular[self.moving[i]]);
-                    let w = scale(w, M_PER_RAD);
+                    let w = scale(w, m_per_rad);
                     self.pull[i] += dot(v, shift) + dot(w, turn);
                     for j in 0..=i {
                         let (a, b) = (self.linear[self.moving[j]], self.angular[self.moving[j]]);
-                        self.normal[i * n + j] += dot(v, a) + dot(w, scale(b, M_PER_RAD));
+                        self.normal[i * n + j] += dot(v, a) + dot(w, scale(b, m_per_rad));
                     }
                 }
             }
@@ -478,63 +543,60 @@ impl<'a> Arms<'a> {
     }
 
     /// Paths along `goals`, each grown both ways from one of `seeds` starts at one of `anchors`
-    /// moments and continued from its own last answer: the moving joints and their worth,
-    /// `[moment][path]`.
-    fn grow(
-        &mut self,
-        goals: &[Vec<Rigid>],
-        (anchors, seeds): (usize, usize),
-    ) -> (Vec<Vec<Vec<f64>>>, Vec<Vec<f64>>) {
+    /// moments and continued from its own last answer.
+    fn grow(&mut self, goals: &[Vec<Rigid>], (anchors, seeds): (usize, usize)) -> Grown {
         let count = goals.len();
         let mut from: Vec<usize> = (1..=anchors)
             .map(|k| k * (count - 1) / (anchors + 1))
             .collect();
         from.dedup();
-        let (mut joints, mut worth) = (vec![Vec::new(); count], vec![Vec::new(); count]);
+        let mut grown = Grown {
+            q: vec![Vec::new(); count],
+            reached: vec![Vec::new(); count],
+            off: vec![Vec::new(); count],
+        };
         for anchor in from {
             for start in self.nearest(&goals[anchor], seeds) {
                 let mut first = self.sampled[start].0.clone();
                 self.settle(&mut first, &goals[anchor], 40, 0.3);
-                let mut way = vec![(Vec::new(), 0.0); count];
                 let ahead: Vec<usize> = (anchor..count).collect();
                 let behind: Vec<usize> = (0..anchor).rev().collect();
                 for moments in [ahead, behind] {
                     let mut q = first.clone();
                     for moment in moments {
                         let near = self.settle(&mut q, &goals[moment], 8, 0.3);
-                        let share = near.reached as f64 / self.tips.len() as f64;
-                        let here = self.moving.iter().map(|&axis| q[axis]).collect();
-                        way[moment] = (here, share + NEARNESS * (1.0 - near.off));
+                        let all = near.reached == self.tips.len();
+                        grown.q[moment].push(self.moving.iter().map(|&axis| q[axis]).collect());
+                        grown.reached[moment].push(near.reached);
+                        grown.off[moment].push(if all { 0.0 } else { near.off });
                     }
-                }
-                for (moment, (q, value)) in way.into_iter().enumerate() {
-                    joints[moment].push(q);
-                    worth[moment].push(value);
                 }
             }
         }
-        (joints, worth)
+        grown
     }
 
     /// The best chain through the paths grown from `stand`, written into `q` at every moment,
-    /// and how far each of these tools is from its goal there.
+    /// and how far each of these tools is from its goal there. Answers what the chain costs.
     fn follow(
         &mut self,
         stand: Stand,
         effort: (usize, usize),
         q: &mut [Vec<f64>],
         miss: &mut [Vec<Miss>],
-    ) {
+    ) -> f64 {
         let every: Vec<usize> = (0..q.len()).collect();
         let goals = self.goals(stand, &every);
-        let (joints, worth) = self.grow(&goals, effort);
-        let (_, path) = best_chain(Candidates {
+        let grown = self.grow(&goals, effort);
+        let chain = best_chain(Candidates {
             at_s: self.motion.at_s,
-            q: &joints,
-            gain: &worth,
+            q: &grown.q,
+            reached: &grown.reached,
+            off: &grown.off,
             speed: &self.speed,
-        });
-        for (moment, (here, goals)) in path.into_iter().zip(&goals).enumerate() {
+        })
+        .expect("a motion has a moment, and a path is grown from each start");
+        for (moment, (here, goals)) in chain.q.into_iter().zip(&goals).enumerate() {
             for (&axis, value) in self.moving.iter().zip(here) {
                 q[moment][axis] = value;
             }
@@ -547,64 +609,127 @@ impl<'a> Arms<'a> {
                 };
             }
         }
+        chain.worth.cost
     }
 }
 
-/// `motion` followed by all its tools from `stand`: the joints, and the share of goals reached.
+/// The paths [`Arms::grow`] grew, `[moment][path]`: the moving joints, how many goals they
+/// reach, and how far off they are where they do not reach them all.
+struct Grown {
+    q: Vec<Vec<Vec<f64>>>,
+    reached: Vec<Vec<usize>>,
+    off: Vec<Vec<f64>>,
+}
+
+/// `motion` followed by all its tools from `stand`, and what that is worth.
 fn followed(
     groups: &mut [Arms<'_>],
     motion: &Motion<'_>,
     stand: Stand,
     effort: (usize, usize),
-) -> Followed {
+) -> (Worth, Followed) {
     let mut q = vec![motion.ready.to_vec(); motion.goals.len()];
     let mut miss = vec![vec![Miss::default(); motion.tips.len()]; motion.goals.len()];
-    for arms in groups {
-        arms.follow(stand, effort, &mut q, &mut miss);
+    let mut cost = 0.0;
+    for arms in groups.iter_mut() {
+        cost += arms.follow(stand, effort, &mut q, &mut miss);
     }
     let within = |miss: &&Miss| miss.m <= motion.within_m && miss.rad <= motion.within_rad;
-    let reached = miss.iter().flatten().filter(within).count() as f64
-        / (motion.goals.len() * motion.tips.len()) as f64;
-    Followed {
+    let reached = miss.iter().flatten().filter(within).count();
+    let free = |k: &usize| groups.iter().any(|arms| arms.free.contains(k));
+    let followed = Followed {
         stand,
+        unlimited: (0..motion.moving.len())
+            .filter(free)
+            .map(|k| motion.moving[k].clone())
+            .collect(),
         q,
         miss,
-        reached,
+        reached: reached as f64 / (motion.goals.len() * motion.tips.len()) as f64,
+    };
+    (Worth { reached, cost }, followed)
+}
+
+/// A placement as a search moves it: where the middle of the motion goes in the body's root,
+/// and the turn about it.
+type Where = [f64; 4];
+
+/// What a search may choose: the middle of the motion it turns about, and the heights the
+/// body's root may have in the scene.
+#[derive(Clone, Copy)]
+struct Ground {
+    middle: Vec3,
+    height: Option<[f64; 2]>,
+}
+
+impl Ground {
+    fn turned(&self, yaw: f64) -> Vec3 {
+        Placement {
+            yaw,
+            translation: [0.0; 3],
+        }
+        .apply(self.middle)
+    }
+
+    fn stand(&self, way: usize, [x, y, z, yaw]: Where) -> Stand {
+        let mut translation = sub([x, y, z], self.turned(yaw));
+        if let Some([low, high]) = self.height {
+            translation[2] = translation[2].clamp(-high, -low);
+        }
+        Stand {
+            way,
+            root_from_scene: Placement { yaw, translation },
+        }
+    }
+
+    fn place(&self, stand: Stand) -> Where {
+        let [x, y, z] = stand.root_from_scene.apply(self.middle);
+        [x, y, z, stand.root_from_scene.yaw]
     }
 }
 
-/// `found` and a better one near the best of them, each worth what its path `reaches`: the
-/// placement that reaches every pose may still ask the joints to hurry between them.
+/// `stands` and a better one near the best of them, the best first, each worth what its path
+/// is: the placement that reaches every pose may still ask the joints to hurry between them.
+/// Of two worth the same the earlier stays ahead. Every one of `stands` is answered as it is.
 fn by_path(
-    found: Vec<(usize, [f64; 4])>,
-    at: impl Fn(usize, [f64; 4]) -> Stand,
-    mut reaches: impl FnMut(Stand) -> f64,
+    stands: Vec<Stand>,
+    ground: Ground,
+    whole: usize,
+    mut worth: impl FnMut(Stand) -> Worth,
     draw: &mut Draw,
 ) -> Vec<Stand> {
-    let mut found: Vec<(f64, usize, [f64; 4])> = found
+    let mut found: Vec<(Worth, Stand)> = stands
         .into_iter()
-        .map(|(way, x)| (reaches(at(way, x)), way, x))
+        .map(|stand| (worth(stand), stand))
         .collect();
-    found.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let (mut kept, way, mut best) = found[0];
+    found.sort_by(|(a, _), (b, _)| {
+        b.reached
+            .cmp(&a.reached)
+            .then_with(|| a.cost.total_cmp(&b.cost))
+    });
+    let first = found[0];
+    let (mut kept, mut best) = first;
     for spread_m in NEARER_M {
         for _ in 0..NEARER {
-            if kept >= 1.0 {
+            if kept.reached >= whole {
                 break;
             }
-            let mut x = best;
-            for k in 0..3 {
-                x[k] += spread_m * draw.normal();
+            let mut x = ground.place(best);
+            for shift in &mut x[..3] {
+                *shift += spread_m * draw.normal();
             }
             x[3] += spread_m / REACH_M * draw.normal();
-            let value = reaches(at(way, x));
-            if value > kept {
-                (kept, best) = (value, x);
+            let stand = ground.stand(best.way, x);
+            let value = worth(stand);
+            if value.beats(&kept) {
+                (kept, best) = (value, stand);
             }
         }
     }
-    found.insert(0, (kept, way, best));
-    found.into_iter().map(|(_, way, x)| at(way, x)).collect()
+    if kept.beats(&first.0) {
+        found.insert(0, (kept, best));
+    }
+    found.into_iter().map(|(_, stand)| stand).collect()
 }
 
 /// At most `count` of `0..of`, evenly spread, the first and the last among them.
@@ -668,6 +793,32 @@ fn check(kinematics: &Kinematics, motion: &Motion<'_>) -> Result<(), KinematicsE
     if !motion.ready.iter().all(|v| v.is_finite()) {
         return refuse("the ready position is not finite");
     }
+    // A joint that does not move is answered where it is ready, so that is a place it can be.
+    for ((name, at), limits) in kinematics
+        .joints()
+        .into_iter()
+        .zip(motion.ready)
+        .zip(kinematics.limits())
+    {
+        if let Some([low, high]) = limits
+            && !(low..=high).contains(at)
+        {
+            return refuse(&format!(
+                "{name} is ready at {at}, outside its limits {low} to {high}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `stand` is a placement this motion can be followed from.
+fn check_stand(motion: &Motion<'_>, stand: &Stand) -> Result<(), KinematicsError> {
+    let Placement { yaw, translation } = stand.root_from_scene;
+    if stand.way >= motion.ways.len() || !translation.iter().chain([&yaw]).all(|v| v.is_finite()) {
+        return Err(KinematicsError::Ask(
+            "a stand is finite and names one of the motion's ways".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -675,10 +826,40 @@ impl Kinematics {
     /// Where to stand the body so that its tools reach most of `motion`: a few placements that
     /// differ, the best first. [`Kinematics::follow`] chooses between them on more paths.
     ///
+    /// `given` are the placements the caller already has: where the body stands today, where
+    /// another search put it. They are scored and searched around like the ones found here, and
+    /// every one of them is in the answer, so following the answer reaches at least what
+    /// following `given` does. `height` is the lowest and the highest the body's root may be in
+    /// the scene, when something says (its floor, its table); `None` leaves the height free.
+    ///
     /// # Errors
     ///
-    /// A motion that does not fit the body ([`KinematicsError`]).
-    pub fn stand(&self, motion: Motion<'_>) -> Result<Vec<Stand>, KinematicsError> {
+    /// A motion or a given placement that does not fit the body, or one at a height it may not
+    /// have ([`KinematicsError`]).
+    pub fn stand(
+        &self,
+        motion: Motion<'_>,
+        given: &[Stand],
+        height: Option<[f64; 2]>,
+    ) -> Result<Vec<Stand>, KinematicsError> {
+        if let Some([low, high]) = height
+            && !(low.is_finite() && high.is_finite() && low <= high)
+        {
+            return Err(KinematicsError::Ask(
+                "the heights a body may stand at are finite, the lowest first".into(),
+            ));
+        }
+        for stand in given {
+            check_stand(&motion, stand)?;
+            let at = stand.height();
+            if let Some([low, high]) = height
+                && !(low - SAME_HEIGHT_M..=high + SAME_HEIGHT_M).contains(&at)
+            {
+                return Err(KinematicsError::Ask(format!(
+                    "a given placement is {at} m up, and the body stands from {low} to {high}"
+                )));
+            }
+        }
         let mut draw = Draw(0);
         let mut groups = Arms::of(self, motion, &mut draw)?;
         let judge = |groups: &mut [Arms<'_>], stand, moments: &[usize], seeds, steps| {
@@ -690,29 +871,18 @@ impl Kinematics {
         let judged = spread(motion.goals.len(), JUDGED);
         let few: Vec<usize> = judged.iter().copied().step_by(2).collect();
         // A placement is where the middle of the motion goes, and a turn about it.
-        let middle = scale(
-            motion.goals.iter().flatten().fold([0.0; 3], |sum, goal| {
-                [sum[0] + goal.t[0], sum[1] + goal.t[1], sum[2] + goal.t[2]]
-            }),
-            1.0 / (motion.goals.len() * motion.tips.len()) as f64,
-        );
-        let at = |way: usize, [x, y, z, yaw]: [f64; 4]| {
-            let turned = Placement {
-                yaw,
-                translation: [0.0; 3],
-            }
-            .apply(middle);
-            Stand {
-                way,
-                root_from_scene: Placement {
-                    yaw,
-                    translation: sub([x, y, z], turned),
-                },
-            }
+        let ground = Ground {
+            middle: scale(
+                motion.goals.iter().flatten().fold([0.0; 3], |sum, goal| {
+                    [sum[0] + goal.t[0], sum[1] + goal.t[1], sum[2] + goal.t[2]]
+                }),
+                1.0 / (motion.goals.len() * motion.tips.len()) as f64,
+            ),
+            height,
         };
-        let mut found: Vec<(f64, usize, [f64; 4])> = Vec::new();
+        let mut found: Vec<(f64, usize, Where)> = Vec::new();
         for (way, holds) in motion.ways.iter().enumerate() {
-            let mut tried: Vec<(f64, usize, [f64; 4])> = (0..FIRST)
+            let mut tried: Vec<(f64, usize, Where)> = (0..FIRST)
                 .map(|_| {
                     // The middle of the motion goes where the tools can be.
                     let mut x = [0.0; 4];
@@ -727,7 +897,8 @@ impl Kinematics {
                         }
                     }
                     x[3] = std::f64::consts::TAU * draw.uniform();
-                    (judge(&mut groups, at(way, x), &few, 2, 14), way, x)
+                    let stand = ground.stand(way, x);
+                    (judge(&mut groups, stand, &few, 2, 14), way, x)
                 })
                 .collect();
             tried.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -741,7 +912,7 @@ impl Kinematics {
             let mut wide = [0.15, 0.15, 0.15, 0.8];
             *kept = f64::NEG_INFINITY;
             for _ in 0..ROUNDS {
-                let mut tried: Vec<(f64, [f64; 4])> = (0..DRAWN)
+                let mut tried: Vec<(f64, Where)> = (0..DRAWN)
                     .map(|index| {
                         let mut x = *best;
                         if index > 0 {
@@ -749,7 +920,7 @@ impl Kinematics {
                                 x[k] = mean[k] + wide[k] * draw.normal();
                             }
                         }
-                        (judge(&mut groups, at(*way, x), &judged, 3, 18), x)
+                        (judge(&mut groups, ground.stand(*way, x), &judged, 3, 18), x)
                     })
                     .collect();
                 tried.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -765,16 +936,19 @@ impl Kinematics {
                 }
             }
         }
+        let found = found.into_iter().map(|(_, way, x)| ground.stand(way, x));
         Ok(by_path(
-            found.into_iter().map(|(_, way, x)| (way, x)).collect(),
-            at,
-            |stand| followed(&mut groups, &motion, stand, THIN).reached,
+            given.iter().copied().chain(found).collect(),
+            ground,
+            motion.goals.len() * motion.tips.len(),
+            |stand| followed(&mut groups, &motion, stand, THIN).0,
             &mut draw,
         ))
     }
 
-    /// `motion` followed from whichever of `stands` reaches the most of it, the first of those
-    /// that reach as much. The joints keep to their limits and to the speeds the motion states.
+    /// `motion` followed from whichever of `stands` is worth the most ([`Worth`]); the first one
+    /// that reaches all of it ends the search. The joints keep to their limits and to the speeds
+    /// the motion states. The same question has the same answer.
     ///
     /// # Errors
     ///
@@ -786,26 +960,20 @@ impl Kinematics {
         stands: &[Stand],
     ) -> Result<Followed, KinematicsError> {
         let mut groups = Arms::of(self, motion, &mut Draw(0))?;
-        let mut kept: Option<Followed> = None;
+        let mut kept: Option<(Worth, Followed)> = None;
         for &stand in stands {
-            let Placement { yaw, translation } = stand.root_from_scene;
-            if stand.way >= motion.ways.len()
-                || !translation.iter().chain([&yaw]).all(|v| v.is_finite())
-            {
-                return Err(KinematicsError::Ask(
-                    "a stand is finite and names one of the motion's ways".into(),
-                ));
-            }
+            check_stand(&motion, &stand)?;
             let here = followed(&mut groups, &motion, stand, THOROUGH);
-            let whole = here.reached >= 1.0;
-            if kept.as_ref().is_none_or(|kept| here.reached > kept.reached) {
+            let whole = here.0.reached >= motion.goals.len() * motion.tips.len();
+            if kept.as_ref().is_none_or(|kept| here.0.beats(&kept.0)) {
                 kept = Some(here);
             }
             if whole {
                 break;
             }
         }
-        kept.ok_or_else(|| KinematicsError::Ask("a motion is followed from some stand".into()))
+        kept.map(|(_, followed)| followed)
+            .ok_or_else(|| KinematicsError::Ask("a motion is followed from some stand".into()))
     }
 }
 

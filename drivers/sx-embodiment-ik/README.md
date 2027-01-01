@@ -72,8 +72,10 @@ from any body's URDF, with no render pack and no robot running:
   tools to follow a motion, and the joints that follow it from there. A `Motion` names the
   tools, the poses each is asked at each moment, the joints that may move and how fast each
   one may turn. The answer is one path: a moment counts as reached only when the joints can
-  arrive there in time from the moments already counted. A joint whose speed is `None` is not
-  held to one.
+  arrive there in time from the moments already counted, and of the paths that reach as much
+  the one that moves the joints least is kept. A joint whose speed is `None` is held to none, and
+  `Followed::unlimited` names it. The placements a caller gives are candidates, so the answer is
+  never worse than from them; `height` is how high the body's root may be, when something says.
 
 Tools that share no moving joint are followed apart, each by its own arm, from one stand.
 Two robots in one cell are one composed description, so they stand together the same way.

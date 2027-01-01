@@ -197,7 +197,7 @@ def _inertial(element: ET.Element | None) -> tuple[float, ...]:
     )
 
 
-def _rpy(transform: Transform) -> tuple[float, float, float]:
+def rpy_of(transform: Transform) -> tuple[float, float, float]:
     """The fixed-axis roll, pitch, yaw :func:`from_xyz_rpy` turns back into this rotation."""
     pitch = math.asin(max(-1.0, min(1.0, -transform[8])))
     if abs(transform[8]) > 1.0 - 1e-12:  # the gimbal pole: roll and yaw share an axis
@@ -345,7 +345,7 @@ class Kinematics:
         origin = compose(invert(self.pose(parent, hung.parent)), parent_from_child)
         joints = dict(self.joints)
         joints[hung.name] = replace(
-            hung, origin=origin, xyz=(origin[3], origin[7], origin[11]), rpy=_rpy(origin)
+            hung, origin=origin, xyz=(origin[3], origin[7], origin[11]), rpy=rpy_of(origin)
         )
         return Kinematics(self.links, joints, self.parent_joint)
 

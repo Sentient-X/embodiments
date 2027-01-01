@@ -28,7 +28,8 @@ struct Made {
     goals: Vec<Vec<Rigid>>,
 }
 
-fn made(urdf: &str, chains: &[Vec<String>], moments: usize) -> Made {
+/// Every joint of `chains` swinging about the middle of its limits, from `phase` on.
+fn made(urdf: &str, chains: &[Vec<String>], moments: usize, phase: f64) -> Made {
     let kinematics = Kinematics::parse(urdf).expect("a tree");
     let tips: Vec<String> = chains
         .iter()
@@ -43,7 +44,7 @@ fn made(urdf: &str, chains: &[Vec<String>], moments: usize) -> Made {
             for (k, joint) in moving.iter().enumerate() {
                 let axis = names.iter().position(|name| name == joint).expect("named");
                 let [low, high] = kinematics.limits()[axis].unwrap_or([-1.0, 1.0]);
-                let phase = moment as f64 * 0.05 + k as f64;
+                let phase = phase + moment as f64 * 0.05 + k as f64;
                 q[axis] = f64::midpoint(low, high) + 0.15 * (high - low) * phase.sin();
             }
             q
@@ -77,10 +78,10 @@ fn pair(moments: usize) -> Made {
         .map(|joint| format!("{side}_{joint}_joint"))
         .to_vec()
     };
-    made(PAIR, &[arm("left"), arm("right")], moments)
+    made(PAIR, &[arm("left"), arm("right")], moments, 0.0)
 }
 
-fn five(moments: usize) -> Made {
+fn five(moments: usize, phase: f64) -> Made {
     let arm = [
         "shoulder_pan",
         "shoulder_lift",
@@ -88,7 +89,7 @@ fn five(moments: usize) -> Made {
         "wrist_flex",
         "wrist_roll",
     ];
-    made(FIVE, &[arm.map(str::to_owned).to_vec()], moments)
+    made(FIVE, &[arm.map(str::to_owned).to_vec()], moments, phase)
 }
 
 impl Made {
@@ -186,15 +187,193 @@ fn a_motion_somewhere_else_is_stood_before() {
     };
     let stood = made.kinematics.follow(motion, &[here]).expect("followed");
     assert!(stood.reached <= 0.0, "it is metres away: {}", stood.reached);
-    let stands = made.kinematics.stand(motion).expect("stands");
+    let stand = || made.kinematics.stand(motion, &[], None).expect("stands");
+    let stands = stand();
     let found = made.kinematics.follow(motion, &stands).expect("followed");
     assert!(found.reached >= 0.95, "{}", found.reached);
-    // A stand that is given is never lost to the ones beside it.
-    let both = [vec![here], stands.clone()].concat();
-    let kept = made.kinematics.follow(motion, &both).expect("followed");
-    assert!(kept.reached >= found.reached);
     // The same question has the same answer.
-    assert_eq!(made.kinematics.stand(motion).expect("stands"), stands);
+    assert_eq!(stand(), stands);
+    let again = made.kinematics.follow(motion, &stands).expect("followed");
+    assert_eq!(again, found);
+}
+
+/// Five joints reach few poses from few places, so a search can miss the place a caller has.
+#[test]
+fn a_search_is_never_worse_than_the_placement_it_is_given() {
+    let (yaw, t) = (2.0_f64, [3.0, -2.0, 0.7]);
+    let (s, c) = yaw.sin_cos();
+    for phase in [0.0, 1.0, 2.0, 3.0, 4.0] {
+        let made = five(40, phase);
+        let goals = made.elsewhere();
+        let (ways, speed) = (made.held(), vec![None; made.moving.len()]);
+        let motion = made.motion(&goals, &ways, &speed);
+        // Where the arm stood: the inverse of what `elsewhere` did to the scene.
+        let stood = Stand {
+            way: 0,
+            root_from_scene: Placement {
+                yaw: -yaw,
+                translation: [-(c * t[0] + s * t[1]), s * t[0] - c * t[1], -t[2]],
+            },
+        };
+        let today = made.kinematics.follow(motion, &[stood]).expect("followed");
+        assert!(today.reached >= 1.0, "{phase}: {}", today.reached);
+        let stands = made.kinematics.stand(motion, &[stood], None);
+        let stands = stands.expect("stands");
+        assert!(stands.contains(&stood), "it is answered as it was given");
+        let found = made.kinematics.follow(motion, &stands).expect("followed");
+        assert!(found.reached >= today.reached, "{phase}: {}", found.reached);
+    }
+}
+
+#[test]
+fn a_body_stands_at_a_height_it_may_have() {
+    let made = pair(20);
+    let goals = made.elsewhere();
+    let (ways, speed) = (made.held(), vec![Some(2.5); made.moving.len()]);
+    let motion = made.motion(&goals, &ways, &speed);
+    let up = |stand: &Stand| -stand.root_from_scene.translation[2];
+    for [low, high] in [[0.7, 0.7], [0.6, 0.65]] {
+        let stands = made.kinematics.stand(motion, &[], Some([low, high]));
+        for stand in stands.expect("stands") {
+            let up = up(&stand);
+            assert!(
+                (low..=high).contains(&up),
+                "{up} is not from {low} to {high}"
+            );
+        }
+    }
+    let refused = |given: &[Stand], height| {
+        let stands = made.kinematics.stand(motion, given, Some(height));
+        matches!(stands, Err(KinematicsError::Ask(_)))
+    };
+    let floor = Stand {
+        way: 0,
+        root_from_scene: HERE,
+    };
+    assert!(!refused(&[floor], [0.0, 0.0]));
+    assert!(refused(&[floor], [0.5, 0.7]), "it is not at that height");
+    assert!(refused(&[], [0.7, 0.5]));
+    assert!(refused(&[], [f64::NAN, 0.5]));
+}
+
+/// A joint nobody gives a speed is held back by nothing, so a path with a jump in it reaches as
+/// much as one without. The one that moves least is the answer, and it says which joints were
+/// free to jump.
+#[test]
+fn joints_with_no_speed_do_not_jump_where_they_need_not() {
+    let link = |name: &str| format!("<link name='{name}'/>");
+    let joint = |name: &str, parent: &str, child: &str, kind: &str, x: f64| {
+        let limit = "<limit lower='-3' upper='3' effort='1' velocity='1'/>";
+        format!(
+            "<joint name='{name}' type='{kind}'><parent link='{parent}'/><child link='{child}'/>\
+             <origin xyz='{x} 0 0'/><axis xyz='0 0 1'/>{limit}</joint>"
+        )
+    };
+    let urdf = [
+        "<robot name='two'>".to_owned(),
+        ["base", "upper", "lower", "tip"].map(link).concat(),
+        joint("shoulder", "base", "upper", "revolute", 0.0),
+        joint("elbow", "upper", "lower", "revolute", 0.5),
+        joint("end", "lower", "tip", "fixed", 0.4),
+        "</robot>".to_owned(),
+    ]
+    .concat();
+    let names = ["shoulder", "elbow"].map(str::to_owned).to_vec();
+    let mut made = made(&urdf, std::slice::from_ref(&names), 90, 0.0);
+    made.at_s = (0..90).map(|moment| f64::from(moment) / 30.0).collect();
+    // The elbow either way reaches each of these points.
+    made.q = (0..90)
+        .map(|moment| {
+            vec![
+                0.2 + 0.005 * f64::from(moment),
+                1.6 - 0.003 * f64::from(moment),
+            ]
+        })
+        .collect();
+    made.goals = made
+        .kinematics
+        .poses(&made.q, &made.tips, made.kinematics.root())
+        .expect("poses");
+    let here = [Stand {
+        way: 0,
+        root_from_scene: HERE,
+    }];
+    let ways = made.held();
+    for speed in [vec![None; 2], vec![Some(2.5), None], vec![Some(2.5); 2]] {
+        let motion = Motion {
+            within_rad: f64::INFINITY,
+            ..made.motion(&made.goals, &ways, &speed)
+        };
+        let followed = made.kinematics.follow(motion, &here).expect("followed");
+        assert!(followed.reached >= 1.0, "{}", followed.reached);
+        let step = made.fastest(&followed.q) / 30.0;
+        assert!(step < 0.05, "a joint went {step} rad in one sample");
+        let free: Vec<String> = names
+            .iter()
+            .zip(&speed)
+            .filter(|(_, speed)| speed.is_none())
+            .map(|(name, _)| name.clone())
+            .collect();
+        assert_eq!(followed.unlimited, free);
+    }
+}
+
+/// The same motion looked at more or less often, or at uneven times, is the same motion.
+#[test]
+fn how_often_a_motion_is_sampled_does_not_change_its_score() {
+    let lasts_s = 8.0;
+    let score = |at_s: Vec<f64>, most: f64| {
+        let mut made = pair(2);
+        let (names, limits) = (made.kinematics.joints(), made.kinematics.limits());
+        made.q = at_s
+            .iter()
+            .map(|t| {
+                let mut q = made.ready.clone();
+                for (k, joint) in made.moving.iter().enumerate() {
+                    let axis = names.iter().position(|name| name == joint).expect("named");
+                    let [low, high] = limits[axis].expect("limited");
+                    let swing = (1.2 * t + k as f64).sin();
+                    q[axis] = f64::midpoint(low, high) + 0.15 * (high - low) * swing;
+                }
+                q
+            })
+            .collect();
+        made.goals = made
+            .kinematics
+            .poses(&made.q, &made.tips, made.kinematics.root())
+            .expect("poses");
+        made.at_s = at_s;
+        let (ways, speed) = (made.held(), vec![Some(most); made.moving.len()]);
+        let here = Stand {
+            way: 0,
+            root_from_scene: HERE,
+        };
+        let motion = made.motion(&made.goals, &ways, &speed);
+        let followed = made.kinematics.follow(motion, &[here]).expect("followed");
+        assert!(made.fastest(&followed.q) <= most + 1e-6);
+        followed.reached
+    };
+    let even = |rate: f64| {
+        let count = (lasts_s * rate).round();
+        let mut at_s = Vec::new();
+        while (at_s.len() as f64) < count {
+            at_s.push(at_s.len() as f64 / rate);
+        }
+        at_s
+    };
+    let uneven: Vec<f64> = even(20.0)
+        .iter()
+        .enumerate()
+        .map(|(k, t)| t + 0.02 * (k as f64 * 2.4).sin())
+        .collect();
+    // Slower than the motion at its fastest, so some of it is passed over. A tighter speed has
+    // it pass over more, and each pass begins and ends on a sample: the scores then differ more.
+    let scores = [even(10.0), even(30.0), even(60.0), uneven].map(|at| score(at, 1.5));
+    let (low, high) = scores
+        .iter()
+        .fold((1.0_f64, 0.0_f64), |(a, b), v| (a.min(*v), b.max(*v)));
+    assert!(high < 1.0, "nothing was passed over, so nothing was tested");
+    assert!(high - low <= 0.02, "{scores:?}");
 }
 
 #[test]
@@ -221,10 +400,41 @@ fn a_slow_joint_follows_less_and_is_never_outrun() {
     assert!(followed.reached >= 1.0, "{}", followed.reached);
 }
 
+/// Each goal is 4 mm and 4 degrees from a pose the arm was in: inside what is allowed, and no
+/// pose of five joints is exactly there. An answer that trades the one for the other at a fixed
+/// rate ends outside.
+#[test]
+fn a_pose_that_is_near_enough_is_found_where_none_is_exact() {
+    let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let here = [Stand {
+        way: 0,
+        root_from_scene: HERE,
+    }];
+    for turned in axes {
+        for shifted in axes {
+            let made = five(40, 0.0);
+            let off = Rigid {
+                r: about(turned, 4.0_f64.to_radians()),
+                t: shifted.map(|v| 0.004 * v),
+            };
+            let goals: Vec<Vec<Rigid>> = made
+                .goals
+                .iter()
+                .map(|row| row.iter().map(|goal| goal.then(&off)).collect())
+                .collect();
+            let (ways, speed) = (made.held(), vec![None; made.moving.len()]);
+            let motion = made.motion(&goals, &ways, &speed);
+            let followed = made.kinematics.follow(motion, &here).expect("followed");
+            println!("{turned:?} {shifted:?} {}", followed.reached);
+            assert!(followed.reached >= 1.0, "{}", followed.reached);
+        }
+    }
+}
+
 #[test]
 fn an_infinite_angle_asks_only_for_the_position() {
     // Five joints cannot take every turn: turn each goal away from what the arm did.
-    let made = five(40);
+    let made = five(40, 0.0);
     let turned: Vec<Vec<Rigid>> = made
         .goals
         .iter()
@@ -343,4 +553,87 @@ fn a_motion_that_does_not_fit_is_refused() {
         },
         &[here]
     ));
+}
+
+#[test]
+fn what_is_not_a_number_is_refused() {
+    let made = pair(4);
+    let (ways, speed) = (made.held(), vec![Some(1.0); made.moving.len()]);
+    let good = made.motion(&made.goals, &ways, &speed);
+    let here = Stand {
+        way: 0,
+        root_from_scene: HERE,
+    };
+    let refused = |motion: Motion<'_>, stand: Stand| {
+        let asked = |told| matches!(told, KinematicsError::Ask(_));
+        made.kinematics.follow(motion, &[stand]).is_err_and(asked)
+            && made
+                .kinematics
+                .stand(motion, &[stand], None)
+                .is_err_and(asked)
+    };
+    let mut lost = made.goals.clone();
+    lost[2][0].t[1] = f64::NAN;
+    assert!(refused(
+        Motion {
+            goals: &lost,
+            ..good
+        },
+        here
+    ));
+    let never = vec![0.0, 0.1, f64::NAN, 0.3];
+    assert!(refused(
+        Motion {
+            at_s: &never,
+            ..good
+        },
+        here
+    ));
+    let unsaid = vec![Some(f64::NAN); made.moving.len()];
+    assert!(refused(
+        Motion {
+            speed: &unsaid,
+            ..good
+        },
+        here
+    ));
+    let nowhere = Placement {
+        yaw: f64::NAN,
+        ..HERE
+    };
+    assert!(refused(
+        good,
+        Stand {
+            root_from_scene: nowhere,
+            ..here
+        }
+    ));
+}
+
+#[test]
+fn a_joint_that_is_ready_where_it_cannot_be_is_refused_by_name() {
+    let made = pair(4);
+    let (ways, speed) = (made.held(), vec![Some(1.0); made.moving.len()]);
+    let here = Stand {
+        way: 0,
+        root_from_scene: HERE,
+    };
+    let axis = made
+        .kinematics
+        .limits()
+        .iter()
+        .position(Option::is_some)
+        .expect("a joint with limits");
+    let [_, high] = made.kinematics.limits()[axis].expect("limited");
+    let mut ready = made.ready.clone();
+    ready[axis] = high + 0.1;
+    let outside = Motion {
+        ready: &ready,
+        ..made.motion(&made.goals, &ways, &speed)
+    };
+    let told = made
+        .kinematics
+        .follow(outside, &[here])
+        .expect_err("refused");
+    assert!(told.to_string().contains(made.kinematics.joints()[axis]));
 }

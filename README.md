@@ -37,9 +37,12 @@ robot = compose_embodiments(
 
 `PlacedEmbodiment` is where any body stands: in a composition, in a simulated scene, or before a
 motion it follows. A body whose base drives (`body.has_mobile_base`) may also carry the path it
-takes from there, `drives=(Waypoint(at_s, x, y, heading), ...)`; any other body with a path is
-refused. `driving.driving_description(body, within_m=...)` is that body's tree with its base's two
-shifts and its heading as three joints above the root, for a planner that moves both together.
+takes from there, `drives=(Waypoint(at_s, x, y, heading), ...)`, which starts at zero; any other
+body with a path is refused, and so is a tilted one. For a planner that moves a base and its arms
+together, `driving.Scene.of(body, within_m=...)` is the body's tree with the base's two shifts and
+its heading as three joints above it. In a composed cell only what stands on that base goes with
+it. `Scene.placed` turns the planner's answer into `PlacedEmbodiment`s and `Scene.stood` turns
+them back; `Scene.heights` is how high the body may stand, which its `BaseMount` decides.
 
 Put another tool on any arm with `refit`: this body, with that tool on that hand.
 
