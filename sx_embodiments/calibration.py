@@ -575,6 +575,13 @@ class DynamicsCalibration:
             None,
         )
 
+    def trims(self, source: str) -> bool:
+        """Whether this is the fit of digest ``source`` without the parts another one names."""
+        return any(
+            item.kind is EvidenceKind.SEALED_DOCUMENT and item.reference == source
+            for item in self.measurement.evidence
+        )
+
 
 def uncertified_together(calibrations: Mapping[str, DynamicsCalibration]) -> dict[str, str]:
     """Each reference model fit of a robot's set (by name) that would run in a model other than
@@ -595,14 +602,7 @@ def uncertified_together(calibrations: Mapping[str, DynamicsCalibration]) -> dic
                     f" {', '.join(sorted(others))}"
                 )
             continue
-        companions = [
-            key
-            for key, value in others.items()
-            if any(
-                item.kind is EvidenceKind.SEALED_DOCUMENT and item.reference == beside
-                for item in value.measurement.evidence
-            )
-        ]
+        companions = [key for key, value in others.items() if value.trims(beside)]
         if companions != list(others) or len(companions) != 1:
             refused[name] = (
                 f"it was checked beside the trimmed copy of measurement {beside[:12]}, and the"

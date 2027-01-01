@@ -7,9 +7,11 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from sx_contracts import Sha256Digest
 
 np = pytest.importorskip("numpy")
 pytest.importorskip("scipy")
@@ -20,10 +22,14 @@ from sx_embodiments.calibrate.dynamics import RigidBodyTree  # noqa: E402
 from sx_embodiments.calibration import (  # noqa: E402
     CalibrationMethod,
     DynamicsCalibration,
+    Evidence,
+    EvidenceKind,
     JointFriction,
     JointUnitCalibration,
     Measurement,
     OtherCalibration,
+    Residual,
+    ResidualUnit,
     RigidCalibration,
     RigidReference,
     UnitSerial,
@@ -34,7 +40,6 @@ from sx_embodiments.calibration import (  # noqa: E402
 from sx_embodiments.dynamics import (  # noqa: E402
     BodyDynamics,
     DynamicsError,
-    NoFrictionError,
     NoInertialsError,
 )
 from sx_embodiments.embodiment import embodiment_from_definition  # noqa: E402
@@ -42,7 +47,6 @@ from sx_embodiments.friction import (  # noqa: E402
     BamFriction,
     FrictionModel,
     FrictionState,
-    UnknownFrictionError,
 )
 from sx_embodiments.instance import (  # noqa: E402
     InstanceError,
@@ -88,8 +92,8 @@ def test_every_body_says_its_gravity_torque_or_that_it_cannot(name: str) -> None
     assert {joint: replace(torque, armature=None) for joint, torque in still.items()} == held
     # A drive map and a rated product give a joint its rotor's inertia with nothing measured.
     assert {torque.armature for torque in still.values()} <= {None, Source.ACTUATOR_MODEL}
-    with pytest.raises(NoFrictionError):
-        dynamics.friction({dynamics.joints[0]: FrictionState(0.1)})
+    unstated = dynamics.friction({dynamics.joints[0]: FrictionState(0.1)})[dynamics.joints[0]]
+    assert (unstated.value, unstated.friction) == (0.0, None)
     # Each value is the regressor's for the design's own mass properties.
     tree = RigidBodyTree.of(body.urdf_bytes)
     zero = np.zeros(len(tree.axes))
@@ -180,22 +184,21 @@ def test_loaded_friction_reads_the_drive_and_gravity_as_the_station_does() -> No
     )
 
 
-def test_what_nobody_stated_is_refused() -> None:
+def test_a_fit_nothing_can_compute_leaves_the_design_s_torque() -> None:
     body = _body()
     joint = "right_elbow_pitch_joint"
     lugre = FrictionModel("lugre", {"sigma0": 1.0e5})
     fit = DynamicsCalibration(
         body.urdf.sha256, 0.02, (), (JointFriction(joint, lugre),), (), UNMEASURED
     )
-    dynamics = BodyDynamics.of(body, _robot(body, fit))
+    robot = _robot(body, fit)
+    [aside] = robot.set_aside
+    assert aside.calibration == fit and "lugre" in aside.reason
+    dynamics, design = BodyDynamics.of(body, robot), BodyDynamics.of(body)
     rest = dict.fromkeys(dynamics.joints, 0.0)
-    assert dynamics.gravity(rest) == BodyDynamics.of(body).gravity(rest)
-    with pytest.raises(UnknownFrictionError, match="lugre"):
-        dynamics.inverse(rest, {}, {})
-    with pytest.raises(UnknownFrictionError, match="lugre"):
-        dynamics.friction({joint: FrictionState(0.1)})
-    with pytest.raises(NoFrictionError, match="left_elbow_pitch_joint"):
-        dynamics.friction({"left_elbow_pitch_joint": FrictionState(0.1)})
+    assert dynamics.inverse(rest, {joint: 0.3}, {}) == design.inverse(rest, {joint: 0.3}, {})
+    added = dynamics.friction({joint: FrictionState(0.1)})[joint]
+    assert (added.value, added.friction) == (0.0, None)
     with pytest.raises(DynamicsError, match="missing"):
         dynamics.gravity({joint: 0.0})
     with pytest.raises(DynamicsError, match="no_such_joint"):
@@ -224,10 +227,90 @@ def test_a_robot_carries_several_fits_on_disjoint_joints() -> None:
     added = dynamics.friction(dict.fromkeys(dynamics.frictional, state))
     assert added["left_elbow_pitch_joint"].value == pytest.approx(0.4 * math.tanh(0.03 / 0.02))
     assert added["right_elbow_pitch_joint"].value == pytest.approx(0.6 * math.tanh(0.03 / 0.05))
-    with pytest.raises(InstanceError, match=r"measures left_elbow_pitch_joint, which .* too"):
-        _robot(body, left, fit("left_elbow_pitch_joint", 0.5, 0.02))
-    with pytest.raises(InstanceError, match="not on this robot"):
-        resolve(body, nominal_instance(body), ()).with_dynamics(body, (left,), ())
+    # Nothing says which of two undated fits of one joint is newer; the other arm's stays.
+    tied = _robot(body, left, right, fit("left_elbow_pitch_joint", 0.5, 0.02))
+    assert [item.calibration for item in tied.dynamics] == [right]
+    assert len(tied.set_aside) == 2
+    assert all("measures left_elbow_pitch_joint" in item.reason for item in tied.set_aside)
+    elsewhere = resolve(body, nominal_instance(body), ()).with_dynamics(body, (left,), ())
+    assert elsewhere.dynamics == ()
+    assert [item.reason for item in elsewhere.set_aside] == ["part bus:1 is not on this robot"]
+
+
+def _dated(fit: DynamicsCalibration, day: int) -> DynamicsCalibration:
+    return replace(
+        fit, measurement=replace(fit.measurement, measured_at=datetime(2026, 12, day, tzinfo=UTC))
+    )
+
+
+def test_the_newest_fit_that_holds_is_used_whole() -> None:
+    body = _body()
+
+    def fit(day: int, coulomb: float, *joints: str) -> DynamicsCalibration:
+        entries = tuple(JointFriction(joint, BamFriction(coulomb, 0.0).model) for joint in joints)
+        description = Sha256Digest(body.urdf.sha256)
+        return _dated(DynamicsCalibration(description, 0.02, (), entries, (), UNMEASURED), day)
+
+    elbow, roll = "left_elbow_pitch_joint", "left_wrist_roll_joint"
+    old, new = fit(1, 0.4, elbow, roll), fit(2, 0.6, elbow)
+    gone = replace(fit(3, 0.9, elbow), description_sha256=Sha256Digest("0" * 64))
+    robot = _robot(body, old, new, gone)
+    assert [item.calibration for item in robot.dynamics] == [new]
+    # The older fit measured another joint too, and a part of a fit is another model.
+    assert BodyDynamics.of(body, robot).frictional == (elbow,)
+    reasons = {item.measured: item.reason for item in robot.set_aside}
+    assert set(reasons) == {calibration_id(old), calibration_id(gone)}
+    assert reasons[calibration_id(old)].endswith("and the newer is used")
+    assert "another description" in reasons[calibration_id(gone)]
+    # A fit added later is judged with the rest, whatever order they came in.
+    later = _robot(body, new).with_dynamics(body, (gone, old), ())
+    assert (later.dynamics, later.set_aside) == (robot.dynamics, robot.set_aside)
+
+
+def test_a_reference_fit_and_the_fit_it_was_certified_beside_are_used_or_set_aside_as_one() -> None:
+    body = _body()
+    source = "d" * 64
+
+    def fit(
+        day: int, joint: str, method: CalibrationMethod, kind: EvidenceKind | None
+    ) -> DynamicsCalibration:
+        evidence = () if kind is None else (Evidence(kind, source),)
+        entry = JointFriction(joint, BamFriction(0.4, 0.0).model)
+        reference = method is CalibrationMethod.REFERENCE_MODEL_FIT
+        residual = Residual(1e-5, ResidualUnit.NEWTON_METRE) if reference else None
+        at = datetime(2026, 12, day, tzinfo=UTC)
+        measured = Measurement(method, at, residual, evidence)
+        description = Sha256Digest(body.urdf.sha256)
+        return DynamicsCalibration(description, 0.02, (), (entry,), (), measured)
+
+    identified = CalibrationMethod.DYNAMICS_IDENTIFICATION
+    left, right = "left_elbow_pitch_joint", "right_elbow_pitch_joint"
+    trimmed = fit(1, right, identified, EvidenceKind.SEALED_DOCUMENT)
+    arm = fit(2, left, CalibrationMethod.REFERENCE_MODEL_FIT, EvidenceKind.CERTIFIED_BESIDE)
+
+    def used(*fits: DynamicsCalibration) -> set[str]:
+        robot = _robot(body, *fits)
+        assert {item.measured for item in (*robot.dynamics, *robot.set_aside)} == {
+            calibration_id(item) for item in fits
+        }
+        BodyDynamics.of(body, robot)
+        return {item.measured for item in robot.dynamics}
+
+    pair = {calibration_id(trimmed), calibration_id(arm)}
+    assert used(trimmed, arm) == pair
+    assert used(arm) == set()
+    # A newer fit of one of their joints takes the place of both; an older one of neither.
+    newer, older = fit(3, right, identified, None), fit(1, left, identified, None)
+    assert used(trimmed, arm, newer) == {calibration_id(newer)}
+    assert used(trimmed, arm, older) == pair
+    # The trimmed fit is a part of a model, and does not hold without the other part.
+    lost = replace(arm, description_sha256=Sha256Digest("0" * 64))
+    assert used(trimmed, lost) == set()
+    # Two arms certified beside one fit: the newer, with that fit.
+    again = replace(
+        arm, measurement=replace(arm.measurement, measured_at=datetime(2026, 12, 5, tzinfo=UTC))
+    )
+    assert used(trimmed, arm, again) == {calibration_id(trimmed), calibration_id(again)}
 
 
 def _measured(
@@ -287,9 +370,15 @@ def test_a_built_robot_reads_as_a_body_with_its_measurements_applied() -> None:
         BodyDynamics.of(built, robot)
 
 
-def test_a_robot_with_nothing_measured_is_its_design_and_an_impossible_travel_is_refused() -> None:
+def test_a_robot_with_nothing_measured_is_its_design_and_keeps_its_limit_past_a_bad_travel() -> (
+    None
+):
     design = embodiments["so101"]
     assert resolve(design, nominal_instance(design), ()).body(design) is design
-    robot, _, _ = _measured(design, (100.0, 101.0))
-    with pytest.raises(InstanceError, match="outside its limit"):
-        robot.body(design)
+    robot, joint, _ = _measured(design, (100.0, 101.0))
+    [aside] = robot.set_aside
+    assert joint in aside.reason and "outside the joint's own" in aside.reason
+    limits = [
+        Kinematics.of(body.urdf_bytes).joints[joint].limit for body in (design, robot.body(design))
+    ]
+    assert limits[0] == limits[1]

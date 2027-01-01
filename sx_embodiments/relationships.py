@@ -11,8 +11,8 @@ only the design, only the motors, or everything is known::
 **The rule.** A joint's friction, and its rotor inertia, are each the first of these that
 states one:
 
-1. the fit made in place on this robot, unless it was made against another description of the
-   body or another actuator has driven the joint since;
+1. the fit made in place on this robot, unless the robot does not use it or another actuator
+   has driven the joint since;
 2. the installed actuator's own bench calibration;
 3. what is known of its product (:mod:`sx_embodiments.actuators`);
 4. nothing: unknown, never zero.
@@ -25,8 +25,9 @@ joint without a documented drive map takes neither.
 term, or whose rotor inertia is zero, states nothing of it
 (:attr:`~sx_embodiments.calibration.JointFriction.identified_model`), and the next source ranks.
 
-**Another description** sets the whole fit aside, link inertials too
-(:mod:`sx_embodiments.redescription`): its numbers are the parameters of another model.
+**A fit the robot does not use** is set aside whole, link inertials too, and shown with why
+(:attr:`~sx_embodiments.instance.ResolvedInstance.set_aside`): one made against another
+description (:mod:`sx_embodiments.redescription`) gives the parameters of another model.
 
 **A replaced actuator** sets the joint's fit aside, friction and rotor inertia both. The fit's
 link inertials stay in force: they describe the structure the joint carries, and a replacement
@@ -48,14 +49,19 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from .actuators import ActuatorFacts
-from .calibration import CalibrationId, JointFriction, UnitSerial, calibration_id
+from .calibration import (
+    CalibrationId,
+    DynamicsCalibration,
+    JointFriction,
+    UnitSerial,
+    calibration_id,
+)
 from .embodiment import Embodiment
 from .friction import DriveFriction, ShaftFriction
 from .instance import (
     InstanceError,
     ResolvedActuator,
     ResolvedCamera,
-    ResolvedDynamics,
     ResolvedFrame,
     ResolvedInstance,
     ResolvedJoint,
@@ -82,7 +88,7 @@ class Standing(StrEnum):
     IN_FORCE = "in_force"
     OUTRANKED = "outranked"  # it states a value, and a better source does too
     ACTUATOR_REPLACED = "actuator_replaced"  # fitted with another actuator than is installed
-    ANOTHER_DESCRIPTION = "another_description"  # fitted against another description of the body
+    SET_ASIDE = "set_aside"  # the robot does not use the fit (``ResolvedInstance.set_aside``)
     NO_DRIVE_MAP = "no_drive_map"  # an actuator's number, and no ratio to carry it through
     NOT_STATED = "not_stated"  # it says nothing of this
 
@@ -241,7 +247,7 @@ def robot_relationships(
     facts: Callable[[str], ActuatorFacts | None],
 ) -> RobotRelationships:
     fitted = robot.instance.fitted(embodiment)
-    fits = {item.joint: (fit, item) for fit in robot.dynamics for item in fit.calibration.joints}
+    fits = _fits(robot)
     slots = {joint.slot: joint for joint in robot.joints}
     benched = {item.slot: item for item in robot.actuators}
     joints: list[JointRelation] = []
@@ -255,24 +261,21 @@ def robot_relationships(
                 coordinate.axis.actuation,
                 slots.get(actuator),
                 slots.get(Slot(SlotKind.ENCODER, place)),
-                fits.get(name),
+                fits.get(name, ()),
                 benched.get(actuator),
                 facts,
             )
         )
     held = {joint.joint for joint in joints}
+    # A fit in use names only joints this body has; one set aside may name another body's.
     joints.extend(
-        _joint(name, None, None, None, None, fits[name], None, facts)
-        for name in sorted(set(fits) - held)
+        _joint(name, None, None, None, None, found, None, facts)
+        for name, found in sorted(fits.items(), key=lambda entry: entry[0])
+        if name not in held and found[0].used
     )
     declared = {camera.name for camera in embodiment.cameras}
     frames = {camera.name: str(camera.frame) for camera in fitted.cameras}
-    masses = {
-        item.link: fit.measured
-        for fit in robot.dynamics
-        if fit.holds
-        for item in fit.calibration.links
-    }
+    masses = {item.link: fit.measured for fit in robot.dynamics for item in fit.calibration.links}
     members: dict[str, list[str]] = {}
     for joint in joints:
         if joint.component is not None:
@@ -326,13 +329,40 @@ def _links(embodiment: Embodiment, fitted: Mapping[str, CalibrationId]) -> list[
     ]
 
 
+@dataclass(frozen=True, slots=True)
+class _InPlace:
+    """What one fit made in place says of one joint, and whether the robot uses the fit."""
+
+    measured: CalibrationId
+    stiction_velocity: float
+    joint: JointFriction
+    used: bool
+
+
+def _fits(robot: ResolvedInstance) -> dict[str, tuple[_InPlace, ...]]:
+    """Every fit of each joint, the one in use first."""
+    found: dict[str, list[_InPlace]] = {}
+    carried = [(item.measured, item.calibration, True) for item in robot.dynamics]
+    carried += [
+        (item.measured, item.calibration, False)
+        for item in robot.set_aside
+        if isinstance(item.calibration, DynamicsCalibration)
+    ]
+    for measured, fit, used in carried:
+        for joint in fit.joints:
+            found.setdefault(joint.joint, []).append(
+                _InPlace(measured, fit.stiction_velocity, joint, used)
+            )
+    return {joint: tuple(fits) for joint, fits in found.items()}
+
+
 def _joint(
     name: str,
     component: str | None,
     actuation: ActuationBinding | None,
     actuator: ResolvedJoint | None,
     encoder: ResolvedJoint | None,
-    fit: tuple[ResolvedDynamics, JointFriction] | None,
+    fits: tuple[_InPlace, ...],
     bench: ResolvedActuator | None,
     facts: Callable[[str], ActuatorFacts | None],
 ) -> JointRelation:
@@ -351,25 +381,30 @@ def _joint(
     product = named or (next(iter(design)) if len(set(design)) == 1 else None)
     known = facts(product) if product is not None else None
 
-    def fitted[T](value: T | None) -> Considered[T]:
-        """What a fit says of a quantity it can identify. One that covers the joint and did not
-        identify it is named; with no ``calibration`` no fit covers the joint."""
-        if fit is None:
-            return Considered(Source.ROBOT_FIT, Standing.NOT_STATED, None)
-        if value is None:
-            return Considered(Source.ROBOT_FIT, Standing.NOT_STATED, None, fit[0].measured)
-        identity = Identity.of(fit[1].actuator, installed)
-        standing = Standing.IN_FORCE
-        if not fit[0].holds:
-            standing = Standing.ANOTHER_DESCRIPTION
-        elif identity is Identity.REPLACED:
-            standing = Standing.ACTUATOR_REPLACED
-        return Considered(
-            Source.ROBOT_FIT, standing, value, fit[0].measured, fit[1].actuator, identity
-        )
+    def fitted[T](stated: Callable[[_InPlace], T | None]) -> tuple[Considered[T], ...]:
+        """What each fit says of a quantity it can identify. One that covers the joint and did
+        not identify it is named; with no ``calibration`` no fit covers the joint."""
+        found: list[Considered[T]] = []
+        for fit in fits:
+            value = stated(fit)
+            if value is None:
+                found.append(Considered(Source.ROBOT_FIT, Standing.NOT_STATED, None, fit.measured))
+                continue
+            identity = Identity.of(fit.joint.actuator, installed)
+            standing = Standing.IN_FORCE
+            if not fit.used:
+                standing = Standing.SET_ASIDE
+            elif identity is Identity.REPLACED:
+                standing = Standing.ACTUATOR_REPLACED
+            found.append(
+                Considered(
+                    Source.ROBOT_FIT, standing, value, fit.measured, fit.joint.actuator, identity
+                )
+            )
+        return tuple(found) or (Considered(Source.ROBOT_FIT, Standing.NOT_STATED, None),)
 
     def sources[S, T](
-        in_place: Considered[T],
+        in_place: tuple[Considered[T], ...],
         measured: S | None,
         typical: S | None,
         carry: Callable[[S], T | None],
@@ -392,7 +427,7 @@ def _joint(
             )
         if known is not None and typical is not None:
             model = replace(carried(Source.ACTUATOR_MODEL, typical), reference=known.reference)
-        return Resolution[T].of((in_place, unit, model))
+        return Resolution[T].of((*in_place, unit, model))
 
     def friction(shaft: ShaftFriction) -> DriveFriction | None:
         return DriveFriction(shaft, ratio) if ratio is not None else None
@@ -411,23 +446,25 @@ def _joint(
         named,
         sources(
             fitted(
-                DriveFriction(fit[1].shaft(fit[0].calibration.stiction_velocity))
-                if fit is not None and fit[1].identified_model is not None
-                else None
+                lambda fit: (
+                    DriveFriction(fit.joint.shaft(fit.stiction_velocity))
+                    if fit.joint.identified_model is not None
+                    else None
+                )
             ),
             own.friction if own is not None else None,
             known.friction if known is not None else None,
             friction,
         ),
         sources(
-            fitted(fit[1].identified_armature if fit is not None else None),
+            fitted(lambda fit: fit.joint.identified_armature),
             own.armature if own is not None else None,
             known.armature if known is not None else None,
             armature,
         ),
         sources(
             # No fit made in place identifies it.
-            Considered(Source.ROBOT_FIT, Standing.NOT_STATED, None),
+            (Considered(Source.ROBOT_FIT, Standing.NOT_STATED, None),),
             own.torque_constant if own is not None else None,
             known.torque_constant if known is not None else None,
             lambda constant: constant,

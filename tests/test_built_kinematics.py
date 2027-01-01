@@ -1,6 +1,7 @@
 """A built unit's tree is its description with every measured rigid edge where it was measured."""
 
 import math
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -22,7 +23,7 @@ from sx_embodiments.calibration import (
     RigidCalibration,
     RigidReference,
 )
-from sx_embodiments.instance import InstanceError, RobotConfiguration, resolve
+from sx_embodiments.instance import RobotConfiguration, resolve
 from sx_embodiments.kinematics import Kinematics, Transform, compose, from_xyz_rpy, invert
 from sx_embodiments.known import realsense
 
@@ -77,14 +78,43 @@ def test_nested_measurements_all_hold_whatever_order_they_are_kept_in() -> None:
         assert built.pose(WRIST, TCP) == pytest.approx(tcp, abs=1e-12)
 
 
-def test_measurements_that_cannot_both_hold_are_refused() -> None:
+def test_of_measurements_that_cannot_both_hold_the_newer_stands() -> None:
     design = Kinematics.of(BODY.urdf_bytes)
     off = from_xyz_rpy((0.005, 0.0, 0.0), (0.0, 0.0, 0.0))
     # Both place the one joint that hangs the tool point, and disagree about where.
     from_wrist = _edge(WRIST, TCP, compose(design.pose(WRIST, TCP), off))
     from_base = _edge(BASE, TCP, design.pose(BASE, TCP))
-    with pytest.raises(InstanceError, match="cannot stand where it was measured"):
-        _built(from_wrist, from_base)
+    assert _built(from_wrist, from_base).pose(WRIST, TCP) == design.pose(WRIST, TCP)
+    newer = replace(
+        from_wrist,
+        measurement=replace(MEASURED, measured_at=datetime(2027, 1, 1, tzinfo=UTC)),
+    )
+    for edges in ((newer, from_base), (from_base, newer)):
+        built = _built(*edges)
+        assert built.pose(WRIST, TCP) == pytest.approx(newer.parent_from_child)
+    again = replace(newer, parent_from_child=from_base.parent_from_child)
+    robot = resolve(
+        BODY, RobotConfiguration.of(BODY.id, {}, (newer, from_base)), (newer, from_base)
+    )
+    [aside] = robot.set_aside
+    assert aside.calibration == from_base
+    assert "cannot stand where it was measured" in aside.reason
+    # The same edge measured twice is one or the other, never both.
+    assert _built(newer, again).pose(WRIST, TCP) == design.pose(WRIST, TCP)
+
+
+def test_an_edge_that_is_not_rigid_leaves_the_design_s_and_every_other_edge() -> None:
+    design = Kinematics.of(BODY.urdf_bytes)
+    good = compose(design.pose(WRIST, BASE), from_xyz_rpy((0.004, 0.0, 0.0), (0.0, 0.0, 0.0)))
+    moving = _edge("base_link", TCP, design.pose(WRIST, TCP))
+    built = _built(moving, _edge(WRIST, BASE, good))
+    assert built.pose(WRIST, BASE) == pytest.approx(good)
+    rest = dict.fromkeys(design.independent, 0.0)
+    assert built.pose(BASE, TCP, rest) == design.pose(BASE, TCP, rest)
+    # The whole body still reads as one: what draws it and what reaches with it are given it.
+    edges = (moving,)
+    robot = resolve(BODY, RobotConfiguration.of(BODY.id, {}, edges), edges)
+    assert robot.body(BODY) is BODY and len(robot.set_aside) == 1
 
 
 def test_a_limit_the_description_cannot_state_is_left_out_not_refused() -> None:

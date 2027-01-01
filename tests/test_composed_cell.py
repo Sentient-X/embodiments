@@ -10,6 +10,7 @@ import typing
 from datetime import UTC, datetime
 
 import pytest
+from sx_contracts import Sha256Digest
 from sx_contracts.identity import JsonValue
 from sx_geometry.frames import Direction as Side
 
@@ -25,8 +26,10 @@ from sx_embodiments.anatomy import anatomy
 from sx_embodiments.calibration import (
     CalibrationMethod,
     CameraUnitCalibration,
+    DynamicsCalibration,
     Evidence,
     EvidenceKind,
+    JointFriction,
     JointUnitCalibration,
     Measurement,
     Residual,
@@ -39,6 +42,7 @@ from sx_embodiments.calibration import (
 from sx_embodiments.composition import compose_document
 from sx_embodiments.errors import CompositionError, EmbodimentSchemaError
 from sx_embodiments.frames import FrameDeclarationError, root_axes, sides
+from sx_embodiments.friction import BamFriction
 from sx_embodiments.instance import (
     InstanceError,
     MemberInstance,
@@ -260,6 +264,33 @@ def test_a_members_units_and_measurements_follow_it_into_the_cell() -> None:
     assert built.pose("assembly", moved.frame, rest) != pytest.approx(
         design.pose("assembly", moved.frame, rest), abs=1e-6
     )
+
+
+def test_what_a_member_sets_aside_the_cell_sets_aside() -> None:
+    arm, cell = embodiments["so101"], _cell()
+    left = _built_so101("so101-0007")
+    _, mount = left.calibrations
+    assert isinstance(mount, RigidCalibration)
+    # Made against an earlier description: on the cell's it would be another transform.
+    stale = dataclasses.replace(mount, description_sha256=Sha256Digest("0" * 64))
+    joint = arm.joint_names[0]
+    fit = DynamicsCalibration(
+        Sha256Digest("0" * 64),
+        0.02,
+        (),
+        (JointFriction(joint, BamFriction(0.4, 0.0).model),),
+        (),
+        MEASURED,
+    )
+    selected = (stale, fit)
+    member = MemberInstance(
+        RobotConfiguration.of(arm.id, {}, selected),
+        (*selected, mount),  # the record does not use the last
+    )
+    configuration, calibrations = compose_instances(cell, {"left": member})
+    resolved = resolve(cell, configuration, calibrations)
+    assert len(calibrations) == 2 and len(resolved.set_aside) == 2
+    assert resolved.frames == () and resolved.dynamics == ()
 
 
 def test_instances_that_are_not_the_members_are_refused() -> None:

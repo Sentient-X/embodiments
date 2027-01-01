@@ -10,9 +10,11 @@
 Every joint's answer says whose numbers it rests on: mass properties are the description's
 estimates or a :class:`~sx_embodiments.calibration.DynamicsCalibration` fitted on this robot,
 and friction and rotor inertia are the fit's, the installed motor's or its product's, by the one
-rule of :mod:`sx_embodiments.relationships`. What nobody stated is refused, never answered as
-zero: a body whose description carries no mass (:class:`NoInertialsError`), friction nobody
-stated (:class:`NoFrictionError`), friction of a kind this process has no law for
+rule of :mod:`sx_embodiments.relationships`. No calibration refuses an answer: one the robot does
+not use (:attr:`~sx_embodiments.instance.ResolvedInstance.set_aside`) leaves the design's numbers,
+and a joint whose friction nobody stated has none in its torque and says so with no source. What
+has no answer is a body whose description carries no mass (:class:`NoInertialsError`) and a
+product registered with a friction this process has no law for
 (:class:`~sx_embodiments.friction.UnknownFrictionError`).
 
 These are estimates. A controller feeds friction forward only on :attr:`BodyDynamics.actionable`
@@ -46,10 +48,6 @@ class DynamicsError(EmbodimentError):
 
 class NoInertialsError(DynamicsError):
     """The description gives nothing a joint carries any mass, so its load is unknown."""
-
-
-class NoFrictionError(DynamicsError):
-    """Neither this robot, its motor nor that motor's product states a joint's friction."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,14 +87,12 @@ class BodyDynamics:
         gravity: tuple[float, float, float] = UPRIGHT,
         facts: Callable[[str], ActuatorFacts | None] = actuator_facts,
     ) -> BodyDynamics:
-        """The design's dynamics, or ``instance``'s: every fit it carries applied over them.
+        """The design's dynamics, or ``instance``'s: every fit it uses applied over them.
         ``facts`` answers what is known of a motor's product."""
         if instance is None:
             instance = resolve(embodiment, nominal_instance(embodiment), ())
         elif instance.instance.embodiment != embodiment.id:
             raise InstanceError("the instance is of a different embodiment")
-        elif not all(item.holds for item in instance.dynamics):
-            raise InstanceError("a dynamics calibration was identified against another description")
         tree = RigidBodyTree.of(embodiment.urdf_bytes)
         fits = tuple(item.calibration for item in instance.dynamics)
         fitted = {item.link for fit in fits for item in fit.links}
@@ -114,11 +110,6 @@ class BodyDynamics:
             raise NoInertialsError(
                 f"{embodiment.name}: no joint carries a link its description gives mass, so its "
                 "gravity and inertia are unknown"
-            )
-        followers = sorted({item.joint for fit in fits for item in fit.joints} - set(tree.axes))
-        if followers:
-            raise DynamicsError(
-                f"friction is identified for joints that follow another: {followers}"
             )
         joints = instance.relationships(embodiment, facts).joints
         return cls(
@@ -161,11 +152,9 @@ class BodyDynamics:
 
     def friction(self, states: Mapping[str, FrictionState]) -> dict[str, JointTorque]:
         """The torque each named joint's drive adds against its friction in the state given for
-        it: the feed-forward's, so zero dry friction at rest, where its direction is unknown."""
+        it: the feed-forward's, so zero dry friction at rest, where its direction is unknown.
+        A joint not in :attr:`frictional` adds nothing, and its ``friction`` source is ``None``."""
         self._require(states)
-        unstated = sorted(set(states) - set(self.frictional))
-        if unstated:
-            raise NoFrictionError(f"nobody stated the friction of {unstated}")
         added: dict[str, JointTorque] = {}
         for joint, state in states.items():
             value, source = self._against_friction(joint, state)
