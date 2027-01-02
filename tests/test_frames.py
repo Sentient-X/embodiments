@@ -122,6 +122,12 @@ def test_the_declared_front_agrees_with_the_body(name: str) -> None:
             np.testing.assert_array_equal(pose, np.eye(4))
             continue
         image_right, image_down, view = pose[:3, :3].T
+        if name == "bimanual-b601-yubi" and frame == "top_camera":
+            # The overhead imager looks down, with image right toward the robot rear.
+            assert view @ -up > 0.99
+            assert image_right @ -forward > 0.99
+            assert image_down @ left > 0.99
+            continue
         assert view @ forward > 0.5, (name, frame, view)
         assert image_right @ -left > 0.5, (name, frame, image_right)
         assert image_down @ -up > 0.5, (name, frame, image_down)

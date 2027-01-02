@@ -47,7 +47,7 @@ from sx_embodiments.known.yubi_parallel import (
 )
 from sx_embodiments.layout import CoordinateUnit
 from sx_embodiments.mechanical import Box, InterfaceId, Module, ModuleId, Slot, rigid_module
-from sx_embodiments.parts import ChainSpec, DeviceSpec, GripperSpec, Limb
+from sx_embodiments.parts import CameraSpec, ChainSpec, DeviceSpec, GripperSpec, Limb
 
 BODIES: Final = {**dict(embodiments), **dict(development_embodiments)}
 #: Definitions with no tool on an arm: a person carries their hands, or they have none.
@@ -166,9 +166,19 @@ def test_every_other_part_stays(name: str) -> None:
         return [c for c in components if c.instance not in gone]
 
     new = {hand.tool.component for hand in anatomy(refitted).hands}
-    assert rest(refitted.components, new) == rest(body.components, jaws)
+    # A camera carried by the removed tool goes with it. Arm-mounted cameras stay.
+    carried = {
+        c.instance
+        for c in body.components
+        if isinstance(c.part, CameraSpec)
+        and isinstance(c.mount, MountedOn)
+        and c.mount.parent in jaws
+    }
+    assert not carried.intersection(c.instance for c in refitted.components)
+    retained = tuple(rest(body.components, carried))
+    assert rest(refitted.components, new) == rest(retained, jaws)
     if jaws and len(jaws) == len(new):
-        order = [c.instance in jaws for c in body.components]
+        order = [c.instance in jaws for c in retained]
         assert [c.instance in new for c in refitted.components] == order
     old, now = Kinematics.of(body.urdf_bytes), Kinematics.of(refitted.urdf_bytes)
     # A free joint is a placement, not a position: two bodies are compared below it.
@@ -311,6 +321,7 @@ def test_hinged_jaws_grasp_in_the_plane_they_swing_in() -> None:
                 assert abs(_dot((x, y, z), joint.axis)) < math.sin(math.radians(0.1)), name
                 found.add(name)
     assert found == {
+        "bimanual-b601-yubi",
         "so101",
         "bimanual-so101",
         "sentient-humanoid",

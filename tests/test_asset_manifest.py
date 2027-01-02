@@ -54,6 +54,7 @@ def test_every_row_keeps_its_directory_audience() -> None:
         "yubi_description",
         "yubi_parallel_description",
         "piper_umi_description",
+        "b601_yubi",
     }
 
 
@@ -118,6 +119,16 @@ def test_no_row_carries_a_union_of_sibling_licences() -> None:
     assert asset_manifest()[d405].license_id == "Apache-2.0 AND LicenseRef-Sentient-Proprietary"
     assert asset_manifest()[d405].audience is AssetAudience.ENTITLED
     joined.remove(d405)
+    # The station is supplied as one assembly under the B601 and YUBI terms.
+    station = {p for p in joined if p.startswith("b601_yubi/")}
+    assert "b601_yubi/b601_station.urdf" in station
+    for path in station:
+        assert (
+            asset_manifest()[path].license_id
+            == "CERN-OHL-W-2.0 AND LicenseRef-Sentient-Proprietary"
+        )
+        assert asset_manifest()[path].audience is AssetAudience.ENTITLED
+        joined.remove(path)
     # These declarations compose the public original core/head with proprietary
     # corrected arms. They are intentionally entitled; sibling files gain no license.
     assert set(joined) == {

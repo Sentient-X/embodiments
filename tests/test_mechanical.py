@@ -9,8 +9,9 @@ import pytest
 
 from sx_embodiments.assembly import Pose, Subtree
 from sx_embodiments.assets import asset_manifest, asset_root, description_asset_uri
-from sx_embodiments.compose import Component, MountedOn, RootMount
+from sx_embodiments.compose import Component, MountedOn, RootMount, state_space
 from sx_embodiments.composition import compose_build
+from sx_embodiments.description import joint_names
 from sx_embodiments.errors import CompositionError, InterfaceMismatchError, SocketError
 from sx_embodiments.kinematics import Kinematics, Transform, compose, from_xyz_rpy
 from sx_embodiments.known import definitions, embodiments, modules
@@ -37,7 +38,7 @@ from sx_embodiments.mechanical import (
     rigid_module,
     source,
 )
-from sx_embodiments.parts import ChainSpec, GripperSpec, MobileBaseSpec
+from sx_embodiments.parts import GripperSpec
 
 ISO = InterfaceId("iso-9409-1-50-4-m6")
 THREAD = InterfaceId("unc-1-4-20")
@@ -111,12 +112,10 @@ def _alone(module: Module) -> Build:
 
 def _owners(urdf: bytes, module: Module) -> dict[str, str]:
     """Which of a module's components each joint of its description is the motion of."""
-    owners: dict[str, str] = {}
-    for component in _alone(module).components():
-        part = component.part
-        if isinstance(part, ChainSpec | GripperSpec | MobileBaseSpec):
-            for axis in part.layout.axes:
-                owners[axis.name] = component.instance
+    components = _alone(module).components()
+    state = state_space(str(module.module_id), components)
+    names = joint_names(components, state, urdf)
+    owners = {name: str(axis.instance) for name, axis in zip(names, state.coordinates, strict=True)}
     for joint in ET.fromstring(urdf).findall("joint"):
         mimic = joint.find("mimic")
         if mimic is not None and mimic.get("joint") in owners:

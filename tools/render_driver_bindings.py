@@ -62,7 +62,7 @@ from sx_embodiments.instance import (
     resolve,
 )
 from sx_embodiments.kinematics import KinematicsError
-from sx_embodiments.known import tool_points_checked_of
+from sx_embodiments.known import motion_blocked, tool_points_checked_of
 from sx_embodiments.known.humanoid import (
     HEAD_INFRARED_RIG,
     SENTIENT_HUMANOID_UPPER_BODY_INFRARED_BUILD,
@@ -416,8 +416,8 @@ BIMANUAL_ARM_MOTION = {
 
 
 def driven_bodies() -> list[str]:
-    """Every registered body, released or in development, with a driven joint, by name."""
-    names = [*embodiments, *development_embodiments]
+    """Never emit a driver for a development body known to exceed its holding torque."""
+    names = [*embodiments, *(name for name in development_embodiments if not motion_blocked(name))]
     return sorted(name for name in names if driven_axes(registered(name)))
 
 
