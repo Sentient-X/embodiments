@@ -23,6 +23,7 @@ CAMERA_MODELS: Final = {
     for record in (
         CameraModel(SensorModel("uvc_mono"), "UVC monochrome camera"),
         CameraModel(SensorModel("realsense_d405"), "Intel RealSense D405"),
+        CameraModel(SensorModel("realsense_d415"), "Intel RealSense D415"),
         CameraModel(SensorModel("realsense_d435"), "Intel RealSense D435"),
         CameraModel(SensorModel("realsense_d435i"), "Intel RealSense D435i"),
         CameraModel(SensorModel("quest3_rgb"), "Meta Quest 3 passthrough RGB"),

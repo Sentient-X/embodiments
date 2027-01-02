@@ -167,6 +167,13 @@ MECHANICAL_INTERFACES: Final[Mapping[InterfaceId, MechanicalInterface]] = {
             face=Pose(),
         ),
         MechanicalInterface(
+            InterfaceId("agilex-piper-x-flange"),
+            "AgileX PiPER X wrist flange",
+            "agilexrobotics/agx_arm_urdf piper_x_with_gripper_description, flange_joint",
+            # link6 ends at its own origin, and the gripper's fingers close along its x.
+            face=Pose(rpy=(0.0, 0.0, math.pi / 2)),
+        ),
+        MechanicalInterface(
             InterfaceId("seeed-b601-flange"),
             "Seeed reBot B601-DM wrist flange",
             "Seeed-Projects/reBotArmController_ROS2 reBot_B601_DM_with_gripper, gripper_joint",

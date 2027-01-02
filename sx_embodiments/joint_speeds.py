@@ -63,6 +63,8 @@ STAND_INS: Final = (
         4.8,
         "the description writes 4.8 on every joint but the fingers, 4.8 m/s on its lift included",
     ),
+    StandInSpeed(("piper-x-arm",), 5.0, "the description writes 5 on every joint of the arm"),
+    StandInSpeed(("agx-gripper",), 3.0, "the description writes 3 on the jaw, which is 3 m/s"),
 )
 #: What a rating through a linkage leaves out.
 LINKAGE: Final = (

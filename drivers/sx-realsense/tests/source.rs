@@ -100,6 +100,53 @@ fn the_head_colour_stream_is_one_device_imager_at_its_planned_raster() {
 }
 
 #[test]
+fn a_cell_with_a_d415_and_two_d405s_is_three_devices_each_at_its_planned_raster() {
+    let plan = document(PLANS, "bimanual-piperx");
+    let instance = plan["instance"].as_str().expect("instance");
+    let tracks = MediaPlan::parse(&plan.to_string(), instance)
+        .expect("plan")
+        .tracks;
+    let opened: Vec<_> = tracks
+        .iter()
+        .map(|track| {
+            let request = CaptureRequest::for_track(track, Emitter::Off).expect("request");
+            assert_eq!((request.fps, request.device_fps), (15, 15));
+            assert_eq!(request.views.len(), 1);
+            assert_eq!(request.views[0].stream, Stream::Color);
+            assert_eq!(
+                (request.views[0].width, request.views[0].height),
+                (1280, 720)
+            );
+            (
+                track.track.as_str(),
+                track.views[0].model.as_str(),
+                request.serial,
+            )
+        })
+        .collect();
+    assert_eq!(
+        opened,
+        [
+            (
+                "overhead_camera_color",
+                "realsense_d415",
+                "349222064651".to_owned()
+            ),
+            (
+                "left_wrist_camera_color",
+                "realsense_d405",
+                "352122273326".to_owned()
+            ),
+            (
+                "right_wrist_camera_color",
+                "realsense_d405",
+                "352122273137".to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
 fn the_infrared_pair_is_one_exposure_and_interleaving_publishes_the_dark_frames() {
     let plan = document(PLANS, "humanoid-head-infrared");
     let request = CaptureRequest::for_track(&track(&plan), Emitter::Interleaved).expect("pair");

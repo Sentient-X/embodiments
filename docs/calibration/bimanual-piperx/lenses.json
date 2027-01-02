@@ -1,0 +1,107 @@
+[
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "camera_unit",
+    "unit": "352122273326/color",
+    "width": 1280,
+    "height": 720,
+    "image_from_camera": [
+      652.9169921875,
+      0.0,
+      627.770751953125,
+      0.0,
+      651.017333984375,
+      366.230224609375,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "distortion_model": "plumb_bob",
+    "distortion_coefficients": [
+      -0.05082766339182854,
+      0.05574805289506912,
+      -6.0968877733103e-06,
+      0.00036964041646569967,
+      -0.01757265441119671
+    ],
+    "measurement": {
+      "method": "vendor_factory",
+      "measured_at": null,
+      "residual": null,
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "53fc6d00b4b9d7a52ba6d31bce1b189e31821a0e024cec4e1a3dc319e54e590e"
+        }
+      ]
+    }
+  },
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "camera_unit",
+    "unit": "352122273137/color",
+    "width": 1280,
+    "height": 720,
+    "image_from_camera": [
+      650.4652099609375,
+      0.0,
+      632.3841552734375,
+      0.0,
+      648.8499145507812,
+      351.56402587890625,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "distortion_model": "plumb_bob",
+    "distortion_coefficients": [
+      -0.050040844827890396,
+      0.06225333362817764,
+      0.0003716002102009952,
+      0.00040786422323435545,
+      -0.021507851779460907
+    ],
+    "measurement": {
+      "method": "vendor_factory",
+      "measured_at": null,
+      "residual": null,
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "53fc6d00b4b9d7a52ba6d31bce1b189e31821a0e024cec4e1a3dc319e54e590e"
+        }
+      ]
+    }
+  },
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "camera_unit",
+    "unit": "349222064651/color",
+    "width": 1280,
+    "height": 720,
+    "image_from_camera": [
+      908.6689453125,
+      0.0,
+      628.5462036132812,
+      0.0,
+      908.0550537109375,
+      349.7356262207031,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "distortion_model": "none",
+    "distortion_coefficients": [],
+    "measurement": {
+      "method": "vendor_factory",
+      "measured_at": null,
+      "residual": null,
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "53fc6d00b4b9d7a52ba6d31bce1b189e31821a0e024cec4e1a3dc319e54e590e"
+        }
+      ]
+    }
+  }
+]

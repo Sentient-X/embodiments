@@ -1,6 +1,6 @@
 # sx-realsense
 
-Intel RealSense D400 cameras (D405, D435, D435i) as the media plan's `FrameSource`s, through
+Intel RealSense D400 cameras (D405, D415, D435, D435i) as the media plan's `FrameSource`s, through
 librealsense2's own SDK ([`realsense-rust`](https://gitlab.com/tangram-vision/oss/realsense-rust)
 1.3.0, Apache-2.0), which the `sdk` feature turns on. Without it the crate builds anywhere, and
 every rule below is tested against recorded framesets.

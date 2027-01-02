@@ -47,6 +47,7 @@ from sx_embodiments.calibration import (
     JointUnitCalibration,
     Measurement,
     UnitSerial,
+    calibration_from_dict,
 )
 from sx_embodiments.composition import compose_build
 from sx_embodiments.embodiment import Embodiment
@@ -123,6 +124,8 @@ MEDIA = ROOT / "drivers/sx-embodiment-drivers/tests/fixtures/media-plans.json"
 REALSENSE_MEDIA = ROOT / "drivers/sx-realsense/tests/fixtures/media-plans.json"
 #: A placeholder device serial for the humanoid's head D435.
 HEAD_D435 = "923322071108"
+#: One built bimanual-piperx cell: its robot configuration and the calibrations it selects.
+PIPER_X_CELL = ROOT / "docs/calibration/bimanual-piperx"
 UVC_MEDIA = ROOT / "drivers/sx-uvc-stereo/tests/fixtures/media-plans.json"
 #: The static upper body's ZED 2i, and the factory record Stereolabs publishes for its serial.
 HEAD_ZED = "30371653"
@@ -213,8 +216,24 @@ def media() -> str:
     return json.dumps(document, indent=2) + "\n"
 
 
+def piper_x_cell() -> object:
+    """The media plan of the committed bimanual-piperx cell: two wrist D405s and an overhead
+    D415, each placed by its unit and with its measured lens."""
+    body = registered("bimanual-piperx")
+    calibrations = tuple(
+        calibration_from_dict(document)
+        for name in ("lenses.json", "calibration.json")
+        for document in json.loads((PIPER_X_CELL / name).read_text())
+    )
+    instance = RobotConfiguration.from_dict(
+        json.loads((PIPER_X_CELL / "configuration.json").read_text())
+    )
+    return media_document(body, resolve(body, instance, calibrations), NO_RIG)
+
+
 def realsense_media() -> str:
-    """The humanoid's head D435 with its imagers placed: colour, and the infrared pair."""
+    """The humanoid's head D435 with its imagers placed: colour, and the infrared pair. And
+    the bimanual-piperx cell's three colour cameras."""
     colour = embodiments["sentient-humanoid-upper-body"]
     infrared = compose_build(
         SENTIENT_HUMANOID_UPPER_BODY_INFRARED_BUILD,
@@ -237,6 +256,7 @@ def realsense_media() -> str:
             {"head_left": f"{HEAD_D435}/infrared_1", "head_right": f"{HEAD_D435}/infrared_2"},
             HEAD_INFRARED_RIG,
         ),
+        "bimanual-piperx": piper_x_cell(),
     }
     return json.dumps(document, indent=2) + "\n"
 

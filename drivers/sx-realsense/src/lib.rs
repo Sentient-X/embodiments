@@ -1,4 +1,4 @@
-//! Intel RealSense D400 cameras (D405, D435, D435i) as media-plan [`FrameSource`]s.
+//! Intel RealSense D400 cameras (D405, D415, D435, D435i) as media-plan [`FrameSource`]s.
 //!
 //! A station publishes what its robot's [`MediaPlan`] names. A planned track whose views are
 //! RealSense imagers becomes one [`CaptureRequest`] ([`CaptureRequest::for_track`]): which

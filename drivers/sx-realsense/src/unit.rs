@@ -5,7 +5,12 @@ use std::fmt;
 use thiserror::Error;
 
 /// The camera-model registry ids (`sx_embodiments.cameras`) this crate captures.
-pub const REALSENSE_MODELS: [&str; 3] = ["realsense_d405", "realsense_d435", "realsense_d435i"];
+pub const REALSENSE_MODELS: [&str; 4] = [
+    "realsense_d405",
+    "realsense_d415",
+    "realsense_d435",
+    "realsense_d435i",
+];
 
 /// One imager stream of a D400 device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
