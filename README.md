@@ -736,6 +736,12 @@ another bus's holds (`Chains`, `Composite`), and a joint already held keeps its 
 motor is watched against its rated thermal limit and torque (`rest::heat`, `rest::effort`). A
 plain `stop` still releases everything: what a deliberate Park ends with at its rest pose.
 
+**A Stop ends an enable between motors.** The caller gives a chain one flag
+(`ActuatorChain::heed_stop`), and every chain reads it before each actuator it enables: a Stop
+called while a body is enabling waits for the one motor each bus is on, not for the group. The
+command fails and the caller stops the chain. The Piper's controller enables all its channels
+with one frame, so there the flag is read before that frame.
+
 A bus crate is a translation of its vendor's own driver — the same structure, names, frames,
 clamps and command order — pinned to transcripts recorded by running that driver, with each
 departure listed in the ported module's header. A crate that composes a known body embeds the

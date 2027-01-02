@@ -67,6 +67,8 @@ pub mod leader;
 pub mod replay;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -1878,6 +1880,9 @@ impl ActuatorChain for Unopened {
         Axes::new()
     }
 
+    /// It enables nothing.
+    fn heed_stop(&mut self, _stop: Arc<AtomicBool>) {}
+
     /// A disable sent where the bridge is held; nothing proves these actuators stopped.
     fn stop(&mut self) -> StopReport {
         self.disable();
@@ -2721,6 +2726,10 @@ where
 
     fn set_feedforward_limits(&mut self, limits: &[FeedforwardLimit]) -> Result<(), BusError> {
         self.0.set_feedforward_limits(limits).map_err(Into::into)
+    }
+
+    fn heed_stop(&mut self, stop: Arc<AtomicBool>) {
+        self.0.heed_stop(stop);
     }
 
     fn stop(&mut self) -> StopReport {

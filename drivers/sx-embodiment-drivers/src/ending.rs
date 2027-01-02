@@ -764,6 +764,8 @@ mod tests {
             self.command(joints)
         }
 
+        fn heed_stop(&mut self, _stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
+
         fn stop(&mut self) -> StopReport {
             self.stops += 1;
             StopReport {

@@ -29,6 +29,8 @@
 //! doubling to [`SENSE_RETRY_MAX`]) before asking again, so a dead motor costs a control loop
 //! one short answer wait now and then, not every tick.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use crate::axes::Axes;
@@ -562,6 +564,10 @@ impl<C: ActuatorChain> ActuatorChain for Masked<C, C::Feedback> {
             .collect()
     }
 
+    fn heed_stop(&mut self, stop: Arc<AtomicBool>) {
+        self.inner.heed_stop(stop);
+    }
+
     fn clear_faults(&mut self) {
         self.inner.clear_faults();
     }
@@ -743,6 +749,8 @@ mod tests {
                 1,
             )
         }
+
+        fn heed_stop(&mut self, _stop: Arc<AtomicBool>) {}
 
         fn stop(&mut self) -> StopReport {
             StopReport::default()

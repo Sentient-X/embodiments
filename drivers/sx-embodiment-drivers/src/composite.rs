@@ -7,6 +7,8 @@
 //! reported, since one device already holds its new target. A stop stops both, whatever the first
 //! answered, and is proven only when both are. A read reads both, whatever either answered.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use thiserror::Error;
@@ -238,6 +240,11 @@ where
             .map_err(CompositeError::Second)
     }
 
+    fn heed_stop(&mut self, stop: Arc<AtomicBool>) {
+        self.first.heed_stop(Arc::clone(&stop));
+        self.second.heed_stop(stop);
+    }
+
     fn stop(&mut self) -> StopReport {
         self.kept = None;
         let mut report = self.first.stop();
@@ -467,6 +474,8 @@ mod tests {
                 }
             }])
         }
+
+        fn heed_stop(&mut self, _stop: Arc<AtomicBool>) {}
 
         fn stop(&mut self) -> StopReport {
             StopReport::default()

@@ -1,5 +1,7 @@
 //! The bound actuator chain: command in joint coordinates, stop with proof.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use thiserror::Error;
@@ -702,6 +704,17 @@ pub trait ActuatorChain {
         let _ = limits;
         Ok(())
     }
+
+    /// Enable no actuator while `stop` is set: it is read before each one a command would
+    /// enable, so a Stop set from any thread ends an enable at the actuator it is on, never
+    /// after the whole group. The command then fails as one that failed part way
+    /// ([`ChainFailure::Fault`]), and the caller stops the chain, which disables those already
+    /// enabled. Setting it stops nothing by itself: a chain that is enabled is commanded as
+    /// before, for the caller to stop. It is kept until another is given; a chain that replaces
+    /// this one, or is composed of its parts again, is given its own.
+    ///
+    /// Required of every chain: one that kept no `stop` would finish its enable past a Stop.
+    fn heed_stop(&mut self, stop: Arc<AtomicBool>);
 
     /// Poll measured joint coordinates without enabling an actuator or changing its target:
     /// one [`AxisReading`] per axis, always `axes().len()` of them in native state order, an

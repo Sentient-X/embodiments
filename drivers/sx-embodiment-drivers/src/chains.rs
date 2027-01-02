@@ -36,6 +36,7 @@
 //! feedback is the chains' in order only when every chain reported one per axis, and empty
 //! otherwise.
 
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -77,6 +78,8 @@ pub struct Chains<C: ActuatorChain> {
     kept: Option<Axes<AxisReading>>,
     /// When the last command started: the period a bus thread's real-time policy is asked for.
     last_command: Option<Instant>,
+    /// What every member heeds ([`ActuatorChain::heed_stop`]), for one put in place of another.
+    stop: Option<Arc<AtomicBool>>,
 }
 
 #[derive(Debug, Error)]
@@ -346,6 +349,7 @@ where
             timing,
             kept: None,
             last_command: None,
+            stop: None,
         }
     }
 }
@@ -378,7 +382,10 @@ impl<C: ActuatorChain> Chains<C> {
     /// # Panics
     ///
     /// Panics when `index` is not a chain of these.
-    pub fn replace(&mut self, index: usize, chain: C) -> C {
+    pub fn replace(&mut self, index: usize, mut chain: C) -> C {
+        if let Some(stop) = &self.stop {
+            chain.heed_stop(Arc::clone(stop));
+        }
         let old = std::mem::replace(&mut *lock(&self.members[index]), chain);
         let mut axes = Vec::new();
         let mut commandable = Vec::new();
@@ -740,6 +747,13 @@ impl<C: ActuatorChain> ActuatorChain for Chains<C> {
         Ok(())
     }
 
+    fn heed_stop(&mut self, stop: Arc<AtomicBool>) {
+        for member in &self.members {
+            lock(member).heed_stop(Arc::clone(&stop));
+        }
+        self.stop = Some(stop);
+    }
+
     fn stop(&mut self) -> StopReport {
         self.kept = None;
         let mut report = StopReport::default();
@@ -984,6 +998,10 @@ impl<C: ActuatorChain + ?Sized> ActuatorChain for Box<C> {
         (**self).set_feedforward_limits(limits)
     }
 
+    fn heed_stop(&mut self, stop: Arc<AtomicBool>) {
+        (**self).heed_stop(stop);
+    }
+
     fn stop(&mut self) -> StopReport {
         (**self).stop()
     }
@@ -1074,6 +1092,7 @@ mod tests {
         panics: bool,
         /// Whether a command records what it was sent (which allocates).
         records: bool,
+        heeds: Option<Arc<AtomicBool>>,
     }
 
     fn fake(port: &str, ids: &[u16], answers: bool) -> Fake {
@@ -1121,6 +1140,7 @@ mod tests {
             delay: Duration::ZERO,
             panics: false,
             records: true,
+            heeds: None,
         }
     }
 
@@ -1171,6 +1191,10 @@ mod tests {
             })
         }
 
+        fn heed_stop(&mut self, stop: Arc<AtomicBool>) {
+            self.heeds = Some(stop);
+        }
+
         fn stop(&mut self) -> StopReport {
             self.stops += 1;
             StopReport {
@@ -1216,6 +1240,18 @@ mod tests {
             AxisReading::Missing(crate::chain::MissingReason::Timeout)
         );
         assert_eq!(crate::chain::fresh_positions(&read), None);
+    }
+
+    #[test]
+    fn every_chain_heeds_the_bodys_stop_and_so_does_one_that_replaces_another() {
+        let mut chains = Chains::new(vec![fake("can", &[1], true), fake("neck", &[1], true)]);
+        let stop = Arc::new(AtomicBool::new(false));
+        chains.heed_stop(Arc::clone(&stop));
+        drop(chains.replace(1, fake("neck", &[1], true)));
+        for index in 0..chains.len() {
+            let heeds = chains.chain(index).heeds.clone().expect("given one");
+            assert!(Arc::ptr_eq(&heeds, &stop), "chain {index}");
+        }
     }
 
     #[test]

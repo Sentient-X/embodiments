@@ -88,6 +88,8 @@
 //! The governor bounds what the station asks; it is not a substitute for the motors' own
 //! protections.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use thiserror::Error;
@@ -1424,6 +1426,10 @@ impl<C: ActuatorChain, K: Clock> ActuatorChain for Governor<C, K> {
         Ok(())
     }
 
+    fn heed_stop(&mut self, stop: Arc<AtomicBool>) {
+        self.chain.heed_stop(stop);
+    }
+
     fn stop(&mut self) -> StopReport {
         self.forget_motion();
         self.chain.stop()
@@ -1667,6 +1673,8 @@ mod tests {
         fn tracking_ceilings(&self) -> Vec<(usize, crate::chain::TrackingCeiling)> {
             self.ceilings.clone()
         }
+
+        fn heed_stop(&mut self, _stop: Arc<AtomicBool>) {}
 
         fn stop(&mut self) -> StopReport {
             self.stops += 1;

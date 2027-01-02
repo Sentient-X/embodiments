@@ -97,6 +97,8 @@
 //!   as resting there, outside or inside its range, and is commanded from that reading.
 
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use sx_embodiment_drivers::can::{CanFrame, CanPort, LinkHealth};
@@ -715,6 +717,8 @@ pub struct DamiaoChain<P> {
     /// ([`ActuatorChain::stop_holding`]); `None` for a motor released or driven.
     holding: Vec<Option<CanFrame>>,
     jaw_turn_guards: Vec<JawTurnGuard>,
+    /// Read before each motor is enabled ([`ActuatorChain::heed_stop`]).
+    stop: Arc<AtomicBool>,
 }
 
 /// How long a phase awaits its answers once its last frame is sent.
@@ -1251,6 +1255,7 @@ impl<P: CanPort> DamiaoChain<P> {
             applied: vec![Feedforward::default(); count],
             holding: vec![None; count],
             jaw_turn_guards: Vec::new(),
+            stop: Arc::default(),
         };
         if let Err(error) = chain.settle_disabled() {
             let refused = disable_all(&mut chain.control, &chain.ids, error);
@@ -1462,11 +1467,20 @@ impl<P: CanPort> DamiaoChain<P> {
         }
         self.refresh_guarded_jaws()?;
         let guards = &mut self.jaw_turn_guards;
+        let stop = &self.stop;
+        let mut stopped = None;
         let enabled = phase(
             &mut self.control,
             &every(&self.ids, Awaits::Feedback),
             ENABLE_WAIT,
             |control, _, request| {
+                // Once seen it ends this enable, though a press lifts the Stop meanwhile.
+                if stopped.is_none() && stop.load(Ordering::Acquire) {
+                    stopped = Some(request.bus_id);
+                }
+                if let Some(first) = stopped {
+                    return Err(DmCanError::Stopped(first));
+                }
                 inspect_fresh_jaws(guards, control)?;
                 control.send_command(request.bus_id, MotorCommand::Enable)
             },
@@ -2629,6 +2643,10 @@ impl<P: CanPort> ActuatorChain for DamiaoChain<P> {
 
     fn command_readings(&self) -> Option<Axes<AxisReading>> {
         self.command_readings
+    }
+
+    fn heed_stop(&mut self, stop: Arc<AtomicBool>) {
+        self.stop = stop;
     }
 
     /// A disable phase to every motor, again to any that did not answer while the link
