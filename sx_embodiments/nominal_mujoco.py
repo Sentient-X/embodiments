@@ -292,7 +292,7 @@ def export_nominal_mujoco(
     for coordinate, nominal in zip(body.state.coordinates, profile.joints, strict=True):
         axis = coordinate.axis
         _require(
-            axis.unit is CoordinateUnit.RADIAN and isinstance(axis.bounds, Bounds),
+            axis.unit.measures_as(CoordinateUnit.RADIAN) and isinstance(axis.bounds, Bounds),
             "Bounded angular native state required",
         )
         if not isinstance(axis.bounds, Bounds):

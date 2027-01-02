@@ -67,7 +67,6 @@ from .layout import (
     ActuatorModel,
     Bounds,
     BusPort,
-    CoordinateUnit,
     DirectDrive,
     EncoderReadout,
     IntegratedDrive,
@@ -81,6 +80,8 @@ from .layout import (
     UndocumentedDrive,
     Unobserved,
     VendorReadout,
+    unit_from_document,
+    unit_to_document,
 )
 from .parts import (
     CameraBinding,
@@ -786,7 +787,7 @@ def _layout_to_dict(layout: JointLayout) -> list[dict[str, object]]:
         rows.append(
             {
                 "name": axis.name,
-                "unit": axis.unit.value,
+                "unit": unit_to_document(axis.unit),
                 "bounds": bounds,
                 "observation": _observation_to_dict(axis.observation),
                 "actuation": _actuation_to_dict(axis.actuation),
@@ -1023,9 +1024,9 @@ def _parse_layout(document: decode.Document) -> JointLayout:
     for axis in decode.documents(document, "layout"):
         entry = decode.exactly(axis, {"name", "unit", "bounds", "observation", "actuation"})
         try:
-            unit = CoordinateUnit(decode.text(entry, "unit"))
+            unit = unit_from_document(entry["unit"])
         except ValueError as exc:
-            raise EmbodimentSchemaError(f"{entry.where}.unit is unknown") from exc
+            raise EmbodimentSchemaError(f"{entry.where}.unit: {exc}") from exc
         bounds_entry = decode.mapping(entry, "bounds")
         bounds_kind = decode.text(bounds_entry, "kind")
         if bounds_kind == "bounded":

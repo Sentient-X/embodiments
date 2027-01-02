@@ -1128,7 +1128,8 @@ def body_facts(body: Embodiment) -> dict[str, JsonValue]:
             for component in body.components
             if isinstance(part := component.part, GripperSpec)
             and part.gap_curve is not None
-            and [axis.unit for axis in part.layout.axes] == [CoordinateUnit.RADIAN]
+            and len(part.layout.axes) == 1
+            and part.layout.axes[0].unit.measures_as(CoordinateUnit.RADIAN)
         },
     }
 

@@ -2,9 +2,12 @@
 
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Final, NewType
+from fractions import Fraction
+from types import MappingProxyType
+from typing import ClassVar, Final, NewType, cast
 
 from sx_contracts import ComponentId
 
@@ -25,13 +28,156 @@ class ChannelKind(StrEnum):
     BASE = "base"
 
 
-class CoordinateUnit(StrEnum):
-    RADIAN = "rad"
-    METER = "m"
-    RADIANS_PER_SECOND = "rad/s"
-    METERS_PER_SECOND = "m/s"
-    NEWTON_METER = "N*m"
-    UNITLESS = "unitless"
+class CoordinateUnit(str):
+    """What a coordinate's number measures: an id, the base quantities it measures with their
+    exponents, and its size.
+
+    ``dimension`` maps a base quantity (``angle``, ``length``, ``time``, ``mass``, or any name
+    a new unit needs) to its non-zero integer exponent; a pure number has none. ``scale`` is
+    how many of the coherent unit of that dimension one of this unit is, an exact ratio. A
+    unit is stated by giving all three, so a body measured in one nothing here names is
+    described without a change to this package: ``CoordinateUnit("mm", {"length": 1},
+    Fraction(1, 1000))``.
+
+    A unit is a value. Two are equal when id, dimension and scale are; compared with a bare
+    string it is its id. The units below are the ones a body document names by id alone
+    (:data:`NAMED_UNITS`): ``CoordinateUnit("rad")`` is :attr:`RADIAN` itself, and another
+    definition under one of those ids is refused.
+    """
+
+    dimension: Mapping[str, int]
+    scale: Fraction
+
+    RADIAN: ClassVar["CoordinateUnit"]
+    METER: ClassVar["CoordinateUnit"]
+    RADIANS_PER_SECOND: ClassVar["CoordinateUnit"]
+    METERS_PER_SECOND: ClassVar["CoordinateUnit"]
+    NEWTON_METER: ClassVar["CoordinateUnit"]
+    """Torque, as energy per angle."""
+    UNITLESS: ClassVar["CoordinateUnit"]
+
+    def __new__(
+        cls,
+        value: str,
+        dimension: Mapping[str, int] | None = None,
+        scale: Fraction | None = None,
+    ) -> "CoordinateUnit":
+        named = NAMED_UNITS.get(value)
+        if dimension is None:
+            if named is None or scale is not None:
+                raise ValueError(
+                    f"{value!r} is not a unit named by id alone: state its dimension and scale"
+                )
+            return named
+        if not value or any(char.isspace() for char in value):
+            raise ValueError(f"a unit id is non-empty and has no spaces: {value!r}")
+        for base, exponent in dimension.items():
+            if not base or type(exponent) is not int or exponent == 0:
+                raise ValueError(
+                    f"unit {value!r} dimension needs named bases with non-zero integer exponents"
+                )
+        size = Fraction(1) if scale is None else scale
+        # An exact ratio and nothing else: a float would give one size two spellings.
+        if type(size) is not Fraction or size <= 0:
+            raise ValueError(f"unit {value!r} scale must be a positive Fraction")
+        unit = super().__new__(cls, value)
+        object.__setattr__(unit, "dimension", MappingProxyType(dict(sorted(dimension.items()))))
+        object.__setattr__(unit, "scale", size)
+        if named is not None:
+            if not named.measures_as(unit):
+                raise ValueError(f"unit {value!r} is named with another definition")
+            return named
+        return unit
+
+    @property
+    def value(self) -> str:
+        """The id, as a document spells it."""
+
+        return str.__str__(self)
+
+    def measures_as(self, other: "CoordinateUnit") -> bool:
+        """Whether both measure the same quantity in the same size, whatever each is called."""
+
+        return dict(self.dimension) == dict(other.dimension) and self.scale == other.scale
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, CoordinateUnit):
+            return str.__eq__(self, other) and self.measures_as(other)
+        return str.__eq__(self, other)
+
+    def __ne__(self, other: object) -> bool:
+        return not self.__eq__(other)
+
+    def __hash__(self) -> int:
+        return str.__hash__(self)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError(f"a unit is a value: {name} cannot be set")
+
+    def __reduce__(self) -> tuple[type["CoordinateUnit"], tuple[str, dict[str, int], Fraction]]:
+        # Rebuilt from its whole definition, so a copy or a pickle is the same value.
+        return (CoordinateUnit, (self.value, dict(self.dimension), self.scale))
+
+    def __repr__(self) -> str:
+        return f"CoordinateUnit({self.value!r}, {dict(self.dimension)!r}, {self.scale!r})"
+
+
+NAMED_UNITS: Final[dict[str, CoordinateUnit]] = {}
+"""The units a body document names by id alone, by id. Every stored document is written in
+these ids, so a definition here never changes: a new meaning is a new id, stated whole."""
+
+for _name, _value, _dimension in (
+    ("RADIAN", "rad", {"angle": 1}),
+    ("METER", "m", {"length": 1}),
+    ("RADIANS_PER_SECOND", "rad/s", {"angle": 1, "time": -1}),
+    ("METERS_PER_SECOND", "m/s", {"length": 1, "time": -1}),
+    ("NEWTON_METER", "N*m", {"mass": 1, "length": 2, "time": -2, "angle": -1}),
+    ("UNITLESS", "unitless", {}),
+):
+    _unit = CoordinateUnit(_value, _dimension)
+    NAMED_UNITS[_value] = _unit
+    setattr(CoordinateUnit, _name, _unit)
+
+
+def unit_to_document(unit: CoordinateUnit) -> str | dict[str, object]:
+    """A unit as a body document states it: its id alone when it is one of
+    :data:`NAMED_UNITS`, else its id, dimension and scale."""
+
+    if unit.value in NAMED_UNITS:
+        return unit.value
+    return {"id": unit.value, "dimension": dict(unit.dimension), "scale": str(unit.scale)}
+
+
+def unit_from_document(stated: object) -> CoordinateUnit:
+    """The unit a body document states; the inverse of :func:`unit_to_document`.
+
+    Raises ``ValueError`` for an id alone that is not one of :data:`NAMED_UNITS`, and for a
+    definition that is not exact: other keys, an exponent that is not a non-zero integer, a
+    scale that is not a positive ratio in lowest terms.
+    """
+
+    if isinstance(stated, str):
+        return CoordinateUnit(stated)
+    if not isinstance(stated, Mapping):
+        raise ValueError("a unit is stated as its id, or as its id, dimension and scale")
+    entry = cast(Mapping[object, object], stated)
+    if set(entry) != {"id", "dimension", "scale"}:
+        raise ValueError("a stated unit has exactly an id, a dimension and a scale")
+    name, dimension, written = entry["id"], entry["dimension"], entry["scale"]
+    if not isinstance(name, str) or not isinstance(dimension, Mapping):
+        raise ValueError("a stated unit has a text id and a dimension by base quantity")
+    try:
+        scale = Fraction(written) if isinstance(written, str) else None
+    except (ValueError, ZeroDivisionError):
+        scale = None
+    if scale is None or str(scale) != written:
+        raise ValueError("a stated unit's scale must be an exact ratio in lowest terms")
+    bases = cast(Mapping[object, object], dimension)
+    if not all(isinstance(base, str) for base in bases):
+        raise ValueError("a stated unit's dimension names its base quantities")
+    if name in NAMED_UNITS:
+        raise ValueError(f"unit {name!r} is named by its id alone")
+    return CoordinateUnit(name, cast(Mapping[str, int], bases), scale)
 
 
 @dataclass(frozen=True, slots=True)

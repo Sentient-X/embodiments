@@ -101,6 +101,16 @@ the generated URDF and its dependency assets; a local JSON round-trip does not p
 Catalog publication or remote asset availability. The assembly grammar also accepts camera
 and force/torque parts; camera optics remain required facts on each sensor part.
 
+A coordinate's unit is a value, not a list entry: `CoordinateUnit(id, dimension, scale)` states
+the base quantities it measures with their integer exponents and how many of the coherent unit
+one of it is, an exact `Fraction`. `CoordinateUnit.RADIAN`, `METER`, `RADIANS_PER_SECOND`,
+`METERS_PER_SECOND`, `NEWTON_METER` and `UNITLESS` are the units a body document names by id
+alone, and every existing document is written exactly as before. Any other unit is written whole,
+`{"id": "mm", "dimension": {"length": 1}, "scale": "1/1000"}`, and read back as the same value.
+Two units are equal when id, dimension and scale are; `measures_as` compares what they measure
+whatever they are called. The MuJoCo export refuses an axis that does not measure radians, and
+the render pack writes an aperture curve only for a gripper whose one axis does.
+
 A member may mount on any link of a member placed before it, not only on the root:
 `PlacedEmbodiment(embodiments["so101"], parent="body/head_link")` carries an arm on another
 body's head. Composition and the registry share one renderer, `sx_embodiments.assembly.Assembly`:
