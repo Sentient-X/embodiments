@@ -1,7 +1,8 @@
-"""Intel RealSense D405 and D435 as camera modules, from Intel's own descriptions.
+"""Intel RealSense D405, D415 and D435 as camera modules, from Intel's own descriptions.
 
 ``IntelRealSense/realsense-ros`` at ``a34e2a9dbc748430692fa2e170598eec256cf7a9``,
-``realsense2_description/urdf/_d405.urdf.xacro`` and ``_d435.urdf.xacro`` (Apache-2.0), with
+``realsense2_description/urdf/_d405.urdf.xacro``, ``_d415.urdf.xacro`` and ``_d435.urdf.xacro``
+(Apache-2.0), with
 ``use_nominal_extrinsics`` and without the mesh: the body is the collision box Intel declares,
 rooted at the bottom 1/4-20 screw (the module's plug), with Intel's nominal depth, infrared and
 colour frames and their optical frames. The inertial values are Intel's; Intel marks them as not
@@ -24,13 +25,14 @@ Stream = Literal["depth", "infra1", "infra2", "color"]
 
 @dataclass(frozen=True, slots=True)
 class _Geometry:
-    """The xacro's properties, in its own names."""
+    """The xacro's properties, in its own names. ``zero_depth_to_glass`` is ``None`` for the
+    D415, whose xacro has none and stands the camera's link straight above the screw."""
 
     width: float
     height: float
     depth: float
     mount_from_center_offset: float
-    zero_depth_to_glass: float
+    zero_depth_to_glass: float | None
     depth_py: float
     infra2_offset: float
     color_offset: float
@@ -38,6 +40,8 @@ class _Geometry:
 
     @property
     def mesh_x_offset(self) -> float:
+        if self.zero_depth_to_glass is None:
+            return 0.0
         return self.mount_from_center_offset - 0.1e-3 - self.zero_depth_to_glass
 
 
@@ -54,6 +58,20 @@ _MODELS: Final[Mapping[str, tuple[str, _Geometry]]] = {
             infra2_offset=-0.018,
             color_offset=0.0,
             collision_x=3.7e-3 - 0.023 / 2,
+        ),
+    ),
+    "d415": (
+        "Intel RealSense D415",
+        _Geometry(
+            width=0.099,
+            height=0.023,
+            depth=0.02005,
+            mount_from_center_offset=0.00987,
+            zero_depth_to_glass=None,
+            depth_py=0.020,
+            infra2_offset=-0.055,
+            color_offset=0.015,
+            collision_x=0.0,
         ),
     ),
     "d435": (
@@ -153,7 +171,7 @@ def _description(model: str, geometry: _Geometry) -> bytes:
 
 
 def realsense_module(
-    model: Literal["d405", "d435"], streams: Mapping[Stream, CameraSpec] | None = None
+    model: Literal["d405", "d415", "d435"], streams: Mapping[Stream, CameraSpec] | None = None
 ) -> Module:
     """A RealSense on its 1/4-20 thread; each given stream is a camera on its optical frame."""
     label, geometry = _MODELS[model]

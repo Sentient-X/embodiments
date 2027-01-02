@@ -69,6 +69,7 @@ def test_incomplete_camera_rigs_are_development_only() -> None:
         "yubi": DevelopmentReason.MISSING_CAMERA_CALIBRATION,
         "piperx-station": DevelopmentReason.MISSING_CAMERA_INSTALLATION,
         "b601-dm-station": DevelopmentReason.MISSING_CAMERA_INSTALLATION,
+        "bimanual-piperx": DevelopmentReason.MISSING_CAMERA_INSTALLATION,
     }
     for name, reason in expected.items():
         entry = DEVELOPMENT_EMBODIMENTS[name]

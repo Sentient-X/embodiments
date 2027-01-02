@@ -1,0 +1,198 @@
+[
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "rigid",
+    "parent_frame": "cell_origin",
+    "child_frame": "left_base_link",
+    "parent_from_child": [
+      0.9999988750002109,
+      -0.0014999994375000647,
+      -3.6024628312685355e-19,
+      0.0012000000000000344,
+      0.001499999437500065,
+      0.9999988750002108,
+      2.6286036621165123e-16,
+      0.40120000000000006,
+      -1.1785777707903667e-19,
+      3.5753770768079845e-17,
+      0.9999999999999999,
+      -8.673617379884035e-19,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "reference": "absolute",
+    "description_sha256": null,
+    "units": [],
+    "measurement": {
+      "method": "charuco",
+      "measured_at": "2026-12-30T15:31:12Z",
+      "residual": null,
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "07a8f8bc9256c2e35605847eac84d5735a6981e8340174f0b6c1d8dc4e01918a"
+        }
+      ]
+    }
+  },
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "rigid",
+    "parent_frame": "left_link6",
+    "child_frame": "left_wrist_camera_color_optical_frame",
+    "parent_from_child": [
+      0.9999328896211042,
+      -0.002774904941863583,
+      -0.011247940102612973,
+      -0.008814366939835986,
+      0.0057695143291007465,
+      0.9612056087901412,
+      0.2757725336845218,
+      -0.07049319975831117,
+      0.010046340547415723,
+      -0.2758189216368922,
+      0.9611571117713624,
+      0.07712126328601805,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "reference": "absolute",
+    "description_sha256": null,
+    "units": [
+      "352122273326/color"
+    ],
+    "measurement": {
+      "method": "charuco",
+      "measured_at": "2026-12-30T15:31:12Z",
+      "residual": null,
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "07a8f8bc9256c2e35605847eac84d5735a6981e8340174f0b6c1d8dc4e01918a"
+        }
+      ]
+    }
+  },
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "rigid",
+    "parent_frame": "cell_origin",
+    "child_frame": "right_base_link",
+    "parent_from_child": [
+      0.9997928701901908,
+      -0.01896771506524138,
+      -0.007378516250870669,
+      -0.003716880755891133,
+      0.019028844379773018,
+      0.9997844441621766,
+      0.008304715100358698,
+      -0.40028889307553933,
+      0.007219404298896706,
+      -0.008443399583791027,
+      0.9999382926986232,
+      0.005800748773990094,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "reference": "absolute",
+    "description_sha256": null,
+    "units": [],
+    "measurement": {
+      "method": "charuco",
+      "measured_at": "2026-12-30T15:31:12Z",
+      "residual": null,
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "07a8f8bc9256c2e35605847eac84d5735a6981e8340174f0b6c1d8dc4e01918a"
+        }
+      ]
+    }
+  },
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "rigid",
+    "parent_frame": "right_link6",
+    "child_frame": "right_wrist_camera_color_optical_frame",
+    "parent_from_child": [
+      0.9999814250282448,
+      0.0039447282595623185,
+      0.004646366046573539,
+      -0.009273548257593238,
+      -0.0050490909495925305,
+      0.963138710486417,
+      0.26895786109192693,
+      -0.06932289870338479,
+      -0.003414129327263949,
+      -0.26897632513200814,
+      0.9631407375038276,
+      0.07531900426439116,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "reference": "absolute",
+    "description_sha256": null,
+    "units": [
+      "352122273137/color"
+    ],
+    "measurement": {
+      "method": "charuco",
+      "measured_at": "2026-12-30T15:31:12Z",
+      "residual": null,
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "07a8f8bc9256c2e35605847eac84d5735a6981e8340174f0b6c1d8dc4e01918a"
+        }
+      ]
+    }
+  },
+  {
+    "schema": "sx.calibration/v1",
+    "kind": "rigid",
+    "parent_frame": "cell_origin",
+    "child_frame": "overhead_camera_color_optical_frame",
+    "parent_from_child": [
+      0.016754838166453956,
+      -0.9994275845018051,
+      0.029390112876656486,
+      -0.02732249007953752,
+      -0.9995537771621793,
+      -0.01746946665521961,
+      -0.02422940972459868,
+      -0.08053696890249756,
+      0.024728970031852152,
+      -0.028971038498280338,
+      -0.9992743151755151,
+      0.8426915429479196,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "reference": "absolute",
+    "description_sha256": null,
+    "units": [
+      "349222064651/color"
+    ],
+    "measurement": {
+      "method": "charuco",
+      "measured_at": "2026-12-30T15:31:12Z",
+      "residual": null,
+      "evidence": [
+        {
+          "kind": "sealed_document",
+          "reference": "07a8f8bc9256c2e35605847eac84d5735a6981e8340174f0b6c1d8dc4e01918a"
+        }
+      ]
+    }
+  }
+]

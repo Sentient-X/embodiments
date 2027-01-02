@@ -1,0 +1,31 @@
+{
+  "schema": "sx.robot-instance/v1",
+  "embodiment": "3e627dff6fde0cd99a693195491182546f714538afb9d496bd673f9a213d374f",
+  "units": [
+    {
+      "kind": "camera",
+      "slot": "left_wrist_camera_color",
+      "unit": "352122273326/color"
+    },
+    {
+      "kind": "camera",
+      "slot": "overhead_camera_color",
+      "unit": "349222064651/color"
+    },
+    {
+      "kind": "camera",
+      "slot": "right_wrist_camera_color",
+      "unit": "352122273137/color"
+    }
+  ],
+  "calibrations": [
+    "067814e255fbd250a286ffeee52859cf173270e83b28aea0cd86a8861576e91c",
+    "0b444a3ada587921742971bb06652bcec69caec82a6a709b0999009ce09eb3a4",
+    "1f2540e06d38314de48bbe454aa3946e79fb58a47a9559b9f5b1f7f20c2b4f7d",
+    "5abbe9dbed281e879e86656001ef82da4acbcbd316121b28f6bbceb4ff22ae30",
+    "90f5266248ce5a32c99fefdd9d47413d101be2a863ccc50a99ed7533a31abf25",
+    "a2fc60545a4dfb1d810d6687ef775d15809ab99ffab48bcd2faf84cff6b3c792",
+    "d6d943619f00d2b854e766cdaa5e35a1e649e0099ef098c7425a5af54b52604d",
+    "e65f3e5a65d35e1aafbc0c4c36bcb658a13157f96a7fff8b9ed4f3f8a798a333"
+  ]
+}
