@@ -32,7 +32,8 @@
 //! upper body's neck and grippers) is left closed: its bridge is not opened and its axes are
 //! not in the body, so a station drives the verified rest. A supervised bring-up opens one
 //! through [`open_with`] and [`OpenOptions::allow_provisional`], which names each port it
-//! takes responsibility for.
+//! takes responsibility for. A port whose every axis commissioning puts out of service, also a
+//! provisional one, opens no bridge either, but its axes stay in the body as unavailable data.
 //!
 //! Each named bridge is opened once through a [`PortSource`]: two CAN port names on one serial
 //! share one bridge, as the B601-DM's arm and gripper can; a serial bus shares its bridge with
@@ -191,8 +192,10 @@ pub struct Commissioning {
     /// configured or sent a goal; a Damiao motor is sent a disable once at open and whenever
     /// it answers enabled, the one write it gets. It reads fresh when it answers plausibly,
     /// unavailable when its reading is not plausible, and out of service when it does not
-    /// answer, never refusing the body. A port whose every axis is out of service is left
-    /// closed.
+    /// answer, never refusing the body. A port whose every axis is out of service, provisional
+    /// or not, keeps them all in the body too, but its bridge is not opened: nothing is read
+    /// from it or sent to it, not even a disable, and every stop reports its actuators
+    /// [`StopReport::unreached`]. A body whose every port is so opens, every axis unavailable.
     pub out_of_service: BTreeSet<String>,
     /// Joints in service whose dynamics are not yet identified on this robot (the load a
     /// joint carries is not modelled, so its feed-forward cannot hold it through a motion): a
@@ -508,7 +511,11 @@ enum Opener {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Wire {
     Can,
-    Serial { baud: u32 },
+    Serial {
+        baud: u32,
+    },
+    /// No bridge at all ([`Part::OutOfService`]).
+    None,
 }
 
 /// One bus of a body, its axes resolved for one robot instance, as its vendor's crate opens
@@ -529,11 +536,15 @@ enum Part {
         setups: Vec<DynamixelSetup>,
         calibrations: Vec<Option<MotorCalibration>>,
     },
+    /// A bus whose every axis is out of service, by its actuators' bus ids: it drives none, so
+    /// its bridge is not opened and nothing is sent to it. Its [`Mask`] places its axes.
+    OutOfService(Vec<u16>),
 }
 
 impl Part {
     const fn wire(&self) -> Wire {
         match self {
+            Self::OutOfService(_) => Wire::None,
             Self::Damiao(_) => Wire::Can,
             Self::Feetech { baud, .. } | Self::Dynamixel { baud, .. } => {
                 Wire::Serial { baud: *baud }
@@ -546,6 +557,7 @@ impl Part {
         match self {
             Self::Damiao(motors) => motors.iter().map(|motor| &motor.axis).collect(),
             Self::Feetech { axes, .. } | Self::Dynamixel { axes, .. } => axes.iter().collect(),
+            Self::OutOfService(_) => Vec::new(),
         }
     }
 
@@ -568,7 +580,7 @@ impl Part {
     /// The first servo with no calibration supplied, as the refusal naming it.
     fn uncalibrated(&self, port: &str) -> Option<OpenError> {
         let (axes, calibrations) = match self {
-            Self::Damiao(_) => return None,
+            Self::Damiao(_) | Self::OutOfService(_) => return None,
             Self::Feetech {
                 axes, calibrations, ..
             }
@@ -647,6 +659,7 @@ impl Part {
                     .collect();
                 OnBus::boxed(DynamixelChain::open(link, servos)?, rails)
             }
+            (Self::OutOfService(ids), Link::None) => Box::new(Unopened { ids, held: None }),
             _ => return Err(OpenError::MissingPort(port.to_owned())),
         })
     }
@@ -674,6 +687,7 @@ impl Part {
                 },
                 Link::Serial(link),
             ) => Box::new(DynamixelObserver::open(link, axes, &setups, &calibrations)?),
+            (Self::OutOfService(ids), Link::None) => Box::new(Unopened { ids, held: None }),
             _ => return Err(OpenError::MissingPort(port.to_owned())),
         })
     }
@@ -749,6 +763,7 @@ impl Mask {
                     Some(Link::Serial(Box::new(shared))),
                 )
             }
+            Link::None => (Link::None, None),
         }
     }
 
@@ -976,14 +991,14 @@ impl Opener {
         }
     }
 
-    /// Every joint of the body.
-    fn joints(self, drive: &InstanceDrive) -> Result<Vec<String>, OpenError> {
+    /// Every joint of the body, with the port its bindings put it on.
+    fn joints(self, drive: &InstanceDrive) -> Result<Vec<(String, String)>, OpenError> {
         let (Self::B601(bindings) | Self::Buses(bindings)) = self;
         Ok(BodyBindings::parse(bindings)?
             .calibrated(drive)?
             .axes
             .into_iter()
-            .map(|axis| axis.joint)
+            .map(|axis| (axis.port, axis.joint))
             .collect())
     }
 
@@ -1027,23 +1042,32 @@ impl Opener {
     }
 
     /// Resolve every open bus's axes for `drive` without a bridge, leaving out the joints out
-    /// of service and closing a port left with none. Refuses a drive whose joints are not the
-    /// ones the vendors' data compose, a bus no vendor composes, and a joint out of service
-    /// that the body does not have.
+    /// of service: a port left with none is [`Part::OutOfService`], `closed` or not, since it
+    /// drives nothing and its axes are data like any other out of service. Refuses a drive
+    /// whose joints are not the ones the vendors' data compose, a bus no vendor composes, and a
+    /// joint out of service that the body does not have.
     fn parts(
         self,
         drive: &InstanceDrive,
         calibrations: &ServoCalibrations,
-        closed: &mut Vec<String>,
+        closed: &[String],
         out_of_service: &BTreeSet<String>,
     ) -> Result<Vec<(String, Part, Mask)>, OpenError> {
         let joints = self.joints(drive)?;
-        if let Some(unknown) = out_of_service.iter().find(|joint| !joints.contains(joint)) {
+        if let Some(unknown) = out_of_service
+            .iter()
+            .find(|out| !joints.iter().any(|(_, joint)| joint == *out))
+        {
             return Err(OpenError::OutOfService(unknown.clone()));
         }
+        let serves = |port: &str| {
+            joints
+                .iter()
+                .any(|(on, joint)| on == port && !out_of_service.contains(joint))
+        };
         let mut parts = Vec::new();
         for (port, kind, _) in self.buses(drive)? {
-            if closed.contains(&port) {
+            if closed.contains(&port) && serves(&port) {
                 continue;
             }
             let supplied = |axes: &[BoundAxis]| -> Vec<Option<MotorCalibration>> {
@@ -1110,17 +1134,16 @@ impl Opener {
             } else {
                 return Err(unopened(&port, kind));
             };
-            match part {
-                Some(part) => parts.push((
-                    port,
-                    part,
-                    Mask::of(whole, out_of_service, read_only.map(ReadOnlyPart)),
-                )),
-                None => closed.push(port),
-            }
+            let (part, read_only) = if let Some(part) = part {
+                (part, read_only.map(ReadOnlyPart))
+            } else {
+                let ids = whole.iter().map(|axis| axis.binding.bus_id).collect();
+                (Part::OutOfService(ids), None)
+            };
+            parts.push((port, part, Mask::of(whole, out_of_service, read_only)));
         }
         if parts.is_empty() {
-            return Err(OpenError::Provisional(closed.clone()));
+            return Err(OpenError::Provisional(closed.to_vec()));
         }
         Ok(parts)
     }
@@ -1206,7 +1229,8 @@ impl Motion {
 pub struct OpenOptions<'a> {
     /// Provisional ports to open anyway, for a supervised bring-up only: a port whose
     /// bindings the registry has not verified on the robot (its ids, side, sign or zero).
-    /// Every provisional port not named here is left closed, its axes outside the body.
+    /// Every provisional port not named here is left closed, its axes outside the body unless
+    /// every one of them is out of service ([`Commissioning::out_of_service`]).
     pub allow_provisional: &'a [&'a str],
     /// How close to its gains the body moves; Standard unless the robot says otherwise.
     pub motion: Motion,
@@ -1262,13 +1286,8 @@ fn plan(
     }) {
         return Err(OpenError::RailPort(selector.clone()));
     }
-    let mut closed = opener.closed(drive, options)?;
-    let mut parts = opener.parts(
-        drive,
-        calibrations,
-        &mut closed,
-        &commissioning.out_of_service,
-    )?;
+    let closed = opener.closed(drive, options)?;
+    let mut parts = opener.parts(drive, calibrations, &closed, &commissioning.out_of_service)?;
     for (_, part, _) in &mut parts {
         if let Part::Damiao(motors) = part {
             for motor in motors {
@@ -1370,7 +1389,8 @@ pub fn open_calibrated(
 
 /// [`open_calibrated`], opening also the provisional ports `options` opts in to. Every other
 /// provisional port is left closed: its bridge is not opened, it needs no calibration, and its
-/// axes are not in the body, so the body's axes are its verified ones in native state order.
+/// axes are not in the body, so the body's axes are its verified ones in native state order
+/// (and those of a port wholly out of service, as data: [`Commissioning::out_of_service`]).
 ///
 /// # Errors
 ///
@@ -1702,8 +1722,11 @@ fn unopened_parts(
     if let Some((port, _, _)) = plan.parts.iter().find(|(port, part, _)| {
         ports.contains(port)
             && part.wire() == Wire::Can
-            && plan.parts.iter().any(|(other, _, _)| {
-                !ports.contains(other) && bridge(other).is_some() && bridge(other) == bridge(port)
+            && plan.parts.iter().any(|(other, beside, _)| {
+                !ports.contains(other)
+                    && beside.wire() != Wire::None
+                    && bridge(other).is_some()
+                    && bridge(other) == bridge(port)
             })
     }) {
         return Err(OpenError::NotInPlace(format!(
@@ -1726,14 +1749,22 @@ fn bridge_serials(
 ) -> Result<Vec<(String, Wire)>, OpenError> {
     buses
         .iter()
-        .map(|(_, port, part, _)| {
-            commissioning
-                .ports
-                .get(port)
-                .map(|serial| (serial.clone(), part.wire()))
-                .ok_or_else(|| OpenError::MissingPort(port.clone()))
-        })
+        .map(|(_, port, part, _)| bridge_of(commissioning, port, part.wire()))
         .collect()
+}
+
+/// The bridge commissioning names for `port`, with its wire. A port with no bridge to open
+/// ([`Wire::None`]) needs none named.
+fn bridge_of(
+    commissioning: &Commissioning,
+    port: &str,
+    wire: Wire,
+) -> Result<(String, Wire), OpenError> {
+    match commissioning.ports.get(port) {
+        _ if wire == Wire::None => Ok((String::new(), wire)),
+        Some(serial) => Ok((serial.clone(), wire)),
+        None => Err(OpenError::MissingPort(port.to_owned())),
+    }
 }
 
 /// Which serial protocol a silent bus's held bridge speaks, for its disable.
@@ -1765,20 +1796,20 @@ impl Held {
 
 impl Part {
     /// The protocol a silent bus of this part is held in; `None` for a CAN bus, which is
-    /// never held silent.
+    /// never held silent, and for a bus with no bridge.
     const fn held_kind(&self) -> Option<HeldKind> {
         match self {
-            Self::Damiao(_) => None,
+            Self::Damiao(_) | Self::OutOfService(_) => None,
             Self::Feetech { .. } => Some(HeldKind::Feetech),
             Self::Dynamixel { .. } => Some(HeldKind::Dynamixel),
         }
     }
 }
 
-/// A bus that did not open: no actuator it drives, so nothing to command or read. Its
-/// actuators' state is unknown: each stop sends them a disable where the bridge is held (one
-/// broadcast SYNC WRITE of `Torque_Enable` 0, no answer awaited) and reports them
-/// [`StopReport::unreached`]. [`Mask::unopened`] places the bus's axes around it.
+/// A bus that is not open, silent or with every axis out of service: no actuator it drives, so
+/// nothing to command or read. Its actuators' state is unknown: each stop sends them a disable
+/// where the bridge is held (one broadcast SYNC WRITE of `Torque_Enable` 0, no answer awaited)
+/// and reports them [`StopReport::unreached`]. Its [`Mask`] places the bus's axes around it.
 struct Unopened {
     ids: Vec<u16>,
     held: Option<Held>,
@@ -1810,6 +1841,16 @@ impl Unopened {
             }
             None => {}
         }
+    }
+}
+
+impl Observe for Unopened {
+    fn axes(&self) -> &[BoundAxis] {
+        &[]
+    }
+
+    fn read_positions(&mut self) -> Axes<AxisReading> {
+        Axes::new()
     }
 }
 
@@ -1885,7 +1926,7 @@ type BusShape = (
 impl Part {
     fn calibrations(&self) -> Vec<Option<MotorCalibration>> {
         match self {
-            Self::Damiao(_) => Vec::new(),
+            Self::Damiao(_) | Self::OutOfService(_) => Vec::new(),
             Self::Feetech { calibrations, .. } | Self::Dynamixel { calibrations, .. } => {
                 calibrations.clone()
             }
@@ -1903,7 +1944,7 @@ fn shape(part: &Part, mask: &Mask) -> BusShape {
         mask.out.clone(),
         match part {
             Part::Damiao(motors) => motors.iter().map(|motor| motor.coast.to_bits()).collect(),
-            Part::Feetech { .. } | Part::Dynamixel { .. } => Vec::new(),
+            Part::Feetech { .. } | Part::Dynamixel { .. } | Part::OutOfService(_) => Vec::new(),
         },
     )
 }
@@ -1916,8 +1957,9 @@ fn shape(part: &Part, mask: &Mask) -> BusShape {
 ///
 /// Everything [`open_with`] refuses before a bridge is opened is refused here for `after`, so
 /// nothing is closed for a change that would not open. A change of which body this is is
-/// [`OpenError::NotInPlace`]: another instance, another set of open ports (a provisional port
-/// opted in, a port with every axis out of service), or a port moved to another bridge.
+/// [`OpenError::NotInPlace`]: another instance, another set of ports in the body (a
+/// provisional port opted in), or a port moved to another bridge. A port whose last axis in
+/// service is taken out, or whose first is put back, changes in place like any other.
 ///
 /// # Errors
 ///
@@ -2044,14 +2086,7 @@ pub fn reopen_ports(
     }
     let serials: Vec<(String, Wire)> = reopened
         .iter()
-        .map(|(_, port, part, _)| {
-            after
-                .commissioning
-                .ports
-                .get(port)
-                .map(|serial| (serial.clone(), part.wire()))
-                .ok_or_else(|| OpenError::MissingPort(port.clone()))
-        })
+        .map(|(_, port, part, _)| bridge_of(after.commissioning, port, part.wire()))
         .collect::<Result<_, _>>()?;
     let links = open_links(&serials, source, false)?;
     for ((index, port, part, mask), link) in reopened.into_iter().zip(links) {
@@ -2102,10 +2137,18 @@ pub fn close_silent(
     port: &str,
 ) -> Result<(), OpenError> {
     let (index, bus, mask) = open_part(body, drive, setup, port)?;
-    if bus.wire() != Wire::Can {
-        return Err(OpenError::NotInPlace(format!(
-            "{port} is a serial bus: it stays open and is read again as its servos answer"
-        )));
+    match bus.wire() {
+        Wire::Can => {}
+        Wire::Serial { .. } => {
+            return Err(OpenError::NotInPlace(format!(
+                "{port} is a serial bus: it stays open and is read again as its servos answer"
+            )));
+        }
+        Wire::None => {
+            return Err(OpenError::NotInPlace(format!(
+                "every axis on {port} is out of service: it has no bridge open to close"
+            )));
+        }
     }
     drop(body.replace(index, mask.unopened(None)?));
     Ok(())
@@ -2209,10 +2252,11 @@ pub fn observe(
     Ok(Observer { buses, axes })
 }
 
-/// One opened bridge.
+/// One opened bridge, or none for a bus that needs none ([`Wire::None`]).
 enum Link {
     Can(Port),
     Serial(SerialLink),
+    None,
 }
 
 /// Resolve every declared port before opening any bridge.
@@ -2228,27 +2272,17 @@ fn bridge_assignments(
     {
         return Err(OpenError::UndeclaredPort(extra.clone()));
     }
-    let serials: Vec<(&str, Wire)> = declared
+    let serials: Vec<(String, Wire)> = declared
         .iter()
-        .map(|(name, wire)| {
-            commissioning
-                .ports
-                .get(name)
-                .map(|serial| (serial.as_str(), *wire))
-                .ok_or_else(|| OpenError::MissingPort(name.clone()))
-        })
+        .map(|(name, wire)| bridge_of(commissioning, name, *wire))
         .collect::<Result<_, _>>()?;
-    let shared = |serial: &str| serials.iter().filter(|(s, _)| *s == serial).count() > 1;
+    let shared = |serial: &str| serials.iter().filter(|(s, _)| s == serial).count() > 1;
     if let Some((serial, _)) = serials
         .iter()
-        .find(|(serial, wire)| *wire != Wire::Can && shared(serial))
+        .find(|(serial, wire)| matches!(wire, Wire::Serial { .. }) && shared(serial))
     {
-        return Err(OpenError::SharedBridge((*serial).to_owned()));
+        return Err(OpenError::SharedBridge(serial.clone()));
     }
-    let serials: Vec<(String, Wire)> = serials
-        .into_iter()
-        .map(|(serial, wire)| (serial.to_owned(), wire))
-        .collect();
     Ok(serials)
 }
 
@@ -2267,6 +2301,7 @@ fn open_links(
     for (serial, wire) in serials {
         let serial = serial.as_str();
         let link = match wire {
+            Wire::None => Ok(Link::None),
             Wire::Serial { baud } => source.open_serial(serial, *baud).map(Link::Serial),
             Wire::Can if shared(serial) => match can_bridges.get(serial) {
                 Some(Some(port)) => Ok(Link::Can(Box::new(port.clone()))),
@@ -2312,10 +2347,7 @@ pub enum OpenError {
     Uncalibrated { port: String, bus_id: u16 },
     #[error("port {0} is not one of this body's provisional ports, so there is nothing to opt in")]
     NotProvisional(String),
-    #[error(
-        "every port of this body is left closed, provisional or with every axis out of service: \
-         {0:?}"
-    )]
+    #[error("every port of this body is provisional and left closed: {0:?}")]
     Provisional(Vec<String>),
     #[error("commissioning puts joint {0} out of service, which this body does not have")]
     OutOfService(String),
