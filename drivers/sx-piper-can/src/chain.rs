@@ -2,6 +2,8 @@
 //! actuator identity is the commissioned controller port, with no claims about
 //! the individual motors behind it.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use sx_embodiment_drivers::can::CanPort;
@@ -51,6 +53,9 @@ pub struct PiperChain<P: CanPort, C: Clock> {
     maximum_step: [f64; 7],
     poll_budget: Duration,
     stop_budget: Duration,
+    /// Read before the controller is enabled ([`ActuatorChain::heed_stop`]): one frame enables
+    /// all seven of its channels.
+    stop: Arc<AtomicBool>,
 }
 
 fn duration(seconds: f64) -> Result<Duration, PiperError> {
@@ -146,6 +151,7 @@ impl<P: CanPort, C: Clock> PiperChain<P, C> {
             maximum_step,
             poll_budget,
             stop_budget,
+            stop: Arc::default(),
         };
         chain.observe()?;
         Ok(chain)
@@ -240,6 +246,9 @@ impl<P: CanPort, C: Clock> ActuatorChain for PiperChain<P, C> {
             if widen(&sample.position).map(f64::to_bits) != target.map(f64::to_bits) {
                 return Err(PiperChainError::FirstHold);
             }
+            if self.stop.load(Ordering::Acquire) {
+                return Err(PiperError::Cancelled.into());
+            }
             self.arm.enable().map_err(|e| self.abort(e))?;
         }
         let sample = self.observe().map_err(|e| self.abort(e))?;
@@ -250,6 +259,10 @@ impl<P: CanPort, C: Clock> ActuatorChain for PiperChain<P, C> {
             observed,
             feedback: Axes::new(),
         })
+    }
+
+    fn heed_stop(&mut self, stop: Arc<AtomicBool>) {
+        self.stop = stop;
     }
 
     fn stop(&mut self) -> StopReport {

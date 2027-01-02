@@ -480,6 +480,8 @@ fn float32(value: f64) -> f64 {
 pub enum FeetechChainError {
     #[error("attended control was cancelled")]
     Cancelled,
+    #[error("a Stop was called: bus_id {0} and those after it were not enabled")]
+    Stopped(u16),
     #[error("the first command must hold the measured in-range position of servo {0}")]
     FirstHold(u16),
     #[error(transparent)]
@@ -630,6 +632,8 @@ pub struct FeetechChain<P> {
     /// tick, where a repeat would only stretch the tick (a failed raise of a pulled-in servo is
     /// already tried again on the next command).
     retrying: bool,
+    /// Read before each servo is enabled ([`ActuatorChain::heed_stop`]).
+    stop: Arc<AtomicBool>,
 }
 
 /// A servo an enable found resting outside its calibrated limits: its goal was written as its
@@ -897,6 +901,7 @@ impl<P: SerialPort> FeetechChain<P> {
             retried: 0,
             retrying: true,
             holding: Vec::new(),
+            stop: Arc::default(),
         };
         chain.holding = vec![false; chain.servos.len()];
         chain.is_calibrated()?;
@@ -1456,6 +1461,14 @@ impl<P: SerialPort> FeetechChain<P> {
         Ok(chain)
     }
 
+    /// Before servo `bus_id` is readied or enabled: a Stop ends the enable here.
+    fn check_stop(&self, bus_id: u16) -> Result<(), FeetechChainError> {
+        if self.stop.load(Ordering::Acquire) {
+            return Err(FeetechChainError::Stopped(bus_id));
+        }
+        Ok(())
+    }
+
     fn check_session(&self) -> Result<(), FeetechChainError> {
         if self
             .attendance
@@ -1651,6 +1664,7 @@ impl<P: SerialPort> FeetechChain<P> {
             .map(|servo| (servo.axis.binding.bus_id, servo.scs_id(), servo.calibration))
             .collect();
         for (index, (bus_id, scs_id, calibration)) in ids.into_iter().enumerate() {
+            self.check_stop(bus_id)?;
             let register = self.read2(bus_id, scs_id, SMS_STS_PRESENT_POSITION_L)?;
             let present =
                 ProtocolPacketHandler::<()>::scs_tohost(register, PRESENT_POSITION_SIGN_BIT);
@@ -1732,6 +1746,7 @@ impl<P: SerialPort> FeetechChain<P> {
         }
         for (index, (bus_id, scs_id)) in ids.into_iter().enumerate() {
             self.check_session()?;
+            self.check_stop(bus_id)?;
             let enabled = if let Some(a) = &mut self.attendance {
                 // A lost acknowledgement can still mean torque came on. Never
                 // retry the enable across cancellation, and release it on stop.
@@ -1954,6 +1969,10 @@ impl<P: SerialPort> ActuatorChain for FeetechChain<P> {
             observed,
             feedback: Axes::new(),
         })
+    }
+
+    fn heed_stop(&mut self, stop: Arc<AtomicBool>) {
+        self.stop = stop;
     }
 
     fn stop(&mut self) -> StopReport {

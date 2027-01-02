@@ -87,6 +87,8 @@
 //! - **A command observes.** Each command's SYNC READ reports every servo's position, `NaN`
 //!   for one that misses it or no longer holds its limits; either marks the chain disabled.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub use sx_embodiment_drivers::lerobot::{MotorCalibration, MotorNormMode};
@@ -381,6 +383,8 @@ pub enum DynamixelChainError {
         range_max: u32,
         drive_mode: u8,
     },
+    #[error("a Stop was called: bus_id {0} and those after it were not enabled")]
+    Stopped(u16),
     #[error("an earlier stop is unproven; motion is refused until a stop is proven")]
     StopPending,
     #[error(
@@ -409,6 +413,8 @@ pub struct DynamixelChain<P> {
     writer: GroupSyncWrite,
     /// Per servo, whether the last stop left it holding its present position under torque.
     holding: Vec<bool>,
+    /// Read before each servo is enabled ([`ActuatorChain::heed_stop`]).
+    stop: Arc<AtomicBool>,
 }
 
 /// An acknowledged exchange's `(result, error)`, as the chain requires it: success, no error.
@@ -682,6 +688,7 @@ impl<P: SerialPort> DynamixelChain<P> {
             reader: GroupSyncRead::new(GOAL_CURRENT, LIMITS_READ_LENGTH),
             writer: GroupSyncWrite::new(GOAL_POSITION, 4),
             holding: Vec::new(),
+            stop: Arc::default(),
         };
         chain.holding = vec![false; chain.servos.len()];
         for index in 0..chain.servos.len() {
@@ -1038,14 +1045,24 @@ impl<P: SerialPort> DynamixelChain<P> {
         report
     }
 
+    /// Before servo `bus_id` is readied or enabled: a Stop ends the enable here.
+    fn check_stop(&self, bus_id: u16) -> Result<(), DynamixelChainError> {
+        if self.stop.load(Ordering::Acquire) {
+            return Err(DynamixelChainError::Stopped(bus_id));
+        }
+        Ok(())
+    }
+
     fn enable_torque(&mut self) -> Result<(), DynamixelChainError> {
         for index in 0..self.servos.len() {
+            self.check_stop(self.servos[index].axis.binding.bus_id)?;
             self.hold_limits(index, false)?;
         }
         // Hold every servo where it is first, so enabling never drives toward a stale goal:
         // `Goal Position` keeps whatever it last held (e-manual `Goal Position(116)`), and the
         // instant torque comes on the servo drives toward it.
         for (bus_id, dxl_id) in self.ids() {
+            self.check_stop(bus_id)?;
             let present = self.read4(bus_id, dxl_id, PRESENT_POSITION)?;
             expect(
                 bus_id,
@@ -1053,6 +1070,7 @@ impl<P: SerialPort> DynamixelChain<P> {
             )?;
         }
         for (bus_id, dxl_id) in self.ids() {
+            self.check_stop(bus_id)?;
             expect(bus_id, self.ph.write1_byte_tx_rx(dxl_id, TORQUE_ENABLE, 1))?;
         }
         Ok(())
@@ -1153,6 +1171,10 @@ impl<P: SerialPort> ActuatorChain for DynamixelChain<P> {
                 Err(DynamixelChainError::SyncWrite(result))
             }
         }
+    }
+
+    fn heed_stop(&mut self, stop: Arc<AtomicBool>) {
+        self.stop = stop;
     }
 
     fn stop(&mut self) -> StopReport {

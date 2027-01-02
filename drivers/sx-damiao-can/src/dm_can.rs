@@ -311,6 +311,8 @@ pub enum DmCanError {
     JawFeedbackStale(u16),
     #[error("jaw {bus_id:#x} unexpectedly reported state {code:#x} during position control")]
     JawUnexpectedState { bus_id: u16, code: u8 },
+    #[error("a Stop was called: motor {0:#x} and those after it were not enabled")]
+    Stopped(u16),
     #[error("the CAN link failed")]
     Io(#[from] io::Error),
 }

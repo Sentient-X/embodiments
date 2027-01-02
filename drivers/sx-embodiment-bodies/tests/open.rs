@@ -2,8 +2,11 @@
 //! and every mismatch is refused before a byte reaches a bus.
 
 use std::collections::BTreeMap;
+use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
-use std::time::Duration;
 use sx_damiao_can::b601::b601;
 use sx_damiao_can::humanoid::humanoid_upper_body;
 use sx_damiao_can::sim::Sim;
@@ -14,7 +17,9 @@ use sx_embodiment_bodies::{
     ServoCalibrations, Setup, changed_ports, close_silent, closed_ports, lend_port, observe, open,
     open_available, open_calibrated, open_unopened, open_with, ports, probe_unopened, reopen_ports,
 };
+use sx_embodiment_drivers::can::{CanFrame, CanPort};
 use sx_embodiment_drivers::lerobot::MotorCalibration;
+use sx_embodiment_drivers::serial::SerialPort;
 use sx_embodiment_drivers::{
     ActuatorChain, AxisLimits, BodyBindings, Evidence, Governor, GovernorError, InstanceDrive,
     Observe, fresh_positions,
@@ -1453,6 +1458,195 @@ fn the_so101_follower_opens_on_its_one_serial_bus() {
         .expect("a first, slewed command");
     let goal = bus.state().goal(1);
     assert!((2000..=2004).contains(&goal), "{goal}");
+}
+
+/// Bridges on which a Stop comes as the enable numbered `after` (from 1) goes out, whichever
+/// bus it is on.
+struct StoppedAt {
+    inner: Bridges,
+    after: usize,
+    enables: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+}
+
+/// One of its links.
+struct StoppedLink<P> {
+    port: P,
+    after: usize,
+    enables: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+}
+
+impl StoppedAt {
+    fn link<P>(&self, port: P) -> StoppedLink<P> {
+        StoppedLink {
+            port,
+            after: self.after,
+            enables: Arc::clone(&self.enables),
+            stop: Arc::clone(&self.stop),
+        }
+    }
+}
+
+impl<P> StoppedLink<P> {
+    fn enabled(&self) {
+        if self.enables.fetch_add(1, Ordering::AcqRel) + 1 == self.after {
+            self.stop.store(true, Ordering::Release);
+        }
+    }
+}
+
+impl PortSource for StoppedAt {
+    fn open(&mut self, serial: &str) -> Result<Port, OpenError> {
+        let port = self.inner.open(serial)?;
+        Ok(Box::new(self.link(port)))
+    }
+
+    fn open_serial(&mut self, serial: &str, baud: u32) -> Result<SerialLink, OpenError> {
+        let port = self.inner.open_serial(serial, baud)?;
+        Ok(Box::new(self.link(port)))
+    }
+}
+
+impl CanPort for StoppedLink<Port> {
+    fn send(&mut self, frame: &CanFrame) -> io::Result<()> {
+        if frame.data == [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFC] {
+            self.enabled();
+        }
+        self.port.send(frame)
+    }
+
+    fn receive(&mut self) -> io::Result<Option<CanFrame>> {
+        self.port.receive()
+    }
+
+    fn receive_until(&mut self, deadline: Instant) -> io::Result<Option<CanFrame>> {
+        self.port.receive_until(deadline)
+    }
+}
+
+impl SerialPort for StoppedLink<SerialLink> {
+    fn clear_port(&mut self) -> io::Result<()> {
+        self.port.clear_port()
+    }
+
+    fn write_port(&mut self, packet: &[u8]) -> io::Result<usize> {
+        // WRITE `Torque_Enable` (40) 1.
+        if packet.get(4..7) == Some(&[0x03, 40, 1]) {
+            self.enabled();
+        }
+        self.port.write_port(packet)
+    }
+
+    fn read_port(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.port.read_port(buffer)
+    }
+
+    fn timeout(&self) -> Duration {
+        self.port.timeout()
+    }
+
+    fn set_packet_timeout(&mut self, packet_length: usize) {
+        self.port.set_packet_timeout(packet_length);
+    }
+
+    fn is_packet_timeout(&mut self) -> bool {
+        self.port.is_packet_timeout()
+    }
+}
+
+/// A Stop during the first enable of a governed body ends it at the motor each bus is on, and
+/// one called before it lets none begin: through every layer a station drives a body by.
+#[test]
+fn a_stop_ends_an_enable_between_motors_on_every_bus() {
+    let drive = drive("sentient-static-upper-body");
+    let axes = STATIC_UPPER_BODY.axes(&drive).expect("axes");
+    for after in [0, 1, 5] {
+        let can = Sim::for_axes(&axes);
+        let serial = probed_buses();
+        let mut bridges = StoppedAt {
+            inner: Bridges {
+                buses: BTreeMap::from([("CAN".to_owned(), can.clone())]),
+                serial: serial.clone(),
+                opened: Vec::new(),
+            },
+            after,
+            enables: Arc::default(),
+            stop: Arc::default(),
+        };
+        let body = bring_up(
+            &drive,
+            &static_commissioning(&drive),
+            &probed_calibrations(),
+            &mut bridges,
+        )
+        .expect("open");
+        let rest = rest_held(&body);
+        let mut governed = Governor::new(body, bring_up_limits()).expect("limits");
+        governed.heed_stop(Arc::clone(&bridges.stop));
+        bridges.stop.store(after == 0, Ordering::Release);
+
+        let error = governed.command(&rest).expect_err("stopped");
+        assert!(error.to_string().contains("a Stop was called"), "{error}");
+        // Each of the four buses runs on its own thread: at most the one enable each had
+        // already begun follows the Stop.
+        let enables = bridges.enables.load(Ordering::Acquire);
+        assert!(
+            if after == 0 {
+                enables == 0
+            } else {
+                (after..after + 4).contains(&enables)
+            },
+            "{enables} enables for a Stop at {after}"
+        );
+        // The governor stopped the body: every motor that came on is off again.
+        assert!(torques(&serial, 0), "a servo is on");
+        assert!(can.state().motors.values().all(|motor| motor.state == 0));
+
+        // Lifted, the same body enables and drives.
+        bridges.stop.store(false, Ordering::Release);
+        assert!(governed.stop().is_proven());
+        governed.clear_faults();
+        governed.command(&rest).expect("driven");
+        assert!(torques(&serial, 1));
+        assert!(governed.stop().is_proven());
+    }
+}
+
+/// On one serial bus, a Stop as the third of six servos is enabled leaves three never enabled.
+#[test]
+fn a_stop_leaves_the_rest_of_a_servo_bus_never_enabled() {
+    let bus = SimBus::sts3215(
+        &(1..=6)
+            .map(|id| (id, SO101_CALIBRATION))
+            .collect::<Vec<_>>(),
+    );
+    let mut bridges = StoppedAt {
+        inner: Bridges {
+            serial: BTreeMap::from([("ARM".to_owned(), bus.clone())]),
+            ..Bridges::default()
+        },
+        after: 3,
+        enables: Arc::default(),
+        stop: Arc::default(),
+    };
+    let drive = so101_drive();
+    let mut body = open_calibrated(
+        &drive,
+        &commissioning(&drive, &[("serial", "ARM")]),
+        &ServoCalibrations::new()
+            .with_lerobot("serial", &lerobot_calibration(1..=6))
+            .expect("parses"),
+        &mut bridges,
+    )
+    .expect("so101");
+    body.heed_stop(Arc::clone(&bridges.stop));
+    assert!(body.command(&[0.0; 6]).is_err());
+    assert_eq!(bridges.enables.load(Ordering::Acquire), 3);
+    let on = (1..=6).filter(|id| bus.state().torque(*id) == 1).count();
+    assert_eq!(on, 3, "the caller stops those already on");
+    assert!(body.stop().is_proven());
+    assert!((1..=6).all(|id| bus.state().torque(id) == 0));
 }
 
 #[test]

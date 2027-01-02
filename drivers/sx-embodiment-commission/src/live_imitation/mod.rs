@@ -2507,6 +2507,8 @@ mod diagnostic_tests {
             Ok(self.dispatch(0.0, None))
         }
 
+        fn heed_stop(&mut self, _stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
+
         fn stop(&mut self) -> StopReport {
             self.stop_report.clone()
         }
