@@ -30,8 +30,10 @@ fn translated_guidance_matches_handoff_at_identical_motor_positions() {
         identity["drive_sha256"].as_str().unwrap(),
     )
     .unwrap();
-    let oracle: Oracle =
-        serde_json::from_str(include_str!("fixtures/static-upper-body-guidance-oracle.json")).unwrap();
+    let oracle: Oracle = serde_json::from_str(include_str!(
+        "fixtures/static-upper-body-guidance-oracle.json"
+    ))
+    .unwrap();
     assert_eq!(oracle.samples.len(), 256);
     assert_eq!(oracle.joints.len(), 14);
     let order: Vec<_> = profile
