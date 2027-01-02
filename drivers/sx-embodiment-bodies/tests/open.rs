@@ -382,6 +382,222 @@ fn static_commissioning_without(drive: &InstanceDrive, out: &[&str]) -> Commissi
     Commissioning::parse(&document.to_string(), &drive.instance).expect("commissioning")
 }
 
+/// The joints of `body` on `port`, in state order.
+fn joints_on(body: &Body, port: &str) -> Vec<String> {
+    body.axes()
+        .iter()
+        .filter(|axis| axis.port == port)
+        .map(|axis| axis.joint.clone())
+        .collect()
+}
+
+/// Every one of `readings` is an axis out of service.
+fn all_out_of_service(readings: &[sx_embodiment_drivers::AxisReading]) -> bool {
+    readings.iter().all(|reading| {
+        *reading
+            == sx_embodiment_drivers::AxisReading::Missing(
+                sx_embodiment_drivers::MissingReason::OutOfService,
+            )
+    })
+}
+
+#[test]
+fn a_bus_wholly_out_of_service_keeps_its_axes_and_nothing_reaches_it_while_the_rest_drives() {
+    let drive = drive("sentient-static-upper-body");
+    let axes = STATIC_UPPER_BODY.axes(&drive).expect("axes");
+    let calibrations = probed_calibrations();
+    let arms: Vec<&str> = axes.iter().map(|axis| axis.axis.joint.as_str()).collect();
+    let out = static_commissioning_without(&drive, &arms);
+    for available in [false, true] {
+        let (can, serial, mut bridges) = static_bridges(&axes);
+        let mut body = if available {
+            let opened = open_available(&drive, &out, &calibrations, BRING_UP, &mut bridges)
+                .expect("opens without its arms");
+            assert!(opened.unopened.is_empty(), "nothing was asked and silent");
+            opened.body
+        } else {
+            bring_up(&drive, &out, &calibrations, &mut bridges).expect("opens without its arms")
+        };
+        assert!(!bridges.opened.contains(&"CAN".to_owned()));
+        assert_eq!(body.axes().len(), 25);
+        assert_eq!(body.unavailable(), (0..15).collect::<Vec<_>>());
+        let readings = body.read_positions();
+        assert!(all_out_of_service(&readings[..15]));
+        assert!(
+            readings[15..]
+                .iter()
+                .all(sx_embodiment_drivers::AxisReading::is_fresh)
+        );
+        // A whole target, one for every joint, drives the grippers and the neck alone.
+        let receipt = body.command(&rest_inside(&body)).expect("a command");
+        assert_eq!(receipt.observed.len(), 25);
+        assert!(receipt.observed[..15].iter().all(|joint| joint.is_nan()));
+        assert!(receipt.observed[15..].iter().all(|joint| joint.is_finite()));
+        assert!(torques(&serial, 1));
+        let stop = body.stop();
+        assert!(stop.is_proven(), "{stop:?}");
+        assert_eq!(stop.unreached.len(), 15, "no stop reached the arms");
+        assert!(torques(&serial, 0));
+        assert_eq!(can.state().frames.len(), 0, "not one frame on the CAN bus");
+    }
+    // Read only, the same layout, and the bus is not opened either.
+    let (can, _, mut bridges) = static_bridges(&axes);
+    let mut observer =
+        observe(&drive, &out, &calibrations, BRING_UP, &mut bridges).expect("observer");
+    assert_eq!(observer.axes().len(), 25);
+    let readings = observer.read_positions();
+    assert!(all_out_of_service(&readings[..15]));
+    assert!(
+        readings[15..]
+            .iter()
+            .all(sx_embodiment_drivers::AxisReading::is_fresh)
+    );
+    assert_eq!(can.state().frames.len(), 0);
+}
+
+#[test]
+fn a_bus_is_taken_wholly_out_of_service_and_put_back_in_place() {
+    let drive = drive("sentient-static-upper-body");
+    let axes = STATIC_UPPER_BODY.axes(&drive).expect("axes");
+    let calibrations = probed_calibrations();
+    let whole = static_commissioning(&drive);
+    let arms: Vec<&str> = axes.iter().map(|axis| axis.axis.joint.as_str()).collect();
+    let out = static_commissioning_without(&drive, &arms);
+    let serving = static_setup(&whole, &calibrations);
+    let without = static_setup(&out, &calibrations);
+    let (can, _, mut bridges) = static_bridges(&axes);
+    let mut body = bring_up(&drive, &whole, &calibrations, &mut bridges).expect("body");
+    assert!(body.stop().is_proven());
+    let can_port = ["can".to_owned()];
+    assert_eq!(
+        changed_ports(&drive, serving, without).expect("in place"),
+        can_port
+    );
+    bridges.opened.clear();
+    let sent = can.state().frames.len();
+    let mut body =
+        reopen_ports(body, &drive, without, &can_port, &mut bridges).expect("without its arms");
+    assert!(bridges.opened.is_empty(), "no bridge is opened");
+    assert_eq!(body.unavailable(), (0..15).collect::<Vec<_>>());
+    body.command(&rest_inside(&body)).expect("the rest drives");
+    assert!(body.stop().is_proven());
+    assert_eq!(can.state().frames.len(), sent);
+    // There is no bridge to close for silence, and no probe asks it.
+    assert!(matches!(
+        close_silent(&mut body, &drive, without, "can"),
+        Err(OpenError::NotInPlace(_))
+    ));
+    let probed = probe_unopened(&drive, without, &can_port, &mut bridges).expect("a probe");
+    assert!(probed.opened.is_empty() && probed.refused.is_empty());
+    assert!(bridges.opened.is_empty());
+    // Measured again on a lent bus and put back, every arm axis is available again.
+    lend_port(&mut body, &drive, without, "can").expect("lent to the calibration tool");
+    assert_eq!(
+        changed_ports(&drive, without, serving).expect("in place"),
+        can_port
+    );
+    let mut body =
+        reopen_ports(body, &drive, serving, &can_port, &mut bridges).expect("with its arms");
+    assert_eq!(bridges.opened, ["CAN"]);
+    assert!(body.unavailable().is_empty());
+    assert!(fresh_positions(&body.read_positions()).is_some());
+}
+
+#[test]
+fn a_provisional_bus_wholly_out_of_service_keeps_its_axes_with_no_calibration_and_no_opt_in() {
+    let drive = drive("sentient-static-upper-body");
+    let axes = STATIC_UPPER_BODY.axes(&drive).expect("axes");
+    let calibrations = probed_calibrations();
+    let (_, _, mut bridges) = static_bridges(&axes);
+    let whole = bring_up(
+        &drive,
+        &static_commissioning(&drive),
+        &calibrations,
+        &mut bridges,
+    )
+    .expect("body");
+    let fingers = joints_on(&whole, "left_gripper");
+    let fingers: Vec<&str> = fingers.iter().map(String::as_str).collect();
+    assert_eq!(fingers.len(), 2);
+    // Its servo table was lost: it is calibrated on no file, so nothing opts it in.
+    let others = OpenOptions {
+        allow_provisional: &["right_gripper", "neck"],
+        motion: sx_embodiment_bodies::Motion::Standard,
+    };
+    let (_, _, mut bridges) = static_bridges(&axes);
+    let mut out = static_commissioning_without(&drive, &fingers);
+    let body = open_with(&drive, &out, &calibrations, others, &mut bridges).expect("opens");
+    assert_eq!(body.axes(), whole.axes());
+    assert_eq!(body.unavailable(), [15, 16]);
+    assert!(!bridges.opened.iter().any(|port| port.starts_with("5AB0")));
+    // It needs no bridge named, and one it shares with a serial bus is no conflict.
+    out.ports.remove("left_gripper");
+    let (_, _, mut bridges) = static_bridges(&axes);
+    let body = open_with(&drive, &out, &calibrations, others, &mut bridges).expect("opens");
+    assert_eq!(body.axes().len(), 25);
+    out.ports.insert("left_gripper".to_owned(), NECK.to_owned());
+    let (_, _, mut bridges) = static_bridges(&axes);
+    let body = open_with(&drive, &out, &calibrations, others, &mut bridges).expect("opens");
+    assert_eq!(body.axes().len(), 25);
+    // With a joint still in service it is a closed port as before, outside the body.
+    let one = static_commissioning_without(&drive, &fingers[..1]);
+    let (_, _, mut bridges) = static_bridges(&axes);
+    let body = open_with(&drive, &one, &calibrations, others, &mut bridges).expect("opens");
+    assert_eq!(body.axes().len(), 23);
+}
+
+#[test]
+fn a_body_whose_only_bus_is_wholly_out_of_service_opens_with_every_axis_unavailable() {
+    // A serial body with no calibration at all, and a CAN body.
+    let so101 = so101_drive();
+    let humanoid = drive("sentient-humanoid-upper-body");
+    for (drive, port) in [(&so101, "serial"), (&humanoid, "can")] {
+        let mut out = commissioning(drive, &[(port, "ONLY")]);
+        out.out_of_service = drive
+            .joints
+            .iter()
+            .map(|joint| joint.joint.clone())
+            .collect();
+        // Nothing is attached: any bridge asked for would refuse the open.
+        let mut bridges = Bridges::default();
+        let mut body = open(drive, &out, &mut bridges).expect("opens");
+        let width = body.axes().len();
+        assert_eq!(width, drive.joints.len());
+        assert_eq!(body.unavailable(), (0..width).collect::<Vec<_>>());
+        assert!(all_out_of_service(&body.read_positions()));
+        let receipt = body.command(&rest_inside(&body)).expect("reaches nothing");
+        assert!(receipt.observed.iter().all(|joint| joint.is_nan()));
+        let stop = body.stop();
+        assert!(stop.is_proven(), "{stop:?}");
+        assert_eq!(stop.unreached.len(), width);
+        assert!(bridges.opened.is_empty());
+    }
+}
+
+#[test]
+fn a_bus_wholly_out_of_service_leaves_the_bus_on_the_same_can_bridge_driving() {
+    let drive = drive("b601-dm");
+    let bus = Sim::b601(&[1, 2, 3, 4, 5, 6, 7]);
+    let mut bridges = Bridges {
+        buses: BTreeMap::from([("BOTH".to_owned(), bus.clone())]),
+        ..Bridges::default()
+    };
+    let mut out = commissioning(&drive, &[("arm", "BOTH"), ("gripper", "BOTH")]);
+    let gripper = drive.joints.last().expect("the gripper").joint.clone();
+    out.out_of_service.insert(gripper);
+    let mut body = open(&drive, &out, &mut bridges).expect("opens");
+    assert_eq!(bridges.opened, ["BOTH"]);
+    assert_eq!(body.unavailable(), [6]);
+    let receipt = body.command(&[0.0; 7]).expect("the arm drives");
+    assert!(receipt.observed[..6].iter().all(|joint| joint.is_finite()));
+    assert!(receipt.observed[6].is_nan());
+    assert!(body.stop().is_proven());
+    assert!(
+        !bus.state().frames.iter().any(|frame| addresses(frame, 7)),
+        "no frame reached the gripper's motor"
+    );
+}
+
 /// The neck's pan servo recalibrated on the robot (homing offset -700): its register written,
 /// as `sx-commission calibrate apply` writes it, and the calibrations with its new file.
 fn recalibrate_neck_pan(neck: &SimBus) -> ServoCalibrations {
