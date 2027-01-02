@@ -21,6 +21,8 @@ class CameraModel:
 CAMERA_MODELS: Final = {
     record.model: record
     for record in (
+        CameraModel(SensorModel("sunplusit_32e4_0234"), "SunplusIT 32e4:0234"),
+        CameraModel(SensorModel("oak_cam_a_rectified"), "OAK CAM_A rectified color"),
         CameraModel(SensorModel("uvc_mono"), "UVC monochrome camera"),
         CameraModel(SensorModel("realsense_d405"), "Intel RealSense D405"),
         CameraModel(SensorModel("realsense_d435"), "Intel RealSense D435"),

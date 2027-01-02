@@ -20,6 +20,7 @@ from ..viewing import Viewing
 from ._previews import PREVIEWS
 from .aloha import ALOHA_SPEC
 from .b601 import B601_DM_SPEC, B601_DM_STATION_SPEC, BIMANUAL_B601_DM_SPEC
+from .b601_yubi import BIMANUAL_B601_YUBI_SPEC
 from .bimanual_arm_d405 import BIMANUAL_ARM_D405_SPEC
 from .das import DAS_UMI_V4_SPEC, QUEST_EGO_SPEC
 from .ffw import FFW_BG2_SPEC
@@ -75,6 +76,7 @@ _DEFINITIONS: Final[Mapping[EmbodimentName, EmbodimentDefinition]] = {
 
 
 class DevelopmentReason(StrEnum):
+    INSUFFICIENT_HOLDING_TORQUE = "insufficient_holding_torque"
     MISSING_AUTHORITATIVE_DESCRIPTION = "missing_authoritative_description"
     MISSING_CAMERA_CALIBRATION = "missing_camera_calibration"
     MISSING_CAMERA_INSTALLATION = "missing_camera_installation"
@@ -88,6 +90,10 @@ class DevelopmentEmbodiment:
 
 
 DEVELOPMENT_EMBODIMENTS: Final[Mapping[EmbodimentName, DevelopmentEmbodiment]] = {
+    BIMANUAL_B601_YUBI_SPEC.name: DevelopmentEmbodiment(
+        spec=BIMANUAL_B601_YUBI_SPEC,
+        reason=DevelopmentReason.INSUFFICIENT_HOLDING_TORQUE,
+    ),
     SENTIENT_HUMANOID_SPEC.name: DevelopmentEmbodiment(
         spec=SENTIENT_HUMANOID_SPEC,
         reason=DevelopmentReason.MISSING_AUTHORITATIVE_DESCRIPTION,
@@ -262,6 +268,12 @@ def collection_definitions() -> tuple[EmbodimentDefinition, ...]:
 
 
 embodiments: Final = EmbodimentRegistry(_DEFINITIONS)
+
+
+def motion_blocked(name: str) -> bool:
+    """A known physical blocker excludes a body from driver generation and assignment."""
+    entry = DEVELOPMENT_EMBODIMENTS.get(EmbodimentName(name))
+    return entry is not None and entry.reason is DevelopmentReason.INSUFFICIENT_HOLDING_TORQUE
 
 
 def _described(definition: EmbodimentDefinition) -> bool:

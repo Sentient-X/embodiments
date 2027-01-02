@@ -31,6 +31,7 @@ def test_the_companys_own_robots_are_entitled_only() -> None:
         name for name, value in asset_audiences().items() if value is AssetAudience.ENTITLED
     }
     assert entitled == {
+        "b601_yubi",
         "sentient_rwh",
         "sentient_static_upper_body",
         "sentient_bimanual_arm_d405",
